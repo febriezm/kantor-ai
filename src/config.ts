@@ -7,9 +7,9 @@ import laporanAgen from './laporan.json';
 import type { GayaId } from './gaya/daftar';
 
 export const KANTOR = {
-  nama: 'Kantor AI',
+  nama: 'PT Aurora Tekno Global',
   /** Baris kecil di bawah nama (mis. nama perusahaan). */
-  subjudul: 'Perusahaan Contoh',
+  subjudul: 'IT Consultant & Financial Technology',
 };
 
 /**
@@ -19,12 +19,20 @@ export const KANTOR = {
 export const GAYA: GayaId = 'asli';
 /** Tombol pemilih gaya di pojok kanan bawah. false = sembunyikan (mis. untuk video final). */
 export const TAMPIL_PEMILIH_GAYA = true;
+/** true = kamera bergantian zoom ke tiap agen; false = posisi kamera tetap idle di tampilan luas kantor. */
+export const KAMERA_SUTRADARA = false;
+/** Pengali zoom kamera saat mode idle (< 1 lebih jauh/luas, > 1 lebih dekat). */
+export const KAMERA_ZOOM = 0.8;
 
-/** Tiga ruangan dari kiri ke kanan. Lebarnya ikut `x0`–`x1` (meter), lantainya `warna`, karpetnya `karpet`. */
+/**
+ * Empat zona utama (total 22m × 17m = 374 m²):
+ * Atas (z −8.5…−2.7): Ruang PM & Ruang Meeting | Tengah (z −2.7…3.5): Ruang Server & Ruang Kerja | Bawah (z 3.5…8.5): Ibadah, Santai & Dapur.
+ */
 export const RUANGAN = [
-  { key: 'bizdev', label: 'Bizdev', x0: -7, x1: -1.8, warna: '#e9d9c4', karpet: '#e4572e' },
-  { key: 'keuangan', label: 'Keuangan', x0: -1.8, x1: 2, warna: '#efe3cf', karpet: '#f2b134' },
-  { key: 'studio', label: 'Studio', x0: 2, x1: 7, warna: '#e3d6c6', karpet: '#3a86ff' },
+  { key: 'pm', label: 'Ruang PM', x0: -11, x1: -1, z0: -8.5, z1: -2.7, warna: '#e9d9c4', karpet: '#c85a3a' },
+  { key: 'meeting', label: 'Ruang Meeting', x0: -1, x1: 11, z0: -8.5, z1: -2.7, warna: '#efe3cf', karpet: '#6b5b95' },
+  { key: 'kerja', label: 'Ruang Kerja', x0: -11, x1: 11, z0: -2.7, z1: 3.5, warna: '#e3d6c6', karpet: '#4a6fa5' },
+  { key: 'santai', label: 'Santai & Dapur', x0: -11, x1: 11, z0: 3.5, z1: 8.5, warna: '#eae2d3', karpet: '#2a9d8f' },
 ] as const;
 export type RoomKey = (typeof RUANGAN)[number]['key'];
 
@@ -36,30 +44,30 @@ export interface Agen {
   ruang: RoomKey;
   /** Warna baju. */
   warna: string;
-  /** Posisi meja (x kiri–kanan −7…7, z belakang–depan −3…3). */
+  /** Posisi meja (x kiri–kanan −11…11, z belakang–depan −8.5…8.5). */
   x: number;
   z: number;
 }
 
-/** Enam agen. Tambah atau kurangi sesukamu (posisi meja jangan bertumpuk). */
+/** Lima agen PDAM Specialist: PM di atas, 4 tim di Ruang Kerja tengah kantor. */
 export const AGEN: Agen[] = [
-  { key: 'raka', nama: 'Raka', tugas: 'Cari tender', ruang: 'bizdev', warna: '#e4572e', x: -5.2, z: -1.4 },
-  { key: 'sekar', nama: 'Sekar', tugas: 'Cari klien', ruang: 'bizdev', warna: '#2a9d8f', x: -3.2, z: -1.4 },
-  { key: 'gilang', nama: 'Gilang', tugas: 'Riset pasar', ruang: 'bizdev', warna: '#8e6bd8', x: -4.2, z: 1.2 },
-  { key: 'riska', nama: 'Riska', tugas: 'Keuangan & email', ruang: 'keuangan', warna: '#f2b134', x: 0.6, z: -0.2 },
-  { key: 'esok', nama: 'Esok', tugas: 'Konsep acara', ruang: 'studio', warna: '#3a86ff', x: 3.6, z: -1.2 },
-  { key: 'lita', nama: 'Lita', tugas: 'Desain', ruang: 'studio', warna: '#ff5d8f', x: 5.4, z: 0.8 },
+  { key: 'pm', nama: 'PM', tugas: 'Manajemen proyek PDAM', ruang: 'pm', warna: '#e4572e', x: -4.8, z: -6.2 },
+  { key: 'developer', nama: 'Developer', tugas: 'Pengembangan SIM-PDAM', ruang: 'kerja', warna: '#3a86ff', x: -3.8, z: 0.3 },
+  { key: 'tester', nama: 'Tester', tugas: 'QA tarif & regresi PDAM', ruang: 'kerja', warna: '#2a9d8f', x: -0.4, z: 0.3 },
+  { key: 'anomali', nama: 'Anomali', tugas: 'Audit anomali & NRW air', ruang: 'kerja', warna: '#8e6bd8', x: 5.0, z: 0.3 },
+  { key: 'techwriter', nama: 'Technical Writter', tugas: 'SDD, SOP & manual PDAM', ruang: 'kerja', warna: '#f2b134', x: 8.4, z: 0.3 },
 ];
 
-export type Aktivitas = 'kerja' | 'laporan' | 'belajar';
+export type Aktivitas = 'kerja' | 'laporan' | 'belajar' | 'meeting';
 
 /** Jadwal kerja (WIB). `agen: '*'` = semua agen. `hari` 1 = Senin … 7 = Minggu. `menit` = lama tampil. */
 export const JADWAL: { agen: string[] | '*'; mulai: string; menit: number; hari: number[]; aktivitas: Aktivitas; label: string }[] = [
-  { agen: ['riska'], mulai: '07:32', menit: 25, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'merapikan email pagi…' },
-  { agen: ['raka'], mulai: '07:57', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'radar tender…' },
-  { agen: ['sekar'], mulai: '08:05', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'cari calon klien…' },
-  { agen: ['gilang'], mulai: '08:12', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'riset pasar…' },
-  { agen: ['riska'], mulai: '08:18', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'menyisir email lama…' },
+  { agen: ['pm'], mulai: '07:32', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'sinkronisasi sprint PDAM…' },
+  { agen: ['anomali'], mulai: '07:45', menit: 35, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'audit anomali pemakaian air…' },
+  { agen: ['developer'], mulai: '07:58', menit: 40, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'coding modul billing PDAM…' },
+  { agen: ['tester'], mulai: '08:10', menit: 35, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'uji tarif progresif & regresi…' },
+  { agen: ['techwriter'], mulai: '08:20', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'menyusun SOP & manual PDAM…' },
+  { agen: '*', mulai: '09:00', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'meeting', label: 'rapat koordinasi tim PDAM…' },
   { agen: '*', mulai: '15:42', menit: 25, hari: [1, 2, 3, 4, 5], aktivitas: 'laporan', label: 'menulis laporan harian…' },
   { agen: '*', mulai: '20:00', menit: 120, hari: [1, 2, 3, 4, 5, 6, 7], aktivitas: 'belajar', label: 'belajar malam…' },
 ];
@@ -84,9 +92,10 @@ export interface Laporan {
  */
 export const LAPORAN: Record<string, Laporan> = laporanAgen;
 
-/** Timelapse: satu hari dalam tiga babak (detik = lama tiap babak di video). */
+/** Timelapse: satu hari dalam empat babak (detik = lama tiap babak di video). */
 export const BABAK = [
-  { dari: '07:28', sampai: '08:44', detik: 12, judul: 'Pagi · radar & email' },
-  { dari: '15:36', sampai: '16:10', detik: 9, judul: 'Sore · laporan harian' },
-  { dari: '19:52', sampai: '20:26', detik: 9, judul: 'Malam · belajar' },
+  { dari: '07:28', sampai: '08:44', detik: 8, judul: 'Pagi · audit & sprint PDAM' },
+  { dari: '08:58', sampai: '09:28', detik: 8, judul: 'Rapat · koordinasi tim PDAM' },
+  { dari: '15:36', sampai: '16:10', detik: 7, judul: 'Sore · laporan harian' },
+  { dari: '19:52', sampai: '20:26', detik: 7, judul: 'Malam · belajar' },
 ];

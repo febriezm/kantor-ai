@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { GAYA, KANTOR, TAMPIL_PEMILIH_GAYA } from './config';
+import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from './config';
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, isoDay, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
 
@@ -68,7 +68,7 @@ export default function App() {
   const night = isNight(time);
   const withBubble = desks.filter((d) => d.bubble);
   const spotKey = withBubble.length ? withBubble[Math.floor(t / 2.5) % withBubble.length]!.desk.key : null;
-  const working = desks.filter((d) => ['kerja', 'laporan', 'belajar'].includes(d.doing.activity)).length;
+  const working = desks.filter((d) => ['kerja', 'laporan', 'belajar', 'meeting'].includes(d.doing.activity)).length;
   const idle = desks.filter((d) => d.doing.activity === 'siaga').length;
   const latar = g.latar && (night ? g.latar.malam : g.latar.siang);
 
@@ -83,6 +83,8 @@ export default function App() {
             anchors={anchors}
             boardAnchor={boardAnchor}
             cinematic
+            director={KAMERA_SUTRADARA}
+            idleZoom={KAMERA_ZOOM}
             manual={p.rec}
             drive={drive}
             gaya={gaya}
@@ -202,7 +204,24 @@ export default function App() {
 function Tag({ d, spot, idle, refFn, onOpen }: { d: DeskState; spot: boolean; idle: IdleSpot | null; refFn: (el: HTMLElement | null) => void; onOpen: () => void }) {
   const label = idle ? IDLE_LABEL[idle] : d.doing.label;
   const a = d.doing.activity;
-  const think = a === 'kerja' ? '</>' : a === 'laporan' ? '•••' : a === 'belajar' ? '📖' : idle === 'kopi' ? '☕' : idle === 'papan' ? '📌' : idle === 'sofa' ? '💬' : null;
+  const think =
+    a === 'kerja'
+      ? '</>'
+      : a === 'laporan'
+        ? '•••'
+        : a === 'belajar'
+          ? '📖'
+          : a === 'meeting'
+            ? '👥'
+            : idle === 'kopi'
+              ? '☕'
+              : idle === 'papan'
+                ? '📌'
+                : idle === 'sofa'
+                  ? '💬'
+                  : idle === 'ibadah'
+                    ? '🕌'
+                    : null;
   return (
     <div className="ko-tag" ref={refFn} data-act={a} style={{ ['--agent' as string]: d.desk.color }}>
       <div className="ko-tag-in">

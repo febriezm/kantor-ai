@@ -38,8 +38,12 @@ export interface SceneProps {
   boardCount: number;
   anchors: React.RefObject<Map<AgentKey, HTMLElement>>;
   boardAnchor: React.RefObject<HTMLElement | null>;
-  /** Bigger, slowly orbiting, agents walking, lamps at night: the full-screen office. */
+  /** Bigger, agents walking, lamps at night: the full-screen office. */
   cinematic?: boolean;
+  /** true = kamera sutradara bergantian zoom ke tiap agen; false = kamera tetap idle. */
+  director?: boolean;
+  /** Pengali zoom kamera saat mode idle (default 0.9). */
+  idleZoom?: number;
   manual?: boolean;
   drive?: React.RefObject<((t: number) => void) | null>;
   onReady?: () => void;
@@ -53,12 +57,25 @@ const shade = (hex: string, f: number) => {
   c.multiplyScalar(f);
   return `#${c.getHexString()}`;
 };
-const ROOMS = RUANGAN.map((r) => ({ x0: r.x0, x1: r.x1, floor: r.warna, floorNight: shade(r.warna, 0.32), rug: r.karpet }));
-const Z0 = -3.5;
-const Z1 = 3;
+const ROOMS = RUANGAN.map((r) => ({ key: r.key, x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, floor: r.warna, floorNight: shade(r.warna, 0.32), rug: r.karpet }));
+const X0 = -11;
+const X1 = 11;
+const W = X1 - X0;
+const CX = (X0 + X1) / 2;
+const Z0 = -8.5;
+const Z1 = 8.5;
+const D = Z1 - Z0;
 const SKIN = ['#f1c7a5', '#d9a07b', '#c68863', '#e8b896', '#b97a56', '#f0c09c'];
 const HAIR = ['#2b1d16', '#1b1330', '#5a3825', '#2b1d16', '#7a4a2a', '#1b1330'];
-const BOARD = new Vector3(0.1, 0, -2.5);
+const BOARD = new Vector3(1.6, 0, -1.55);
+const MEETING_SEATS = [
+  { x: 2.8, z: -5.5, rotY: -Math.PI / 2 },
+  { x: 4.1, z: -6.55, rotY: Math.PI },
+  { x: 5.9, z: -6.55, rotY: Math.PI },
+  { x: 4.1, z: -4.45, rotY: 0 },
+  { x: 5.9, z: -4.45, rotY: 0 },
+  { x: 7.2, z: -5.5, rotY: Math.PI / 2 },
+] as const;
 
 interface Actor {
   key: AgentKey;
@@ -75,6 +92,7 @@ interface Actor {
   lamp: Mesh;
   light: PointLight | null;
   seat: Vector3;
+  homeRotY: number;
   label: Vector3;
   phase: number;
   index: number;
@@ -82,7 +100,7 @@ interface Actor {
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, manual, drive, onReady, onFail, gaya }: SceneProps) {
+export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya }: SceneProps) {
   const host = useRef<HTMLDivElement>(null);
   const live = useRef({ desks, night, boardCount, dirty: true });
   live.current = { desks, night, boardCount, dirty: true };
@@ -104,11 +122,11 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
 
     const scene = new Scene();
     const K = buatKitGaya(gaya);
-    if (cinematic && K.kabut) scene.fog = new Fog(K.kabut[0], 30, 48);
+    if (cinematic && K.kabut) scene.fog = new Fog(K.kabut[0], 58, 92);
     const kantor = new Group();
     scene.add(kantor);
-    const camera = new OrthographicCamera(-10, 10, 6, -6, 0.1, 100);
-    const target = new Vector3(-0.3, 1.2, -0.3);
+    const camera = new OrthographicCamera(-15, 15, 10, -10, 0.1, 150);
+    const target = new Vector3(CX, 1.2, 0.0);
 
     const C = K.cahaya;
     const hemi = new HemisphereLight(C.langit, C.bumi, C.kuat);
@@ -133,65 +151,143 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const ball = (r: number, m: Material, kubah = false) => new Mesh(K.bola(r, peranDari(m), kubah), m);
     const cone = (r: number, h: number, m: Material, open = false) => new Mesh(K.kerucut(r, h, peranDari(m), open), m);
 
-    // ---------- the building ----------
+    // ---------- the building (22m x 17m: Zona Atas PM & Meeting, Zona Tengah Server & Kerja, Zona Bawah Mushola/Santai/Dapur) ----------
     const lineM = mat('#cdb79c', 'garis');
     const floors = ROOMS.map((r) => {
       const m = mat(r.floor, 'lantai');
-      box(r.x1 - r.x0 - 0.04, 0.14, Z1 - Z0, m, (r.x0 + r.x1) / 2, -0.07, (Z0 + Z1) / 2);
-      for (let z = Z0 + 0.5; z < Z1; z += 0.65) box(r.x1 - r.x0 - 0.1, 0.005, 0.02, lineM, (r.x0 + r.x1) / 2, 0.002, z);
-      box(2.6, 0.02, 1.8, mat(r.rug, 'karpet'), (r.x0 + r.x1) / 2, 0.012, 0.8);
+      const rw = r.x1 - r.x0;
+      const rd = r.z1 - r.z0;
+      const cx = (r.x0 + r.x1) / 2;
+      const cz = (r.z0 + r.z1) / 2;
+      box(rw - 0.04, 0.14, rd - 0.02, m, cx, -0.07, cz);
+      for (let z = r.z0 + 0.5; z < r.z1 - 0.15; z += 0.8) box(rw - 0.1, 0.005, 0.02, lineM, cx, 0.002, z);
+      if (r.key === 'pm') {
+        box(3.4, 0.02, 2.7, mat(r.rug, 'karpet'), -8.9, 0.012, -5.2);
+      } else if (r.key === 'meeting') {
+        box(5.2, 0.02, 3.2, mat(r.rug, 'karpet'), 5.0, 0.012, -5.5);
+      } else if (r.key === 'kerja') {
+        box(14.8, 0.02, 2.9, mat(r.rug, 'karpet'), 2.3, 0.012, 0.55);
+      } else {
+        box(4.8, 0.02, 2.8, mat(r.rug, 'karpet'), -0.9, 0.012, 6.95);
+      }
       return { m, r };
     });
-    box(14.6, 0.5, Z1 - Z0 + 0.6, mat('#3a2a5c', 'alas'), 0, -0.4, (Z0 + Z1) / 2 + 0.15);
+    box(W + 0.6, 0.5, D + 0.6, mat('#3a2a5c', 'alas'), CX, -0.4, 0.15);
     const wallM = mat('#fbf6ef', 'dinding');
     const wallSideM = mat('#f1e8dc', 'dinding');
     const trimM = mat('#271b3f', 'bingkai');
     const woodM = mat('#a87c56', 'kayu');
-    box(14, 3, 0.18, wallM, 0, 1.5, Z0 - 0.09);
-    box(0.18, 3, Z1 - Z0, wallSideM, -7.09, 1.5, (Z0 + Z1) / 2);
-    box(14, 0.12, 0.22, woodM, 0, 0.06, Z0 - 0.02);
-    box(0.22, 0.12, Z1 - Z0, woodM, -7.02, 0.06, (Z0 + Z1) / 2);
-    for (const x of [-1.8, 2]) {
-      box(0.14, 1.25, 2.6, wallSideM, x, 0.62, Z0 + 1.3);
-      box(0.14, 1.25, 2.0, wallSideM, x, 0.62, Z1 - 1.0);
-      box(0.18, 0.06, 2.6, woodM, x, 1.27, Z0 + 1.3);
-      box(0.18, 0.06, 2.0, woodM, x, 1.27, Z1 - 1.0);
-    }
+    box(W, 3.45, 0.18, wallM, CX, 1.725, Z0 - 0.09);
+    box(0.18, 3.45, D, wallSideM, X0 - 0.09, 1.725, 0);
+    box(W, 0.12, 0.22, woodM, CX, 0.06, Z0 - 0.02);
+    box(0.22, 0.12, D, woodM, X0 - 0.02, 0.06, 0);
     const glassM = mat('#bfe3ff', 'kaca', '#7fb8e6');
-    for (const x of [-5.6, -3.4, 3.4, 5.6]) {
-      box(1.6, 1.2, 0.06, trimM, x, 1.8, Z0 + 0.02);
-      box(1.44, 1.04, 0.04, glassM, x, 1.8, Z0 + 0.05);
-      box(0.05, 1.04, 0.05, trimM, x, 1.8, Z0 + 0.07);
-    }
-    for (const z of [-1.2, 1.4]) {
-      box(0.06, 1.1, 1.4, trimM, -7.0, 1.8, z);
-      box(0.04, 0.96, 1.26, glassM, -6.97, 1.8, z);
-    }
-    for (const r of ROOMS) box(1.6, 0.26, 0.04, mat(r.rug, 'catatan', r.rug), (r.x0 + r.x1) / 2, 2.75, Z0 + 0.03);
+    const partGlassM = mat('#d6ecff', 'kaca', '#5fa8e6');
+    partGlassM.transparent = true;
+    partGlassM.opacity = 0.32;
 
-    // Mission Board with sticky notes for the open items.
-    box(3.2, 1.6, 0.1, trimM, BOARD.x, 1.75, Z0 + 0.05);
-    box(3.0, 1.4, 0.04, mat('#f7f2ea', 'papan'), BOARD.x, 1.75, Z0 + 0.11);
+    // Sekat tembok solid untuk seluruh ruangan (kecuali Ruang Server yang berdinding kaca transparan).
+    const solidWallZ = (x: number, z0: number, z1: number, h = 1.25) => {
+      const len = z1 - z0;
+      const cz = (z0 + z1) / 2;
+      box(0.16, h, len, wallSideM, x, h / 2, cz);
+      box(0.18, 0.06, len, woodM, x, h + 0.03, cz);
+      box(0.18, 0.08, len, woodM, x, 0.04, cz);
+    };
+    const solidWallX = (z: number, x0: number, x1: number, h = 1.25) => {
+      const len = x1 - x0;
+      const cx = (x0 + x1) / 2;
+      box(len, h, 0.16, wallSideM, cx, h / 2, z);
+      box(len, 0.06, 0.18, woodM, cx, h + 0.03, z);
+      box(len, 0.08, 0.18, woodM, cx, 0.04, z);
+    };
+    const glassWallZ = (x: number, z0: number, z1: number) => {
+      const len = z1 - z0;
+      const cz = (z0 + z1) / 2;
+      box(0.1, 0.35, len, wallSideM, x, 0.175, cz);
+      box(0.05, 1.85, len - 0.04, partGlassM, x, 1.275, cz);
+      box(0.12, 0.06, len, trimM, x, 2.23, cz);
+    };
+    const glassWallX = (z: number, x0: number, x1: number) => {
+      const len = x1 - x0;
+      const cx = (x0 + x1) / 2;
+      box(len, 0.35, 0.1, wallSideM, cx, 0.175, z);
+      box(len - 0.04, 1.85, 0.05, partGlassM, cx, 1.275, z);
+      box(len, 0.06, 0.12, trimM, cx, 2.23, z);
+    };
+
+    // 1) Sekat tembok Zona Atas (Ruang PM | Ruang Meeting tertutup penuh) langsung berbatasan dengan Ruang Kerja di z = -2.7.
+    solidWallZ(-1.0, Z0, -2.7, 1.35);
+    solidWallX(-2.7, -11.0, -2.9); // Pintu Ruang PM di x = -2.9 .. -1.5
+    solidWallX(-2.7, -1.5, 0.2);
+    box(2.8, 3.05, 0.16, wallM, BOARD.x, 1.525, -2.7); // Feature wall Mission Board (x = 0.2 .. 3.0)
+    box(2.84, 0.1, 0.2, woodM, BOARD.x, 0.05, -2.7);
+    box(2.84, 0.06, 0.2, woodM, BOARD.x, 3.08, -2.7);
+    solidWallX(-2.7, 3.0, 4.1); // Pintu Ruang Meeting di x = 4.1 .. 5.6
+    solidWallX(-2.7, 5.6, 11.0);
+
+    // 2) Sekat Ruang Server (-11 .. -7.2, z: -2.7 .. 3.5): kaca bening HANYA pada bagian depan (x = -7.2 menghadap Ruang Kerja), sisi kiri ke Mushola/Santai menggunakan tembok.
+    glassWallZ(-7.2, -2.7, 1.6);
+    box(0.12, 0.06, 1.2, trimM, -7.2, 2.23, 2.2);
+    glassWallZ(-7.2, 2.8, 3.5);
+
+    // 3) Sekat tembok selatan Ruang Server & Ruang Kerja (z = 3.5 penuh tembok, pintu koridor di x = 2.8 .. 4.3).
+    solidWallX(3.5, -11.0, 2.8);
+    solidWallX(3.5, 4.3, 11.0);
+
+    // 4) Sekat tembok Zona Bawah (Mushola -11..-4.8 | Santai -4.8..2.8 | Dapur 2.8..11).
+    solidWallZ(-4.8, 5.4, 8.5); // Pintu Mushola di z = 3.5 .. 5.4
+    solidWallZ(2.8, 5.8, 8.5); // Pintu Dapur di z = 3.5 .. 5.8
+
+    // Jendela proporsional per ruangan (dinding utara Z0 = -8.5 & dinding barat X0 = -11, bebas halangan furnitur).
+    const backWindow = (x: number, y: number, w: number, h: number) => {
+      box(w, h, 0.06, trimM, x, y, Z0 + 0.02);
+      box(w - 0.14, h - 0.14, 0.04, glassM, x, y, Z0 + 0.05);
+      box(0.05, h - 0.14, 0.05, trimM, x, y, Z0 + 0.07);
+    };
+    backWindow(-9.2, 2.0, 1.5, 1.05); // Ruang PM kiri
+    backWindow(-2.2, 2.0, 1.35, 1.05); // Ruang PM kanan
+    backWindow(0.9, 1.95, 1.3, 1.15); // Ruang Meeting kiri TV
+    backWindow(9.1, 1.95, 1.3, 1.15); // Ruang Meeting kanan TV
+    for (const z of [-7.3, 5.0]) {
+      box(0.06, 1.1, 1.45, trimM, X0, 1.9, z);
+      box(0.04, 0.96, 1.31, glassM, X0 + 0.03, 1.9, z);
+    }
+
+    // Mission Board (di Ruang Kerja tengah, menempel pada feature wall z = -2.7).
+    box(2.4, 1.35, 0.08, trimM, BOARD.x, 1.65, -2.61);
+    box(2.22, 1.18, 0.04, mat('#f7f2ea', 'papan'), BOARD.x, 1.65, -2.56);
     const noteColors = ['#ffd166', '#f3355b', '#7bdff2', '#b2f7ef', '#f7aef8', '#cdb4db', '#ffd166', '#7bdff2'];
     const notes = noteColors.map((c, i) => {
-      const n = box(0.5, 0.4, 0.02, mat(c, 'catatan', c), BOARD.x - 1.05 + (i % 4) * 0.7, 2.12 - Math.floor(i / 4) * 0.6, Z0 + 0.15);
+      const n = box(0.42, 0.34, 0.02, mat(c, 'catatan', c), BOARD.x - 0.78 + (i % 4) * 0.52, 1.92 - Math.floor(i / 4) * 0.48, -2.53);
       (n.material as MeshLambertMaterial).emissiveIntensity = K.selaluMalam ? 0.7 : 0.2;
       n.rotation.z = ((i * 37) % 7) / 60 - 0.05;
       return n;
     });
 
-    // Furniture.
+    // Helper furnitur profesional.
+    const legM = mat('#4b3b62', 'kaki');
+    const chairM = mat('#3a2a5c', 'kursi');
+    const metalM = mat('#8fa2b2', 'logam');
+    const screenMat = (color: string, glow: string) => mat(color, 'layar', glow);
     const shelf = (x: number, z: number, rot = 0) => {
       const g = new Group();
-      box(1.2, 1.8, 0.36, woodM, 0, 0.9, 0, g);
+      box(1.35, 1.9, 0.4, woodM, 0, 0.95, 0, g);
       const bookColors = ['#e4572e', '#2a9d8f', '#f2b134', '#3a86ff', '#8e6bd8', '#ff5d8f'];
-      for (let row = 0; row < 3; row++) for (let i = 0; i < 6; i++) box(0.14, 0.34, 0.26, mat(bookColors[(i + row) % 6]!, 'buku'), -0.45 + i * 0.18, 0.4 + row * 0.55, 0.04, g);
+      for (let row = 0; row < 3; row++) for (let i = 0; i < 6; i++) box(0.14, 0.36, 0.26, mat(bookColors[(i + row) % 6]!, 'buku'), -0.48 + i * 0.19, 0.42 + row * 0.58, 0.04, g);
       g.position.set(x, 0, z);
       g.rotation.y = rot;
       kantor.add(g);
     };
-    shelf(-6.75, 0.0, Math.PI / 2);
-    shelf(6.2, -3.2);
+    const guestChair = (x: number, z: number, rotY = 0, cMat: Material = chairM) => {
+      const g = new Group();
+      box(0.5, 0.08, 0.48, cMat, 0, 0.48, 0, g);
+      box(0.5, 0.52, 0.08, cMat, 0, 0.76, 0.22, g);
+      for (const lx of [-0.2, 0.2]) for (const lz of [-0.18, 0.18]) box(0.05, 0.46, 0.05, metalM, lx, 0.23, lz, g);
+      g.position.set(x, 0, z);
+      g.rotation.y = rotY;
+      kantor.add(g);
+    };
     const potM = mat('#c26b3b', 'pot');
     const leafM = mat('#3f9b4f', 'daun');
     const leaf2M = mat('#5bbf5e', 'daun');
@@ -200,21 +296,283 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       add(cone(0.34 * s, 0.9 * s, leafM), x, 0.85 * s, z);
       add(ball(0.26 * s, leaf2M), x + 0.12 * s, 0.7 * s, z + 0.1 * s);
     };
-    plant(-6.5, 2.6, 1.2);
-    plant(1.5, -3.0);
-    plant(6.55, 2.6, 1.2);
-    plant(-2.3, -3.0);
-    plant(2.5, 2.6, 0.9);
-    box(1.8, 0.42, 0.7, mat('#5b4a72', 'sofa'), 0.1, 0.21, 2.3);
-    box(1.8, 0.5, 0.18, mat('#3a2a5c', 'sofa'), 0.1, 0.62, 2.62);
-    box(0.7, 0.3, 0.5, woodM, 0.1, 0.15, 1.5);
-    box(1.4, 0.95, 0.5, woodM, -1.2, 0.47, -3.1);
-    box(0.36, 0.42, 0.3, trimM, -1.45, 1.16, -3.1);
-    add(cyl(0.07, 0.06, 0.14, mat('#ffffff', 'kertas')), -1.0, 1.02, -3.05);
-    const pendant: Mesh[] = [];
-    for (const [x, z] of [[-4.4, 0], [0.1, 0.2], [4.5, -0.2]] as const) {
-      box(0.02, 0.9, 0.02, trimM, x, 3.15, z);
-      pendant.push(add(cone(0.32, 0.3, mat('#271b3f', 'lampu', '#000000'), true), x, 2.6, z));
+    const acBodyM = mat('#e8eef5', 'kertas');
+    const acTrimM = mat('#94a3b8', 'logam');
+    const acVentM = mat('#1e293b', 'bingkai');
+    const acUnit = (x: number, y = 2.86, zWall = Z0) => {
+      box(0.98, 0.3, 0.22, acBodyM, x, y, zWall + 0.11);
+      box(0.98, 0.04, 0.23, acTrimM, x, y + 0.02, zWall + 0.11);
+      box(0.86, 0.06, 0.04, acVentM, x, y - 0.1, zWall + 0.21);
+      box(0.07, 0.035, 0.02, screenMat('#4ade80', '#4ade80'), x + 0.36, y + 0.06, zWall + 0.22);
+    };
+    const acUnitLeft = (z: number, y = 2.82, xWall = X0) => {
+      box(0.22, 0.3, 0.98, acBodyM, xWall + 0.11, y, z);
+      box(0.23, 0.04, 0.98, acTrimM, xWall + 0.11, y + 0.02, z);
+      box(0.04, 0.06, 0.86, acVentM, xWall + 0.21, y - 0.1, z);
+      box(0.02, 0.035, 0.07, screenMat('#4ade80', '#4ade80'), xWall + 0.22, y + 0.06, z + 0.36);
+    };
+    const acStanding = (x: number, z: number, rotY = 0) => {
+      const g = new Group();
+      box(0.46, 1.65, 0.34, acBodyM, 0, 0.825, 0, g);
+      box(0.48, 0.05, 0.36, acTrimM, 0, 1.65, 0, g);
+      box(0.36, 0.38, 0.04, acVentM, 0, 1.32, 0.16, g);
+      box(0.09, 0.05, 0.03, screenMat('#38bdf8', '#38bdf8'), 0, 1.02, 0.17, g);
+      g.position.set(x, 0, z);
+      g.rotation.y = rotY;
+      kantor.add(g);
+    };
+    const binBodyM = mat('#475569', 'logam');
+    const binRimM = mat('#1e293b', 'bingkai');
+    const trashBin = (x: number, z: number, cMat: Material = binBodyM) => {
+      add(cyl(0.16, 0.13, 0.36, cMat), x, 0.18, z);
+      add(cyl(0.17, 0.17, 0.045, binRimM), x, 0.36, z);
+    };
+    const wallClock = (x: number, y: number, zWall = Z0) => {
+      add(cyl(0.22, 0.22, 0.05, trimM), x, y, zWall + 0.04).rotation.x = Math.PI / 2;
+      add(cyl(0.18, 0.18, 0.055, acBodyM), x, y, zWall + 0.045).rotation.x = Math.PI / 2;
+      box(0.02, 0.11, 0.02, trimM, x, y + 0.04, zWall + 0.08);
+      box(0.08, 0.02, 0.02, trimM, x + 0.04, y, zWall + 0.08);
+    };
+    const waterDispenser = (x: number, z: number) => {
+      box(0.38, 0.9, 0.38, acBodyM, x, 0.45, z);
+      box(0.32, 0.2, 0.06, trimM, x, 0.72, z + 0.17);
+      add(cyl(0.03, 0.03, 0.06, mat('#ef4444', 'catatan')), x - 0.07, 0.72, z + 0.2);
+      add(cyl(0.03, 0.03, 0.06, mat('#3b82f6', 'catatan')), x + 0.07, 0.72, z + 0.2);
+      add(cyl(0.16, 0.16, 0.42, mat('#7dd3fc', 'kaca', '#38bdf8')), x, 1.11, z);
+    };
+
+    // AC di seluruh ruangan (Ruang PM, Meeting, Ruang Server, Ruang Kerja, Mushola, Santai, & Dapur).
+    acUnit(-4.8, 2.88);
+    acUnit(2.6, 2.88);
+    acUnitLeft(0.2, 2.82); // AC khusus di dalam Ruang Server
+    acUnit(BOARD.x, 2.78, -2.62); // AC Ruang Kerja di atas feature wall Mission Board
+    acStanding(10.45, -2.1, -Math.PI / 4); // AC tambahan sisi kanan Ruang Kerja
+    acUnitLeft(7.6, 2.82); // AC Mushola (terpisah dari jendela z = 5.0 & kaligrafi z = 6.4)
+    acStanding(-4.15, 3.84, 0); // AC Ruang Santai menempel rapi di sudut dinding utara
+    acStanding(3.35, 7.75, Math.PI / 2); // AC Ruang Dapur di sisi kiri agar sisi kulkas bersih
+
+    // 1) Ruang PM (-11 .. -1, z: -8.5 .. -2.7): rak buku, kredensa eksekutif, jam dinding, sertifikat, 2 kursi tamu, sofa, TV, tong sampah.
+    shelf(-7.1, -8.22, 0);
+    box(1.4, 0.72, 0.42, woodM, -2.0, 0.36, -8.22);
+    wallClock(-3.4, 2.45);
+    box(0.04, 0.54, 0.7, mat('#d4a373', 'kayu'), X0 + 0.03, 1.98, -3.4);
+    box(0.05, 0.4, 0.56, acBodyM, X0 + 0.04, 1.98, -3.4);
+    guestChair(-5.25, -5.2, 0);
+    guestChair(-4.35, -5.2, 0);
+    trashBin(-5.8, -5.8);
+    trashBin(-7.85, -3.75);
+    // TV dinding kiri Ruang PM menghadap +X ke sofa.
+    box(0.44, 0.54, 1.9, woodM, -10.66, 0.27, -5.2);
+    box(0.08, 0.92, 1.62, trimM, -10.86, 1.58, -5.2);
+    box(0.03, 0.8, 1.48, screenMat('#1d2d50', '#3a86ff'), -10.81, 1.58, -5.2);
+    // Sofa & meja tamu di Ruang PM menghadap -X ke TV + majalah.
+    box(0.76, 0.42, 1.9, mat('#5b4a72', 'sofa'), -7.85, 0.21, -5.2);
+    box(0.18, 0.5, 1.9, mat('#3a2a5c', 'sofa'), -7.52, 0.62, -5.2);
+    box(0.14, 0.24, 0.36, mat('#ffd166', 'catatan'), -7.72, 0.52, -5.8);
+    box(0.52, 0.3, 0.98, woodM, -9.15, 0.15, -5.2);
+    box(0.24, 0.03, 0.32, mat('#ffffff', 'kertas'), -9.15, 0.32, -5.33);
+    add(cyl(0.05, 0.04, 0.1, mat('#ffd166', 'kertas')), -9.15, 0.35, -4.95);
+    plant(-10.35, -3.35, 1.05);
+    plant(-1.5, -7.75, 0.95);
+
+    // 2) Ruang Meeting (-1 .. +11, z: -8.5 .. -2.7): ruang rapat privat, TV besar, proyektor, meja 3.6m (tanpa gelas), speaker rapat, 6 kursi.
+    box(2.35, 0.5, 0.44, woodM, 5.0, 0.25, Z0 + 0.25);
+    box(2.45, 1.32, 0.09, trimM, 5.0, 1.82, Z0 + 0.06);
+    box(2.26, 1.16, 0.03, screenMat('#13293d', '#38bdf8'), 5.0, 1.82, Z0 + 0.12);
+    box(0.65, 0.2, 0.02, mat('#ffd166', 'catatan', '#ffd166'), 4.45, 2.02, Z0 + 0.15);
+    box(0.84, 0.42, 0.02, mat('#7bdff2', 'catatan', '#7bdff2'), 5.58, 1.76, Z0 + 0.15);
+    wallClock(7.3, 2.45);
+    trashBin(9.8, -3.5);
+    // Proyektor gantung di atas meja rapat menghadap TV/layar (-Z).
+    box(0.06, 0.65, 0.06, metalM, 5.0, 3.16, -4.3);
+    box(0.46, 0.16, 0.38, mat('#f3efe8', 'kertas'), 5.0, 2.8, -4.3);
+    add(cyl(0.07, 0.07, 0.1, trimM), 5.0, 2.79, -4.52).rotation.x = Math.PI / 2;
+    add(cyl(0.05, 0.05, 0.04, screenMat('#38bdf8', '#38bdf8')), 5.0, 2.79, -4.57).rotation.x = Math.PI / 2;
+    const beamM = new MeshBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.1, depthWrite: false });
+    disposables.push(beamM);
+    const beam = add(cone(0.8, 3.8, beamM, true), 5.0, 2.35, -6.4);
+    beam.rotation.x = -Math.PI / 2 - 0.22;
+    // Meja Rapat Besar, folder rapat, kotak kabel, speakerphone rapat (tanpa gelas), & 6 Kursi Meeting.
+    box(3.6, 0.08, 1.5, mat('#c9a27c', 'meja'), 5.0, 0.78, -5.5);
+    box(0.1, 0.72, 0.85, legM, 3.7, 0.38, -5.5);
+    box(0.1, 0.72, 0.85, legM, 6.3, 0.38, -5.5);
+    box(0.75, 0.03, 0.24, trimM, 5.0, 0.83, -5.5);
+    add(cyl(0.14, 0.16, 0.04, trimM), 5.0, 0.84, -5.2);
+    for (const [bx, bz] of [[4.15, -5.58], [5.85, -5.42]] as const) box(0.36, 0.03, 0.28, mat('#ffffff', 'kertas'), bx, 0.83, bz);
+    for (const ms of MEETING_SEATS) guestChair(ms.x, ms.z, ms.rotY);
+    plant(10.3, -7.8, 1.0);
+    plant(-0.35, -7.8, 0.95);
+
+    // 3a) Ruang Server Khusus (-11 .. -7.2, z: -2.7 .. +3.5): berdinding kaca bening, 4 rak server + UPS + FM-200 + AC khusus di dalamnya.
+    box(3.72, 0.03, 6.12, mat('#1e293b', 'alas'), -9.1, 0.015, 0.4);
+    for (const sz of [-1.6, -0.5, 0.6, 1.7]) {
+      box(0.56, 1.82, 0.62, trimM, -10.55, 0.91, sz);
+      for (let sy = 0; sy < 4; sy++) {
+        box(0.03, 0.18, 0.48, binBodyM, -10.26, 0.42 + sy * 0.36, sz);
+        box(0.02, 0.035, 0.05, screenMat('#4ade80', '#4ade80'), -10.24, 0.44 + sy * 0.36, sz - 0.14);
+        box(0.02, 0.035, 0.05, screenMat('#38bdf8', '#38bdf8'), -10.24, 0.44 + sy * 0.36, sz - 0.06);
+      }
+    }
+    box(0.46, 0.68, 0.42, binBodyM, -10.55, 0.34, 2.8);
+    box(0.03, 0.06, 0.06, screenMat('#facc15', '#facc15'), -10.31, 0.55, 2.8);
+    add(cyl(0.12, 0.12, 0.78, mat('#dc2626', 'catatan')), -8.0, 0.39, -2.0);
+    add(cyl(0.03, 0.03, 0.1, trimM), -8.0, 0.82, -2.0);
+    trashBin(-8.0, -1.1);
+
+    // 3b) Ruang Kerja Tengah (-7.2 .. +11.0, z: -2.7 .. +3.5): lemari arsip, printer, P3K, mesin absensi, APAR, CCTV, 4 tong sampah meja.
+    box(1.1, 0.88, 0.46, woodM, -6.1, 0.44, -2.28);
+    box(1.1, 0.88, 0.46, woodM, 7.2, 0.44, -2.28);
+    box(0.84, 0.9, 0.54, woodM, -6.15, 0.45, 2.75);
+    box(0.48, 0.32, 0.38, trimM, -6.15, 1.06, 2.75);
+    box(0.28, 0.05, 0.2, mat('#ffffff', 'kertas'), -6.15, 1.24, 2.75);
+    // Mesin Absensi & Kotak P3K pada dinding utara Ruang Kerja (z = -2.7) menghadap +Z.
+    box(0.2, 0.24, 0.08, trimM, -0.65, 0.82, -2.59);
+    box(0.11, 0.1, 0.03, screenMat('#38bdf8', '#38bdf8'), -0.65, 0.85, -2.54);
+    box(0.32, 0.38, 0.08, acBodyM, 3.55, 0.82, -2.59);
+    box(0.16, 0.04, 0.02, mat('#ef4444', 'catatan'), 3.55, 0.82, -2.54);
+    box(0.04, 0.16, 0.02, mat('#ef4444', 'catatan'), 3.55, 0.82, -2.54);
+    // CCTV sudut feature wall & APAR.
+    add(ball(0.1, trimM, true), 2.8, 2.9, -2.55).rotation.x = Math.PI;
+    add(cyl(0.09, 0.09, 0.48, mat('#dc2626', 'catatan')), -5.2, 0.24, 2.85);
+    add(cyl(0.03, 0.03, 0.08, trimM), -5.2, 0.52, 2.85);
+    // Tong sampah di masing-masing 4 meja Ruang Kerja (Developer, Tester, Anomali, Technical Writter).
+    for (const [bx, bz] of [[-2.9, 0.7], [0.5, 0.7], [5.9, 0.7], [9.3, 0.7]] as const) trashBin(bx, bz);
+    plant(-6.5, -1.5, 0.9);
+    plant(-4.4, 2.88, 0.85);
+    plant(10.35, 2.85, 0.95);
+
+    // 4) Zona Bawah (-11.0 .. +11.0, z: +3.5 .. +8.5):
+    // 4a) Tempat Ibadah / Mushola (-11.0 .. -4.8, z: +3.5 .. +8.5).
+    box(4.2, 0.025, 2.8, mat('#1f7a6e', 'karpet'), -7.8, 0.015, 6.4);
+    for (const sx of [-8.8, -7.8, -6.8]) {
+      box(0.58, 0.02, 1.15, mat(sx === -7.8 ? '#8f2d46' : '#14534a', 'catatan'), sx, 0.032, 6.3);
+    }
+    box(0.04, 0.72, 0.62, mat('#d4a373', 'kayu'), X0 + 0.04, 1.45, 6.4);
+    box(0.34, 0.78, 0.72, woodM, -5.45, 0.39, 7.85);
+    box(0.22, 0.12, 0.34, mat('#ffffff', 'kertas'), -5.45, 0.84, 7.85);
+    box(0.3, 0.28, 0.6, woodM, -5.55, 0.14, 4.15);
+    plant(-10.3, 7.85, 0.9);
+
+    // 4b) Area Santai (-4.8 .. +2.8, z: +3.5 .. +8.5): tata letak lounge L-shape nyaman & estetik (TV, sideboard, sofa menempel dinding, armchair, coffee table, lampu).
+    // Sideboard rendah & lukisan dekoratif di dinding utara (z = 3.5) menghadap +Z.
+    box(2.1, 0.58, 0.42, woodM, -0.9, 0.29, 3.82);
+    box(0.36, 0.08, 0.26, mat('#e4572e', 'buku'), -1.4, 0.62, 3.82);
+    box(0.32, 0.07, 0.24, mat('#3a86ff', 'buku'), -1.4, 0.69, 3.82);
+    add(cyl(0.14, 0.1, 0.16, potM), -0.45, 0.66, 3.82);
+    add(ball(0.14, leaf2M), -0.45, 0.8, 3.82);
+    for (const ax of [-1.45, -0.35]) {
+      box(0.68, 0.46, 0.03, trimM, ax, 0.96, 3.59);
+      box(0.56, 0.34, 0.02, mat(ax < -1 ? '#ffd166' : '#7bdff2', 'kertas'), ax, 0.96, 3.61);
+    }
+    // Kabinet media, TV game layar lebar, soundbar & Game Console pada partisi barat (-4.8) menghadap +X.
+    box(0.48, 0.48, 2.3, woodM, -4.36, 0.24, 6.95);
+    box(0.08, 0.92, 1.76, trimM, -4.46, 1.18, 6.95);
+    box(0.03, 0.8, 1.6, screenMat('#13293d', '#38bdf8'), -4.41, 1.18, 6.95);
+    box(0.02, 0.14, 0.68, screenMat('#4ade80', '#4ade80'), -4.39, 1.38, 6.72);
+    box(0.02, 0.26, 0.45, screenMat('#facc15', '#facc15'), -4.39, 1.1, 7.32);
+    box(0.02, 0.18, 0.36, screenMat('#f43f5e', '#f43f5e'), -4.39, 1.06, 6.58);
+    box(0.1, 0.07, 1.1, trimM, -4.24, 0.51, 6.95);
+    // Konsol Game (PS-style putih-hitam dengan LED biru menyala) + dock aksesoris di atas kabinet TV.
+    box(0.15, 0.36, 0.25, acBodyM, -4.28, 0.66, 7.82);
+    box(0.08, 0.34, 0.21, trimM, -4.28, 0.66, 7.82);
+    box(0.02, 0.26, 0.03, screenMat('#38bdf8', '#38bdf8'), -4.2, 0.67, 7.82);
+    box(0.14, 0.1, 0.2, trimM, -4.28, 0.53, 6.08);
+    box(0.03, 0.04, 0.12, screenMat('#4ade80', '#4ade80'), -4.2, 0.54, 6.08);
+    // Sofa utama 3-seater menempel rapi di dinding timur (x = 2.8) menghadap -X ke meja kopi & TV.
+    box(0.84, 0.42, 2.35, mat('#5b4a72', 'sofa'), 2.2, 0.21, 7.0);
+    box(0.18, 0.5, 2.35, mat('#3a2a5c', 'sofa'), 2.55, 0.62, 7.0);
+    box(0.14, 0.24, 0.38, mat('#ffd166', 'catatan'), 2.33, 0.52, 6.25);
+    box(0.14, 0.24, 0.38, mat('#7bdff2', 'catatan'), 2.33, 0.52, 7.75);
+    // Sofa tambahan 2-seater khusus main game & santai di sisi utara karpet menghadap +Z.
+    const sofa2M = mat('#3d5a80', 'sofa');
+    const sofa2BackM = mat('#293d5c', 'sofa');
+    box(1.75, 0.4, 0.8, sofa2M, -0.25, 0.2, 5.75);
+    box(1.75, 0.5, 0.18, sofa2BackM, -0.25, 0.61, 5.43);
+    box(0.16, 0.32, 0.8, sofa2BackM, -1.04, 0.44, 5.75);
+    box(0.16, 0.32, 0.8, sofa2BackM, 0.54, 0.44, 5.75);
+    box(0.36, 0.24, 0.14, mat('#ffd166', 'catatan'), -0.68, 0.5, 5.58);
+    box(0.36, 0.24, 0.14, mat('#ff8fa3', 'catatan'), 0.18, 0.5, 5.58);
+    // Kursi Santai (Lounge Armchair) bersudut diagonal di kiri-atas karpet menghadap meja kopi & TV.
+    const loungeM = mat('#2a9d8f', 'sofa');
+    const loungeDarkM = mat('#1e6f65', 'sofa');
+    const chairGroup = new Group();
+    box(0.8, 0.36, 0.78, loungeM, 0, 0.18, 0, chairGroup);
+    box(0.8, 0.52, 0.16, loungeDarkM, 0, 0.58, -0.31, chairGroup);
+    box(0.14, 0.34, 0.78, loungeDarkM, -0.39, 0.45, 0, chairGroup);
+    box(0.14, 0.34, 0.78, loungeDarkM, 0.39, 0.45, 0, chairGroup);
+    box(0.46, 0.22, 0.14, mat('#ffd166', 'catatan'), 0, 0.44, -0.15, chairGroup);
+    chairGroup.position.set(-2.45, 0, 5.85);
+    chairGroup.rotation.y = 0.55;
+    kantor.add(chairGroup);
+    // Meja kopi desainer berkaki ramping + 2 stik gamepad nirkabel, majalah, cangkir, mini sukulen; standing lamp & tong sampah.
+    box(1.25, 0.06, 1.1, woodM, -0.55, 0.33, 7.2);
+    for (const lx of [-1.06, -0.04]) for (const lz of [6.76, 7.64]) box(0.06, 0.3, 0.06, legM, lx, 0.15, lz);
+    box(0.3, 0.04, 0.24, mat('#ffffff', 'kertas'), -0.92, 0.38, 7.05);
+    add(cyl(0.08, 0.06, 0.1, potM), -0.95, 0.41, 7.42);
+    add(ball(0.09, leaf2M), -0.95, 0.5, 7.42);
+    add(cyl(0.05, 0.04, 0.1, mat('#ffd166', 'kertas')), -0.22, 0.41, 7.48);
+    for (const [gx, gz, glowC] of [[-0.42, 6.98, '#38bdf8'], [-0.14, 7.12, '#f43f5e']] as const) {
+      box(0.18, 0.035, 0.11, trimM, gx, 0.38, gz);
+      box(0.04, 0.02, 0.04, screenMat(glowC, glowC), gx + 0.04, 0.4, gz);
+    }
+    add(cyl(0.18, 0.18, 0.04, metalM), 2.2, 0.02, 5.42);
+    add(cyl(0.03, 0.03, 1.45, metalM), 2.2, 0.74, 5.42);
+    const standLamp = add(cone(0.22, 0.26, mat('#fff3b0', 'lampu', '#000000'), true), 2.2, 1.5, 5.42);
+    trashBin(2.2, 8.32);
+    plant(-4.25, 8.2, 0.95);
+
+    // 4c) Ruang Dapur / Kitchen Set (+2.8 .. +11.0, z: +3.5 .. +8.5): kitchen counter, microwave, kulkas, dispenser, meja makan & kursi.
+    box(2.5, 0.88, 0.64, woodM, 7.8, 0.44, 3.94);
+    box(2.54, 0.06, 0.68, mat('#f3efe8', 'kertas'), 7.8, 0.9, 3.94);
+    box(0.42, 0.03, 0.32, metalM, 6.95, 0.94, 3.94);
+    box(0.04, 0.16, 0.04, metalM, 6.95, 1.02, 3.74);
+    box(0.44, 0.24, 0.3, acBodyM, 7.85, 1.05, 3.92);
+    box(0.26, 0.16, 0.02, trimM, 7.81, 1.05, 4.08);
+    box(0.34, 0.36, 0.26, trimM, 8.65, 1.11, 3.9);
+    add(cyl(0.06, 0.05, 0.12, mat('#ffffff', 'kertas')), 8.55, 0.99, 4.1);
+    add(cyl(0.06, 0.05, 0.12, mat('#ffd166', 'kertas')), 8.75, 0.99, 4.1);
+    box(0.62, 1.54, 0.62, mat('#e5eaf2', 'kertas'), 9.85, 0.77, 4.02);
+    box(0.42, 0.04, 0.03, metalM, 9.85, 0.94, 4.35);
+    waterDispenser(5.1, 4.0);
+    trashBin(5.8, 4.0, mat('#5b6475', 'logam'));
+    trashBin(8.6, 7.6, mat('#5b6475', 'logam'));
+    // Meja Kitchen Set untuk makan & minum + 3 kursi makan (jalur z = 7.15 dibiarkan terbuka untuk kopi/minum).
+    box(2.2, 0.07, 0.86, mat('#e6d7c3', 'meja'), 6.8, 0.76, 6.1);
+    for (const lx of [5.95, 7.65]) for (const lz of [5.78, 6.42]) box(0.06, 0.72, 0.06, legM, lx, 0.36, lz);
+    add(cyl(0.14, 0.12, 0.03, mat('#ffffff', 'kertas')), 6.3, 0.81, 6.08);
+    add(cyl(0.14, 0.12, 0.03, mat('#ffffff', 'kertas')), 7.3, 0.81, 6.12);
+    add(cyl(0.05, 0.04, 0.12, mat('#ffd166', 'kertas')), 6.72, 0.85, 6.05);
+    add(cyl(0.07, 0.07, 0.18, metalM), 6.95, 0.88, 6.2);
+    guestChair(6.2, 5.45, Math.PI);
+    guestChair(7.4, 5.45, Math.PI);
+    guestChair(5.38, 6.1, -Math.PI / 2);
+    plant(3.35, 4.1, 0.95);
+    plant(10.35, 7.85, 1.0);
+
+    const pendant: { shade: Mesh; bulb: Mesh; light: PointLight; glow: string; intensity: number }[] = [];
+    const roomLampDefs: { x: number; z: number; distance: number; intensity: number; shade?: string; glow?: string }[] = [
+      { x: -6.0, z: -5.6, distance: 12, intensity: 9.0 }, // Ruang PM
+      { x: 5.0, z: -5.5, distance: 13, intensity: 9.0 }, // Ruang Meeting
+      { x: -9.1, z: 0.4, distance: 10, intensity: 7.5, shade: '#60a5fa', glow: '#e0f2fe' }, // Ruang Server
+      { x: -2.0, z: 0.4, distance: 12, intensity: 8.5 }, // Ruang Kerja (kiri)
+      { x: 6.6, z: 0.4, distance: 12, intensity: 8.5 }, // Ruang Kerja (kanan)
+      { x: -7.8, z: 6.0, distance: 10, intensity: 7.5 }, // Mushola
+      { x: -0.8, z: 6.95, distance: 11, intensity: 7.5 }, // Area Santai
+      { x: 7.0, z: 6.0, distance: 11, intensity: 8.0 }, // Ruang Dapur
+    ];
+    for (const rl of roomLampDefs) {
+      const shadeColor = rl.shade ?? '#ffb35c';
+      const glow = rl.glow ?? '#ffe29a';
+      box(0.02, 0.95, 0.02, trimM, rl.x, 3.35, rl.z);
+      const shade = add(cone(0.36, 0.28, mat('#271b3f', 'lampu', '#000000'), true), rl.x, 2.8, rl.z);
+      const bulb = add(ball(0.11, mat('#fff6d6', 'lampu', '#000000')), rl.x, 2.68, rl.z);
+      bulb.visible = false;
+      const light = new PointLight(glow, 0, rl.distance, 1.2);
+      light.position.set(rl.x, 2.62, rl.z);
+      kantor.add(light);
+      disposables.push({ dispose: () => (light.dispose(), light.removeFromParent()) });
+      (shade.material as MeshLambertMaterial).userData.shadeGlow = shadeColor;
+      pendant.push({ shade, bulb, light, glow, intensity: rl.intensity });
     }
 
     let grassM: Material & { color: Color } | null = null;
@@ -238,9 +596,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const L = K.luar;
       const grassMat = mat('#8cc672', 'tanah');
       grassM = grassMat;
-      if (L.bentuk === 'bulat') add(cyl(L.ukuran / 2, L.ukuran / 2 + 0.3, 0.3, grassMat), 0, -0.8, -1);
-      else box(L.ukuran, 0.2, L.ukuran, grassMat, 0, -0.75, L.ukuran < 40 ? -2 : 0);
-      if (L.alas) box(L.ukuran + 0.6, 0.7, L.ukuran + 0.6, mat(L.alas, 'alas'), 0, -1.2, L.ukuran < 40 ? -2 : 0);
+      if (L.bentuk === 'bulat') add(cyl(L.ukuran / 2, L.ukuran / 2 + 0.3, 0.3, grassMat), 0, -0.8, 0);
+      else box(L.ukuran, 0.2, L.ukuran, grassMat, 0, -0.75, 0);
+      if (L.alas) box(L.ukuran + 0.6, 0.7, L.ukuran + 0.6, mat(L.alas, 'alas'), 0, -1.2, 0);
       const trunkM = mat('#7a4a2a', 'batang');
       const crownM = [mat('#4f9d4a', 'daun'), mat('#6dbb5a', 'daun'), mat('#f6a5c0', 'daun')];
       const tree = (x: number, z: number, s: number, c: number) => {
@@ -250,14 +608,14 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       };
       // Behind and left of the office only: nothing in front of the camera.
       const spots: [number, number, number, number][] = [
-        [-9.5, -5.5, 1.3, 0], [-10.5, -1, 1.1, 1], [-10, 3.5, 1.4, 2], [-5, -6.5, 1.2, 1], [-1, -6.8, 1.5, 0], [3.5, -6.5, 1.2, 2],
-        [8, -6, 1.3, 1], [-12, 7, 1.2, 0], [12, -9, 1.4, 2], [-8, -8.5, 1.1, 2],
+        [-13.5, -10.5, 1.3, 0], [-14.5, -1.2, 1.1, 1], [-14, 8.5, 1.4, 2], [-7.5, -12.0, 1.2, 1], [-1.5, -12.2, 1.5, 0], [5.5, -11.8, 1.2, 2],
+        [12.4, -10.8, 1.3, 1], [-15.5, 11.5, 1.2, 0], [15.5, -13.5, 1.4, 2], [-11.5, -13.2, 1.1, 2],
       ];
-      const muat = (x: number, z: number) => (L.bentuk === 'bulat' ? Math.hypot(x, z + 1) < L.ukuran / 2 - 1 : Math.abs(x) < L.ukuran / 2 - 0.8 && Math.abs(z + (L.ukuran < 40 ? 2 : 0)) < L.ukuran / 2 - 0.8);
+      const muat = (x: number, z: number) => (L.bentuk === 'bulat' ? Math.hypot(x, z) < L.ukuran / 2 - 1 : Math.abs(x) < L.ukuran / 2 - 0.8 && Math.abs(z) < L.ukuran / 2 - 0.8);
       for (const [x, z, s2, c] of spots) if (muat(x, z)) tree(x, z, s2, c);
       const stoneM = mat('#d8cfc2', 'batu');
       for (let i = 0; i < 7; i++) {
-        const sx = -7.8 - i * 0.75;
+        const sx = -11.8 - i * 0.75;
         if (!muat(sx, 0.2)) continue;
         const st = add(cyl(0.35, 0.38, 0.06, stoneM), sx, -0.63, 0.2 + (i % 2) * 0.3);
         st.scale.set(1, 1, 0.7);
@@ -273,41 +631,50 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     }
 
     // ---------- desks and agents ----------
-    const legM = mat('#4b3b62', 'kaki');
-    const chairM = mat('#3a2a5c', 'kursi');
     const shadowM = new MeshBasicMaterial({ color: '#1b1330', transparent: true, opacity: 0.14, depthWrite: false });
     disposables.push(shadowM);
     const nightLights = !!cinematic && !touch;
     const hk = 0.24 * (K.agen.kepala - 1);
     const actors: Actor[] = desks.map((d, i) => {
       const { x, z } = d.desk;
-      const deskTop = box(1.4, 0.08, 0.76, mat('#c9a27c', 'meja', '#000000'), x, 0.78, z);
-      box(1.3, 0.7, 0.05, legM, x, 0.38, z - 0.32);
-      box(0.06, 0.74, 0.66, woodM, x - 0.64, 0.38, z);
-      box(0.06, 0.74, 0.66, woodM, x + 0.64, 0.38, z);
-      box(0.66, 0.44, 0.05, trimM, x - 0.05, 1.12, z - 0.22);
-      const screen = box(0.6, 0.36, 0.01, mat('#1b1330', 'layar', '#000000'), x - 0.05, 1.12, z - 0.19);
-      box(0.08, 0.16, 0.08, trimM, x - 0.05, 0.9, z - 0.22);
-      if (d.desk.room === 'bizdev') box(0.36, 0.26, 0.04, trimM, x + 0.45, 1.02, z - 0.12).rotation.set(0, -0.5, 0);
-      box(0.52, 0.02, 0.18, mat('#efe9f6', 'kertas'), x - 0.05, 0.83, z + 0.08);
-      add(cyl(0.06, 0.05, 0.12, mat(d.desk.color, 'pot')), x + 0.5, 0.88, z + 0.15);
-      const book = box(0.34, 0.06, 0.26, mat('#f3355b', 'buku'), x + 0.32, 0.86, z + 0.12);
-      const lamp = add(ball(0.1, mat('#fff3b0', 'lampu', '#ffcf4d')), x - 0.52, 1.1, z - 0.15);
-      box(0.04, 0.28, 0.04, trimM, x - 0.52, 0.96, z - 0.15);
+      const isPm = d.desk.key === 'pm';
+      const dir = isPm ? -1 : 1;
+      const homeRotY = isPm ? Math.PI : 0;
+      const deskTop = box(1.45, 0.08, 0.78, mat('#c9a27c', 'meja', '#000000'), x, 0.78, z);
+      box(1.35, 0.7, 0.05, legM, x, 0.38, z - 0.32 * dir);
+      box(0.06, 0.74, 0.68, woodM, x - 0.66, 0.38, z);
+      box(0.06, 0.74, 0.68, woodM, x + 0.66, 0.38, z);
+      const monX = isPm ? x + 0.42 : x - 0.05;
+      const monZ = isPm ? z - 0.14 : z - 0.22;
+      const monFrame = box(0.66, 0.44, 0.05, trimM, monX, 1.12, monZ);
+      const screen = box(0.6, 0.36, 0.01, mat('#1b1330', 'layar', '#000000'), monX, 1.12, monZ + (isPm ? -0.03 : 0.03));
+      box(0.08, 0.16, 0.08, trimM, monX, 0.9, monZ);
+      if (isPm) {
+        monFrame.rotation.y = -0.45;
+        screen.rotation.y = -0.45;
+      } else if (d.desk.key === 'developer' || d.desk.key === 'anomali') {
+        box(0.36, 0.26, 0.04, trimM, x + 0.45, 1.02, z - 0.12).rotation.set(0, -0.5, 0);
+      }
+      box(0.52, 0.02, 0.18, mat('#efe9f6', 'kertas'), x - 0.05, 0.83, z + 0.08 * dir);
+      add(cyl(0.06, 0.05, 0.12, mat(d.desk.color, 'pot')), x + (isPm ? -0.52 : 0.5), 0.88, z + 0.15 * dir);
+      const book = box(0.34, 0.06, 0.26, mat('#f3355b', 'buku'), x + (isPm ? -0.32 : 0.32), 0.86, z + 0.12 * dir);
+      const lamp = add(ball(0.1, mat('#fff3b0', 'lampu', '#ffcf4d')), x - 0.52, 1.1, z - 0.15 * dir);
+      box(0.04, 0.28, 0.04, trimM, x - 0.52, 0.96, z - 0.15 * dir);
       let light: PointLight | null = null;
       if (nightLights) {
         light = new PointLight('#ffb35c', 0, 4.5, 1.6);
-        light.position.set(x - 0.4, 1.5, z + 0.2);
+        light.position.set(x - 0.4, 1.5, z + 0.2 * dir);
         kantor.add(light);
       }
-      box(0.56, 0.08, 0.56, chairM, x, 0.5, z + 0.75);
-      box(0.56, 0.62, 0.08, chairM, x, 0.84, z + 1.03);
-      box(0.06, 0.46, 0.06, legM, x, 0.25, z + 0.75);
-      const sh = add(new Mesh(geo(new CircleGeometry(0.95, 24)), shadowM), x, 0.006, z + 0.3);
+      box(0.56, 0.08, 0.56, chairM, x, 0.5, z + 0.75 * dir);
+      box(0.56, 0.62, 0.08, chairM, x, 0.84, z + 1.03 * dir);
+      box(0.06, 0.46, 0.06, legM, x, 0.25, z + 0.75 * dir);
+      const sh = add(new Mesh(geo(new CircleGeometry(0.95, 24)), shadowM), x, 0.006, z + 0.3 * dir);
       sh.rotation.x = -Math.PI / 2;
       const root = new Group();
-      const seat = new Vector3(x, 0, z + 0.72);
+      const seat = new Vector3(x, 0, z + 0.72 * dir);
       root.position.copy(seat);
+      root.rotation.y = homeRotY;
       const shirt = mat(d.desk.color, 'baju');
       const pants = mat('#2b2340', 'celana');
       const skin = mat(SKIN[i % SKIN.length]!, 'kulit');
@@ -328,7 +695,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const legL = limb(0.085, 0.38, pants, -0.11, 0.62);
       const legR = limb(0.085, 0.38, pants, 0.11, 0.62);
       kantor.add(root);
-      return { key: d.desk.key, root, body, head, armL, armR, legL, legR, screen, deskTop, book, lamp, light, seat, label: new Vector3(), phase: i * 1.7, index: i };
+      return { key: d.desk.key, root, body, head, armL, armR, legL, legR, screen, deskTop, book, lamp, light, seat, homeRotY, label: new Vector3(), phase: i * 1.7, index: i };
     });
 
     // ---------- camera ----------
@@ -340,9 +707,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const aspect = w / h;
       // Portrait full screen (reels): the camera turns toward the long side, so the office runs down the screen.
       portrait = !!cinematic && aspect < 0.8;
-      let halfW = (cinematic ? (portrait ? 5.2 : 7.0) : 7.4) * (dunia.lebar ?? 1);
+      let halfW = (cinematic ? (portrait ? 9.6 : 13.5) : 14.2) * (dunia.lebar ?? 1);
       let halfH = halfW / aspect;
-      const minH = (cinematic ? (portrait ? 3 : 4.6) : 4.9) * (dunia.lebar ?? 1);
+      const minH = (cinematic ? (portrait ? 6.2 : 9.2) : 9.6) * (dunia.lebar ?? 1);
       if (halfH < minH) {
         halfH = minH;
         halfW = halfH * aspect;
@@ -378,11 +745,12 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const aimB = new Vector3();
     const look = new Vector3();
     const placeCamera = (t: number) => {
-      const swing = reduce ? 0 : cinematic ? (portrait ? 0.14 : 0.32) * Math.sin(t * 0.21) : 0.03 * Math.sin(t * 0.15);
+      const autoCam = !!cinematic && !!director && !reduce;
+      const swing = autoCam ? (portrait ? 0.14 : 0.32) * Math.sin(t * 0.21) : 0;
       const a = (portrait ? 1.15 : Math.PI / 4) + swing;
-      let zoom = 1;
+      let zoom = idleZoom * (dunia.zoomJauh ?? 1);
       look.copy(home);
-      if (cinematic && !reduce) {
+      if (autoCam) {
         const i = Math.floor(t / SHOT);
         const zA = shotAim(i - 1, aimA);
         const zB = shotAim(i, aimB);
@@ -391,7 +759,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         look.copy(aimA).lerp(aimB, e);
         zoom = (zA + (zB - zA) * e) * (1 + 0.03 * Math.sin(t * 0.5));
       }
-      camera.position.set(look.x + 17 * Math.sin(a), look.y + 13.5, look.z + 17 * Math.cos(a));
+      camera.position.set(look.x + 34 * Math.sin(a), look.y + 25, look.z + 34 * Math.cos(a));
       camera.lookAt(look);
       if (camera.zoom !== zoom) {
         camera.zoom = zoom;
@@ -407,28 +775,61 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const y = ((1 - proj.y) / 2) * el.clientHeight;
       node.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
     };
-    const boardAt = new Vector3(BOARD.x, 2.75 + naik, Z0 + 0.1);
+    const boardAt = new Vector3(BOARD.x, 2.6 + naik, -2.55);
     const labelAt = new Vector3();
     const dest = new Vector3();
     const pos = new Vector3();
     const ahead = new Vector3();
     const tmp = new Vector3();
-    // A walk from the desk to a spot goes by the corridor (z = 0.05, through the doorways), never through a wall.
-    const CORRIDOR = 0.05;
+    // Jalur antar-ruang: Ruang Kerja langsung berbatasan dengan Ruang PM & Meeting di z = -2.7, poros tengah x = 3.55, dan sisi bawah z = 4.9.
+    // PM keluar pintu depannya ke Ruang Kerja (z = -1.7) lalu ke tujuannya tanpa pernah melewati Ruang Meeting.
     const pathAt = (from: Vector3, to: Vector3, k: number, out: Vector3, _scratch: Vector3) => {
-      const p0 = from;
-      const p1x = from.x, p1z = CORRIDOR;
-      const p2x = to.x, p2z = CORRIDOR;
-      const l1 = Math.abs(p1z - p0.z);
-      const l2 = Math.abs(p2x - p1x);
-      const l3 = Math.abs(to.z - p2z);
-      const L = l1 + l2 + l3 || 1;
-      let d = k * L;
-      if (d <= l1) return out.set(p0.x, 0, p0.z + Math.sign(p1z - p0.z) * d);
-      d -= l1;
-      if (d <= l2) return out.set(p1x + Math.sign(p2x - p1x) * d, 0, p1z);
-      d -= l2;
-      return out.set(p2x, 0, p2z + Math.sign(to.z - p2z) * Math.min(d, l3));
+      const zoneOf = (z: number) => (z < -2.7 ? 'top' : z < 3.5 ? 'mid' : 'bot');
+      const zA = zoneOf(from.z);
+      const zB = zoneOf(to.z);
+      const pts: [number, number][] = [[from.x, from.z]];
+      if (zA === 'top') {
+        const doorX = from.x < -1.0 ? -2.2 : 4.85;
+        pts.push([doorX, from.z], [doorX, -1.7]);
+        if (zB === 'top') {
+          const toDoorX = to.x < -1.0 ? -2.2 : 4.85;
+          pts.push([toDoorX, -1.7], [toDoorX, to.z]);
+        } else if (zB === 'mid') {
+          pts.push([to.x, -1.7]);
+        } else {
+          pts.push([3.55, -1.7], [3.55, 4.9], [to.x, 4.9]);
+        }
+      } else if (zA === 'mid') {
+        if (zB === 'top') {
+          const toDoorX = to.x < -1.0 ? -2.2 : 4.85;
+          pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
+        } else if (zB === 'mid') {
+          pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.65], [to.x, -1.65]);
+        } else {
+          pts.push([from.x, 2.0], [3.55, 2.0], [3.55, 4.9], [to.x, 4.9]);
+        }
+      }
+      pts.push([to.x, to.z]);
+      let total = 0;
+      const segs: number[] = [];
+      for (let i = 1; i < pts.length; i++) {
+        const len = Math.hypot(pts[i]![0] - pts[i - 1]![0], pts[i]![1] - pts[i - 1]![1]);
+        segs.push(len);
+        total += len;
+      }
+      if (!total) return out.set(to.x, 0, to.z);
+      let d = Math.max(0, Math.min(1, k)) * total;
+      for (let i = 0; i < segs.length; i++) {
+        const l = segs[i]!;
+        if (d <= l || i === segs.length - 1) {
+          const r = l ? d / l : 1;
+          const [ax, az] = pts[i]!;
+          const [bx, bz] = pts[i + 1]!;
+          return out.set(ax + (bx - ax) * r, 0, az + (bz - az) * r);
+        }
+        d -= l;
+      }
+      return out.set(to.x, 0, to.z);
     };
 
     let lastNight: boolean | null = null;
@@ -448,7 +849,19 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         for (const f of floors) f.m.color.set(w(isNight ? f.r.floorNight : f.r.floor, 'lantai'));
         grassM?.color.set(w(isNight ? '#2c4a33' : '#8cc672', 'tanah'));
         lineM.color.set(w(isNight ? '#3c3029' : '#cdb79c', 'garis'));
-        for (const p of pendant) (p.material as MeshLambertMaterial).emissive.set(isNight ? '#ffb35c' : '#000000');
+        for (const p of pendant) {
+          const sm = p.shade.material as MeshLambertMaterial;
+          const bm = p.bulb.material as MeshLambertMaterial;
+          sm.emissive.set(isNight ? (sm.userData.shadeGlow as string) : '#000000');
+          sm.emissiveIntensity = isNight ? 0.75 : 0;
+          p.bulb.visible = isNight;
+          bm.emissive.set(isNight ? p.glow : '#000000');
+          bm.emissiveIntensity = isNight ? 1.15 : 0;
+          p.light.intensity = isNight ? (K.selaluMalam ? p.intensity * 0.45 : p.intensity) : 0;
+        }
+        const slm = standLamp.material as MeshLambertMaterial;
+        slm.emissive.set(isNight ? '#ffcf4d' : '#000000');
+        slm.emissiveIntensity = isNight ? 0.95 : 0;
         if (scene.fog && K.kabut) (scene.fog as Fog).color.set(isNight ? K.kabut[1] : K.kabut[0]);
         dunia.malam?.(isNight);
       }
@@ -472,34 +885,44 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           dm.emissiveIntensity = reduce ? 0.5 : 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 6));
         } else dm.emissiveIntensity = 0;
 
-        // Seated, or (siaga, cinematic) off to the board, the coffee bar or the sofa and back (lib/office idleAt).
+        // Seated, meeting in Ruang Meeting, or (siaga, cinematic) off to board, kitchen, sofa, or prayer area.
         let k = 0;
         let walking = false;
         let going = true;
         let spot: IdleSpot = 'meja';
-        if (cinematic && act === 'siaga' && !reduce) {
-          const idle = idleAt(a.key, t);
-          k = idle.k;
-          walking = idle.walking;
-          spot = idle.spot;
-          going = walking && idleAt(a.key, t + 0.05).k >= k;
+        const meeting = act === 'meeting';
+        const mSeat = MEETING_SEATS[a.index % MEETING_SEATS.length]!;
+        if (meeting) {
+          k = 1;
+          dest.set(mSeat.x, 0, mSeat.z);
+        } else {
+          if (cinematic && act === 'siaga' && !reduce) {
+            const idle = idleAt(a.key, t);
+            k = idle.k;
+            walking = idle.walking;
+            spot = idle.spot;
+            going = walking && idleAt(a.key, t + 0.05).k >= k;
+          }
+          const slot = (a.index % 3) - 1;
+          if (spot === 'papan') dest.set(BOARD.x + slot * 0.75, 0, -1.55);
+          else if (spot === 'kopi') dest.set(6.2 + (a.index % 2) * 1.2, 0, 7.15);
+          else if (spot === 'sofa') dest.set(1.98, 0, 7.0 + slot * 0.55);
+          else if (spot === 'ibadah') dest.set(-8.8 + (a.index % 3) * 1.0, 0, 6.2);
+          else dest.copy(a.seat);
         }
         const standing = k > 0;
-        const slot = (a.index % 3) - 1;
-        if (spot === 'papan') dest.set(BOARD.x + slot * 0.75, 0, Z0 + 1.15);
-        else if (spot === 'kopi') dest.set(-1.0 + slot * 0.45, 0, Z0 + 1.0);
-        else if (spot === 'sofa') dest.set(0.1 + slot * 0.55, 0, 2.2);
-        else dest.copy(a.seat);
         pathAt(a.seat, dest, k, pos, ahead);
         a.root.position.copy(pos);
-        const sitting = !standing || (spot === 'sofa' && k === 1);
-        if (standing && walking) {
+        const sitting = meeting || !standing || ((spot === 'sofa' || spot === 'kopi') && k === 1);
+        if (!meeting && standing && walking) {
           pathAt(a.seat, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp);
           const dx = ahead.x - pos.x;
           const dz = ahead.z - pos.z;
           if (dx * dx + dz * dz > 1e-8) a.root.rotation.set(0, Math.atan2(-dx, -dz), 0);
-        } else if (spot === 'sofa' && k === 1) a.root.rotation.set(0, Math.PI, 0);
-        else a.root.rotation.set(0, 0, 0);
+        } else if (meeting) a.root.rotation.set(0, mSeat.rotY, 0);
+        else if (spot === 'sofa' && k === 1) a.root.rotation.set(0, Math.PI / 2, 0);
+        else if (standing) a.root.rotation.set(0, 0, 0);
+        else a.root.rotation.set(0, a.homeRotY, 0);
         a.root.position.y = spot === 'sofa' && k === 1 ? -0.05 : 0;
         a.label.set(pos.x, (standing && !sitting ? 1.95 : (cinematic ? 1.75 : 2.1)) + hk * 2, pos.z);
         if (reduce) continue;
@@ -527,6 +950,11 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             a.armR.rotation.set(-1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
             a.body.position.y = 0.92 + 0.012 * Math.abs(s);
             a.head.rotation.set(0.1 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
+          } else if (meeting) {
+            a.armL.rotation.set(-0.7 + 0.18 * Math.max(0, Math.sin(t * 2.2 + a.phase)), 0, 0.15);
+            a.armR.rotation.set(-0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
+            a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.8 + a.phase);
+            a.head.rotation.set(0.05 * Math.sin(t * 2 + a.phase), 0.35 * Math.sin(t * 0.9 + a.phase), 0);
           } else if (act === 'belajar') {
             a.armL.rotation.set(-0.9, 0, 0.2);
             a.armR.rotation.set(-0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
@@ -602,7 +1030,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     };
     // The scene is built once per set of desks; their state is read live from `live`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [desks.map((d) => d.desk.key).join(','), cinematic, manual, gaya]);
+  }, [desks.map((d) => d.desk.key).join(','), cinematic, director, idleZoom, manual, gaya]);
 
   return <div ref={host} className="ko-canvas" />;
 }

@@ -28,7 +28,7 @@ const CYAN = '#22d3ee';
 const AMBER = '#fbbf24';
 const GELAP = '#07111f';
 /** Peran bertepi garis cahaya. */
-const TEPI = ['alas', 'meja', 'kursi', 'sofa', 'baju', 'celana', 'kulit', 'rambut', 'dinding', 'bingkai', 'kaki', 'pot', 'buku', 'logam'];
+const TEPI = ['alas', 'meja', 'kursi', 'sofa', 'baju', 'celana', 'kulit', 'rambut', 'dinding', 'kayu', 'bingkai', 'kaki', 'pot', 'buku', 'logam'];
 /** Peran yang tetap menyala (bukan dibuat gelap). */
 const TERANG = ['layar', 'lampu', 'catatan', 'neon'];
 
@@ -69,9 +69,9 @@ export const hologram: PembangunGaya = {
       dunia: ({ kantor, K, pasang }) => {
         const Y = -0.65;
         // Lantai grid cyan di dalam kantor + grid luas redup di luar.
-        const kisi = new GridHelper(15, 30, CYAN, '#0e4a5e');
-        kisi.position.set(-0.3, 0.03, -0.2);
-        const luas = new GridHelper(120, 60, '#0b3a4a', '#0a2233');
+        const kisi = new GridHelper(26, 52, CYAN, '#0e4a5e');
+        kisi.position.set(0, 0.03, 0);
+        const luas = new GridHelper(140, 70, '#0b3a4a', '#0a2233');
         luas.position.y = Y - 0.02;
         kantor.add(kisi, luas);
         for (const g of [kisi, luas]) {
@@ -79,7 +79,7 @@ export const hologram: PembangunGaya = {
           (g.material as LineBasicMaterial).opacity = g === kisi ? 0.6 : 0.5;
           s.simpan({ dispose: () => (g.geometry.dispose(), (g.material as LineBasicMaterial).dispose(), g.removeFromParent()) });
         }
-        pasang(s.simpan(new PlaneGeometry(120, 120)), s.simpan(new MeshBasicMaterial({ color: '#02060d' })), 0, Y - 0.04, 0).rotation.x = -Math.PI / 2;
+        pasang(s.simpan(new PlaneGeometry(140, 140)), s.simpan(new MeshBasicMaterial({ color: '#02060d' })), 0, Y - 0.04, 0).rotation.x = -Math.PI / 2;
         // Partikel data: dari tiap meja (dicari saat render pertama) naik melengkung ke Mission Board.
         const N = 160;
         const geo = s.simpan(new BufferGeometry());
@@ -89,7 +89,7 @@ export const hologram: PembangunGaya = {
         titik.frustumCulled = false;
         kantor.add(titik);
         s.simpan({ dispose: () => titik.removeFromParent() });
-        const board = new Vector3(0.1, 1.75, -3.3);
+        const board = new Vector3(1.6, 1.7, -2.6);
         const asal: Vector3[] = [];
         const fase = Array.from({ length: N }, () => r());
         const jalur = Array.from({ length: N }, () => r());

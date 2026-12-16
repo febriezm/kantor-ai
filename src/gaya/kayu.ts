@@ -28,7 +28,7 @@ export const kayu: PembangunGaya = {
       kapsul: (rad, len, p) => (p === 'baju' ? tabungBulat(rad, rad * 1.25, len + rad * 2, 0.04) : tabungBulat(rad, rad, len + rad * 2, rad * 0.5)),
       bola: (rad, p, kubah) =>
         p === 'daun' ? new ConeGeometry(rad, rad * 2.2, 16) : kubah ? new SphereGeometry(rad, 18, 14, 0, Math.PI * 2, 0, Math.PI / 1.8) : new SphereGeometry(rad, 18, 14),
-      luar: { ukuran: 24, alas: '#c9a06a' },
+      luar: { ukuran: 28, alas: '#c9a06a' },
       cahaya: { langit: '#fff6e6', bumi: '#b8a080', kuat: 1.4, matahari: '#fff0d8', mKuat: 1.7 },
       kabut: null,
     });

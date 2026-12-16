@@ -63,7 +63,7 @@ export const diorama: PembangunGaya = {
           transparent: p === 'kaca',
           opacity: p === 'kaca' ? 0.5 : 1,
         }),
-      luar: { ukuran: 24, alas: '#5a3a20' },
+      luar: { ukuran: 28, alas: '#5a3a20' },
       cahaya: { langit: '#fff0dc', bumi: '#5a4a3a', kuat: 1.1, matahari: '#ffe2bc', mKuat: 2.0 },
       kabut: null,
     });

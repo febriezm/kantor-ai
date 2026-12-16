@@ -29,7 +29,7 @@ export const angkringan: PembangunGaya = {
         // Gerobak angkringan di kanan kantor (beratap terpal biru, roda kayu, spanduk lukis).
         const terpal = X.terpal('#2f6fb3', '#2a62a0');
         const kg = X.kayu('#8a5a32', '#5a3518');
-        P.grup(9.6, 0.4, -Math.PI / 2, () => {
+        P.grup(13.6, 0.4, -Math.PI / 2, () => {
           P.B(4, 1.1, 1.6, P.M('#ffffff', { map: kg }), 0, 1.15, 0);
           P.B(4.3, 0.1, 1.9, P.M('#ffffff', { map: kg }), 0, 1.75, 0);
           for (const a of [-1.9, 1.9]) for (const b of [-0.8, 0.8]) P.T(0.06, 0.06, 1.7, '#5a3518', a, 2.6, b);
@@ -47,30 +47,30 @@ export const angkringan: PembangunGaya = {
           P.cahaya(1.4, 2.6, 0.4, '#ff7a30', 4, 5);
           P.bohlam(0, 3.05, 0, '#ffd27a', 7, 10);
         });
-        // Bangku kayu panjang di depan & lesehan tambahan.
+        // Bangku kayu panjang di trotoar depan & lesehan tambahan.
         const bk = X.kayu('#9a6a3a', '#5a3518');
-        for (const [x, z] of [[-3.5, 4.2], [3.5, 4.2]] as const) {
+        for (const [x, z] of [[-4.5, 10.4], [4.5, 10.4]] as const) {
           P.B(3, 0.12, 0.5, P.M('#ffffff', { map: bk }), x, Y + 0.55, z);
           for (const a of [-1.3, 1.3]) P.B(0.1, 0.5, 0.4, '#5a3518', x + a, Y + 0.25, z);
         }
-        for (const x of [-3.5, 3.5]) {
-          P.gelas(x - 0.6, Y + 0.61, 4.2);
-          P.gelas(x + 0.5, Y + 0.61, 4.2, '#7a3a1a');
+        for (const x of [-4.5, 4.5]) {
+          P.gelas(x - 0.6, Y + 0.61, 10.4);
+          P.gelas(x + 0.5, Y + 0.61, 10.4, '#7a3a1a');
         }
         // Untaian bohlam kuning di atas kantor.
-        const a = new Vector3(-7.4, 3.6, -3.5), b = new Vector3(7.4, 3.6, -3.5);
-        for (const x of [-7.4, 7.4]) for (const z of [-3.5, 3.4]) P.T(0.07, 0.07, 4.3, '#5a3518', x, Y + 2.15 + 0.1, z);
+        const a = new Vector3(-11.4, 3.8, -8.8), b = new Vector3(11.4, 3.8, -8.8);
+        for (const x of [-11.4, 11.4]) for (const z of [-8.8, 8.9]) P.T(0.07, 0.07, 4.5, '#5a3518', x, Y + 2.25 + 0.1, z);
         P.kabel(a, b, 0.25);
-        P.kabel(new Vector3(-7.4, 3.6, 3.4), new Vector3(7.4, 3.6, 3.4), 0.25);
-        for (let i = 0; i < 5; i++) {
-          P.bohlam(-6 + i * 3, 3.0, -3.0, '#ffcf6a', 4, 8);
-          P.bohlam(-6 + i * 3, 3.0, 3.3, '#ffcf6a', 4, 8);
+        P.kabel(new Vector3(-11.4, 3.8, 8.9), new Vector3(11.4, 3.8, 8.9), 0.25);
+        for (let i = 0; i < 7; i++) {
+          P.bohlam(-9 + i * 3, 3.2, -8.3, '#ffcf6a', 4, 8);
+          P.bohlam(-9 + i * 3, 3.2, 8.7, '#ffcf6a', 4, 8);
         }
         // Motor parkir, pohon gelap di belakang.
-        P.motor(-9.4, 2.5, 0.3, '#b42a2a');
-        P.motor(-9.8, 0.2, 0.2, '#2a4ab4');
-        P.motor(12.6, 4.6, -0.2, '#2a2a2a');
-        for (const [x, z] of [[-10, -6], [-3, -7.5], [5, -7], [11, -5.5]] as const) P.pohon(x, z, 1.1, r);
+        P.motor(-13.4, 2.5, 0.3, '#b42a2a');
+        P.motor(-13.8, 0.2, 0.2, '#2a4ab4');
+        P.motor(16.4, 9.6, -0.2, '#2a2a2a');
+        for (const [x, z] of [[-14, -10.8], [-3, -11.6], [5, -11.4], [15, -9.8]] as const) P.pohon(x, z, 1.1, r);
         return { gantiLuar: true, lebar: 1.15, zoomJauh: 0.85 };
       },
     });

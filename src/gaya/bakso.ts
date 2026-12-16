@@ -25,17 +25,17 @@ export const bakso: PembangunGaya = {
         const P = perabot(s, c, X.kuas, false);
         tanahJalan(c, P, X.aspal('#5a5d64'), X.paving(['#c9b9a0', '#b8a78c', '#d6c7ad']), '#d8a020', '#f2efe2');
         // Pagar & gerbang sekolah di belakang dinding kantor.
-        P.B(30, 0.6, 0.4, '#c8c0b0', 0, Y + 0.3, -5.6);
-        for (let x = -14.5; x <= 14.5; x += 0.5) if (Math.abs(x) > 1.8) P.B(0.06, 2, 0.06, '#2a6a3a', x, Y + 1.6, -5.6);
-        P.B(30, 0.08, 0.08, '#2a6a3a', 0, Y + 2.5, -5.6);
-        for (const x of [-1.9, 1.9]) P.B(0.5, 3.4, 0.5, '#e8e0cc', x, Y + 1.7, -5.6);
-        P.B(4.4, 0.9, 0.2, '#2a6a3a', 0, Y + 3.7, -5.6);
-        P.P(4.2, 0.8, spanduk(s, [{ t: 'SEKOLAH DASAR CERIA', c: '#fffbe8', f: 'bold 64px Georgia' }], '#2a6a3a', '#ffd84a', 768, 150), 0, Y + 3.7, -5.48, 0, false);
-        P.B(14, 5, 6, '#f2e2c0', -2, Y + 2.5, -10);
-        P.B(14.4, 0.5, 6.4, '#b8523a', -2, Y + 5.2, -10);
-        for (let i = 0; i < 6; i++) P.B(1.2, 1.1, 0.05, '#9fd4ff', -7.5 + i * 2.2, Y + 2.8, -6.97, { em: '#203040' });
+        P.B(38, 0.6, 0.4, '#c8c0b0', 0, Y + 0.3, -10.8);
+        for (let x = -18.5; x <= 18.5; x += 0.5) if (Math.abs(x) > 1.8) P.B(0.06, 2, 0.06, '#2a6a3a', x, Y + 1.6, -10.8);
+        P.B(38, 0.08, 0.08, '#2a6a3a', 0, Y + 2.5, -10.8);
+        for (const x of [-1.9, 1.9]) P.B(0.5, 3.4, 0.5, '#e8e0cc', x, Y + 1.7, -10.8);
+        P.B(4.4, 0.9, 0.2, '#2a6a3a', 0, Y + 3.7, -10.8);
+        P.P(4.2, 0.8, spanduk(s, [{ t: 'SEKOLAH DASAR CERIA', c: '#fffbe8', f: 'bold 64px Georgia' }], '#2a6a3a', '#ffd84a', 768, 150), 0, Y + 3.7, -10.68, 0, false);
+        P.B(14, 5, 6, '#f2e2c0', -2, Y + 2.5, -15.2);
+        P.B(14.4, 0.5, 6.4, '#b8523a', -2, Y + 5.2, -15.2);
+        for (let i = 0; i < 6; i++) P.B(1.2, 1.1, 0.05, '#9fd4ff', -7.5 + i * 2.2, Y + 2.8, -12.17, { em: '#203040' });
         // Gerobak bakso berkaca (kanan).
-        P.grup(9.6, 0.6, -Math.PI / 2, () => {
+        P.grup(13.6, 0.6, -Math.PI / 2, () => {
           P.B(3, 1.1, 1.3, '#2a7ad2', 0, 1.05, 0);
           P.B(3, 0.9, 1.3, P.M('#dff2ff', { op: 0.3, basic: true }), 0, 2.05, 0);
           P.B(3.1, 0.08, 1.4, '#e8e8e8', 0, 2.54, 0);
@@ -47,7 +47,7 @@ export const bakso: PembangunGaya = {
           for (let i = 0; i < 4; i++) P.T(0.16, 0.1, 0.1, ['#f4f0e6', '#7ac0f0', '#f4f0e6', '#f07a7a'][i]!, -0.9 + i * 0.6, 1.66, 0.45);
         });
         // Gerobak es warna-warni (kiri depan).
-        P.grup(-9.4, 1.6, Math.PI / 2, () => {
+        P.grup(-13.4, 1.6, Math.PI / 2, () => {
           P.B(2.4, 1, 1.1, '#f2c84a', 0, 1, 0);
           P.P(2.2, 0.7, spanduk(s, [{ t: 'ES CAMPUR', c: '#d22a6a', f: 'bold 80px Impact' }, { t: 'es teh · es jeruk', c: '#2a6a3a', f: 'bold 40px Georgia' }], '#fffbe8', '#d22a6a', 512, 220), 0, 1, 0.56, 0, false);
           for (const a of [-0.8, 0.8]) P.roda(0.35, 0.07, a, 0.38, 0.6);
@@ -60,14 +60,14 @@ export const bakso: PembangunGaya = {
             P.T(0.04, 0.04, 3.4, '#e8e8e8', 0, 1.7, 0);
             ['#e83a3a', '#f2a03a', '#f2e04a', '#4ab04a', '#3a8ae8'].forEach((w, i) => P.T(0.02, 1.7 - i * 0.3, 0.12, w, 0, 3.2 + i * 0.1, 0));
           });
-        payung(10.6, 0.6);
-        payung(-10.2, 1.6);
+        payung(14.6, 0.6);
+        payung(-14.2, 1.6);
         // Pohon peneduh, sepeda & motor anak sekolah.
-        for (const [x, z, k] of [[-11.5, -2.5, 1.3], [12, -3, 1.4], [-6, -7.4, 1.1], [8, -7.6, 1.2], [13.5, 4, 1.1]] as const) P.pohon(x, z, k, r);
-        P.sepeda(-6, 4.4, 0.2, '#d22a2a');
-        P.sepeda(-4.6, 4.6, 0.1, '#2a7ad2');
-        P.sepeda(5, 4.5, -0.1, '#2aa04a');
-        P.motor(7, 4.4, 0.15, '#2a2a2a');
+        for (const [x, z, k] of [[-15.5, -3.5, 1.3], [16, -4, 1.4], [-8, -12.8, 1.1], [9, -13.0, 1.2], [17.5, 5.5, 1.1]] as const) P.pohon(x, z, k, r);
+        P.sepeda(-7, 10.3, 0.2, '#d22a2a');
+        P.sepeda(-5.6, 10.5, 0.1, '#2a7ad2');
+        P.sepeda(6, 10.3, -0.1, '#2aa04a');
+        P.motor(8, 10.3, 0.15, '#2a2a2a');
         return { gantiLuar: true, lebar: 1.15, zoomJauh: 0.85 };
       },
     });

@@ -13,30 +13,33 @@ const t = (name, fn) => {
   fn();
   n++;
 };
-t('jadwal pagi, laporan, belajar, libur', () => {
-  assert.equal(O.agentDoing('raka', 1, '07:57').label, 'radar tender…');
-  assert.equal(O.agentDoing('riska', 1, '07:32').activity, 'kerja');
-  assert.equal(O.agentDoing('esok', 1, '15:50').activity, 'laporan');
-  assert.equal(O.agentDoing('lita', 6, '21:00').activity, 'belajar');
-  assert.equal(O.agentDoing('raka', 1, '10:00').activity, 'siaga');
-  assert.equal(O.agentDoing('raka', 1, '23:00').activity, 'pulang');
-  assert.equal(O.agentDoing('raka', 6, '07:57').activity, 'pulang');
-  assert.equal(O.agentDoing('raka', 6, '07:57', true).activity, 'kerja');
+t('jadwal pagi, rapat, laporan, belajar, libur', () => {
+  assert.equal(O.agentDoing('pm', 1, '07:32').label, 'sinkronisasi sprint PDAM…');
+  assert.equal(O.agentDoing('anomali', 1, '07:45').activity, 'kerja');
+  assert.equal(O.agentDoing('pm', 1, '09:05').activity, 'meeting');
+  assert.equal(O.agentDoing('developer', 1, '09:05').activity, 'meeting');
+  assert.equal(O.agentDoing('developer', 1, '15:50').activity, 'laporan');
+  assert.equal(O.agentDoing('tester', 6, '21:00').activity, 'belajar');
+  assert.equal(O.agentDoing('techwriter', 1, '10:00').activity, 'siaga');
+  assert.equal(O.agentDoing('pm', 1, '23:00').activity, 'pulang');
+  assert.equal(O.agentDoing('pm', 6, '07:32').activity, 'pulang');
+  assert.equal(O.agentDoing('pm', 6, '07:32', true).activity, 'kerja');
 });
-t('timelapse tiga babak, berulang', () => {
+t('timelapse empat babak, berulang', () => {
   assert.equal(O.LAPSE_SECONDS, 30);
   assert.equal(O.lapseAt(0).time, '07:28');
-  assert.equal(O.lapseAt(16).act, 1);
+  assert.equal(O.lapseAt(10).act, 1);
+  assert.equal(O.lapseAt(18).act, 2);
   assert.equal(O.lapseAt(30).time, '07:28');
 });
 t('agen santai pergi dan kembali', () => {
   const seen = new Set();
-  for (let x = 0; x < 48; x += 0.5) seen.add(O.idleAt('raka', x).spot);
-  assert.ok(seen.has('meja') && seen.size >= 3);
+  for (let x = 0; x < 64; x += 0.5) seen.add(O.idleAt('pm', x).spot);
+  assert.ok(seen.has('meja') && seen.has('ibadah') && seen.size === 5);
 });
 t('meja dan Mission Board', () => {
   const desks = O.officeDesks(1, '10:00');
-  assert.equal(desks.length, 6);
+  assert.equal(desks.length, 5);
   assert.ok(desks.every((d) => d.bubble));
   assert.ok(O.missionBoard(desks).items.length >= 4);
 });

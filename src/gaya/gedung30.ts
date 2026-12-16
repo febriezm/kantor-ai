@@ -21,7 +21,7 @@ export const gedung30: PembangunGaya = {
       dunia: ({ K, pasang }) => {
         const tinggi = 0.95 + KANTOR_DI * FH; // lantai 13 tepat di bawah alas kantor (y -0.65)
         const Y0 = -tinggi; // tanah, koordinat lokal kantor
-        const X0 = -7.6, X1 = 7.6, Z0 = -10, Z1 = 3.6; // tapak gedung
+        const X0 = -11.6, X1 = 11.6, Z0 = -15.5, Z1 = 9.1; // tapak gedung
         const BW = X1 - X0, BD = Z1 - Z0, CX = (X0 + X1) / 2, CZ = (Z0 + Z1) / 2;
         const bx = (w: number, h: number, d: number, c: string, x: number, y: number, z: number) => pasang(K.kotak(w, h, d, 'dinding'), K.bahan(c, 'dinding'), x, y, z);
         const jendela: MeshLambertMaterial[] = [];
@@ -53,9 +53,9 @@ export const gedung30: PembangunGaya = {
           const y = Y0 + 0.3 + f * FH; // bawah lantai f
           if (f === KANTOR_DI) {
             // lantai kantor: hanya bagian di belakang dinding kantor (kantor sendiri sudah dibangun)
-            pelat(y, false, X0, X1, Z0, -3.7);
-            blok(y, X0, X1, Z0, -3.75, 0.6);
-            bx(BW, 0.25, 0.25, '#ffd400', CX, -0.78, 3.55);
+            pelat(y, false, X0, X1, Z0, -8.7);
+            blok(y, X0, X1, Z0, -8.75, 0.6);
+            bx(BW, 0.25, 0.25, '#ffd400', CX, -0.78, 9.05);
             continue;
           }
           pelat(y, f % 5 === 4);
@@ -75,13 +75,13 @@ export const gedung30: PembangunGaya = {
           }
           if (f > KANTOR_DI) {
             // di atas kantor: depan dipotong supaya kantor terlihat (cutaway bertingkat)
-            blok(y, X0, X1, Z0, -3.7, 0.25 + r() * 0.35);
+            blok(y, X0, X1, Z0, -8.7, 0.25 + r() * 0.35);
             continue;
           }
           blok(y, X0, X1, Z0, Z1, f === 0 ? 0 : 0.25 + r() * 0.35);
         }
         const puncak = Y0 + 0.3 + LANTAI * FH;
-        bx(BW + 0.6, 0.6, 6.6, '#555555', CX, puncak + 0.3, (Z0 - 3.7) / 2);
+        bx(BW + 0.6, 0.6, 7.2, '#555555', CX, puncak + 0.3, (Z0 - 8.7) / 2);
         const hp = kanvas(s, 64, 64, (g) => {
           g.fillStyle = '#2b2b30';
           g.fillRect(0, 0, 64, 64);
@@ -95,7 +95,7 @@ export const gedung30: PembangunGaya = {
           g.fillRect(38, 16, 6, 32);
           g.fillRect(20, 29, 24, 6);
         }, { piksel: true, warna: true });
-        pasang(s.simpan(new BoxGeometry(5, 0.3, 5)), s.simpan(new MeshLambertMaterial({ map: hp })), CX + 2, puncak + 0.75, (Z0 - 3.7) / 2);
+        pasang(s.simpan(new BoxGeometry(5, 0.3, 5)), s.simpan(new MeshLambertMaterial({ map: hp })), CX + 2, puncak + 0.75, (Z0 - 8.7) / 2);
         bx(0.4, 5, 0.4, '#888888', X0 + 1.5, puncak + 3, Z0 + 1.5);
         pasang(K.kotak(0.6, 0.6, 0.6, 'lampu'), s.simpan(new MeshBasicMaterial({ color: '#ff2a2a' })), X0 + 1.5, puncak + 5.7, Z0 + 1.5);
         // tanah, jalan, lobi, mobil, pohon

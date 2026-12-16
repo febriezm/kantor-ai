@@ -1,58 +1,55 @@
 {
-  "raka": {
-    "ringkasan": "Enam paket tender baru; dua cocok, satu Rakor Dinas Contoh sedang dikejar.",
+  "pm": {
+    "ringkasan": "Tiga milestone implementasi SIM-PDAM berjalan sesuai jadwal; siap evaluasi UAT minggu ini.",
     "menunggu": [
-      "Setujui batch email B012 (30 kontak)"
+      "Setujui jadwal UAT modul Hublang PDAM"
     ],
     "angka": [
       {
-        "label": "Paket baru",
-        "nilai": "6 paket"
+        "label": "Proyek aktif",
+        "nilai": "3 PDAM"
       }
     ]
   },
-  "sekar": {
-    "ringkasan": "Tiga kampus contoh membalas penawaran; satu minta sampel.",
+  "anomali": {
+    "ringkasan": "Audit baca meter selesai; 18 pelanggan terindikasi lonjakan kubikasi dan 4 meter macet.",
     "menunggu": [
-      "Kirim sampel ke Kampus Contoh?"
+      "Konfirmasi penjadwalan cek lapangan Zona Timur"
     ],
-    "angka": [
-      {
-        "label": "Calon klien",
-        "nilai": "12 kontak"
-      }
-    ]
-  },
-  "gilang": {
-    "ringkasan": "Brief video Festival Contoh masuk; storyboard awal disiapkan.",
     "mendesak": [
-      "Tenggat penawaran Festival Contoh besok 10.00"
-    ]
-  },
-  "riska": {
-    "ringkasan": "212 email dirapikan; dua email phishing ditandai.",
-    "menunggu": [
-      "Periksa draf invoice termin 2"
+      "Lonjakan pemakaian Zona Timur di atas ambang wajar"
     ],
     "angka": [
       {
-        "label": "Email dilabel",
-        "nilai": "212 email"
+        "label": "Anomali air",
+        "nilai": "22 kasus"
       }
     ]
   },
-  "esok": {
-    "ringkasan": "Tiga alternatif konsep Rakor Dinas Contoh selesai.",
+  "techwriter": {
+    "ringkasan": "Dokumen SDD dan SOP operasional modul Sambungan Baru serta Baca Meter siap ditinjau.",
     "menunggu": [
-      "Pilih konsep Rakor Dinas Contoh"
-    ]
-  },
-  "lita": {
-    "ringkasan": "Deck 14 slide Festival Contoh siap ditinjau.",
+      "Review final User Manual Billing v2"
+    ],
     "angka": [
       {
-        "label": "Desain selesai",
-        "nilai": "4 berkas"
+        "label": "Dokumen siap",
+        "nilai": "4 modul"
+      }
+    ]
+  },
+  "developer": {
+    "ringkasan": "Integrasi API PPOB dan optimasi kalkulasi tarif progresif air selesai dikerjakan.",
+    "menunggu": [
+      "Approve rilis patch API baca meter ke staging"
+    ]
+  },
+  "tester": {
+    "ringkasan": "42 skenario uji tarif golongan dan denda keterlambatan lulus tanpa error konsol.",
+    "angka": [
+      {
+        "label": "Uji lulus",
+        "nilai": "42 kasus"
       }
     ]
   }

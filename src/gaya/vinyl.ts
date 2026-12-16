@@ -18,7 +18,7 @@ export const vinyl: PembangunGaya = {
       tabung: (rt, rb, h) => tabungBulat(rt, rb, h, Math.min(rt, rb, h) * 0.35),
       bola: (r, _p, kubah) => (kubah ? new SphereGeometry(r, 24, 16, 0, Math.PI * 2, 0, Math.PI / 1.8) : new SphereGeometry(r, 24, 16)),
       agen: { kepala: 1.55, badan: 0.85 },
-      luar: { bentuk: 'bulat', ukuran: 26, awan: true },
+      luar: { bentuk: 'bulat', ukuran: 33, awan: true },
       cahaya: { langit: '#ffffff', bumi: '#c8b8d8', kuat: 1.2, matahari: '#fff4fa', mKuat: 1.6 },
       kabut: null,
     });

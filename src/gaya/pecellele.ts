@@ -30,12 +30,12 @@ export const pecellele: PembangunGaya = {
         tanahJalan(c, P, X.aspal('#30333c'), X.paving(['#6e6a64', '#77736c', '#625f59']), '#2a2a2a', '#f2efe2');
         // Rangka tenda + spanduk lukis besar di atas dinding belakang.
         const tp = P.M('#ffffff', { map: X.terpal('#e8742a', '#f4f0e6') });
-        for (const x of [-7.4, -2.5, 2.5, 7.4]) {
-          P.T(0.06, 0.06, 5.6, '#c0c4c8', x, Y + 2.8, -3.85);
-          P.T(0.06, 0.06, 3.9, '#c0c4c8', x, Y + 1.95 + 0.65, 3.4);
+        for (const x of [-11.4, -3.8, 3.8, 11.4]) {
+          P.T(0.06, 0.06, 5.6, '#c0c4c8', x, Y + 2.8, -8.85);
+          P.T(0.06, 0.06, 3.9, '#c0c4c8', x, Y + 1.95 + 0.65, 8.85);
         }
-        P.B(15.2, 0.06, 2.6, tp, 0, 5.0, -4.7).rotation.x = -0.35;
-        P.B(15, 0.08, 0.08, '#c0c4c8', 0, 3.35, 3.4);
+        P.B(23.2, 0.06, 2.6, tp, 0, 5.0, -9.7).rotation.x = -0.35;
+        P.B(23, 0.08, 0.08, '#c0c4c8', 0, 3.35, 8.85);
         const sp = spanduk(
           s,
           [
@@ -47,25 +47,25 @@ export const pecellele: PembangunGaya = {
           1536,
           320,
         );
-        P.P(13.6, 2.6, sp, 0, 4.25, -3.62, 0, false);
+        P.P(21.4, 2.6, sp, 0, 4.25, -8.62, 0, false);
         // Gambar lele & ayam di spanduk sisi kiri (lukisan sederhana).
-        P.P(4.6, 2.4, spanduk(s, [{ t: 'LELE', c: '#3a5a2a', f: 'bold 120px Impact' }, { t: 'ayam · bebek · cumi', c: '#a02a1a', f: 'bold 48px Georgia' }], '#fff4dc', '#3a5a2a', 512, 256), -7.25, 1.6, 0, Math.PI / 2, false);
-        // Meja panjang & bangku plastik di depan tenda.
+        P.P(8.2, 2.4, spanduk(s, [{ t: 'LELE', c: '#3a5a2a', f: 'bold 120px Impact' }, { t: 'ayam · bebek · cumi', c: '#a02a1a', f: 'bold 48px Georgia' }], '#fff4dc', '#3a5a2a', 512, 256), -11.25, 1.6, 0, Math.PI / 2, false);
+        // Meja panjang & bangku plastik di trotoar depan tenda.
         const mt = P.M('#ffffff', { map: meja });
-        P.B(9, 0.08, 0.9, mt, 0, Y + 0.85, 4.6);
-        for (const x of [-4.2, 0, 4.2]) P.B(0.1, 0.8, 0.7, '#8a8f96', x, Y + 0.42, 4.6);
+        P.B(9, 0.08, 0.9, mt, 0, Y + 0.85, 10.4);
+        for (const x of [-4.2, 0, 4.2]) P.B(0.1, 0.8, 0.7, '#8a8f96', x, Y + 0.42, 10.4);
         const warnaBangku = ['#d22a2a', '#1f6ad2', '#d22a2a', '#2aa04a', '#1f6ad2', '#d22a2a'];
         for (let i = 0; i < 6; i++) {
-          P.bangkuPlastik(-3.8 + i * 1.5, 3.85, warnaBangku[i]!);
-          P.bangkuPlastik(-3.8 + i * 1.5, 5.35, warnaBangku[5 - i]!);
+          P.bangkuPlastik(-3.8 + i * 1.5, 9.65, warnaBangku[i]!);
+          P.bangkuPlastik(-3.8 + i * 1.5, 11.15, warnaBangku[5 - i]!);
         }
         for (let i = 0; i < 4; i++) {
-          P.T(0.2, 0.17, 0.04, '#f4f0e6', -3 + i * 2, Y + 0.91, 4.6);
-          P.gelas(-2.6 + i * 2, Y + 0.89, 4.6, '#c9862a');
+          P.T(0.2, 0.17, 0.04, '#f4f0e6', -3 + i * 2, Y + 0.91, 10.4);
+          P.gelas(-2.6 + i * 2, Y + 0.89, 10.4, '#c9862a');
         }
-        P.T(0.08, 0.08, 0.2, '#d22a2a', 0.6, Y + 0.99, 4.6);
+        P.T(0.08, 0.08, 0.2, '#d22a2a', 0.6, Y + 0.99, 10.4);
         // Gerobak penggorengan (kaca, wajan di atas kompor menyala).
-        P.grup(9.4, 0, -Math.PI / 2, () => {
+        P.grup(13.4, 0, -Math.PI / 2, () => {
           P.B(3.2, 1.0, 1.3, '#d8dde2', 0, 1.0, 0);
           P.B(3.2, 0.7, 1.3, P.M('#bfe3ff', { op: 0.35, basic: true }), 0, 1.85, 0);
           P.B(3.3, 0.06, 1.4, '#a8adb2', 0, 2.22, 0);
@@ -78,23 +78,23 @@ export const pecellele: PembangunGaya = {
           P.cahaya(-2.4, 1.3, 0, '#ff8a3a', 3, 4);
         });
         // Lampu neon tabung putih di rangka tenda.
-        for (const x of [-5, 0, 5]) {
-          P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.25, 3.3, { basic: true });
-          P.cahaya(x, 3.5, 2.8, '#eaf6ff', 6, 10);
-          P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.4, -3.3, { basic: true });
-          P.cahaya(x, 3.2, -2.8, '#eaf6ff', 5, 9);
+        for (const x of [-7, 0, 7]) {
+          P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.25, 8.7, { basic: true });
+          P.cahaya(x, 3.5, 8.0, '#eaf6ff', 6, 10);
+          P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.4, -8.3, { basic: true });
+          P.cahaya(x, 3.2, -7.8, '#eaf6ff', 5, 9);
         }
         // Tiang listrik + kabel semrawut.
-        const t1 = P.tiang(-9.5, 6.2), t2 = P.tiang(11, 6.2), t3 = P.tiang(-10, -6.5, 8);
+        const t1 = P.tiang(-13.5, 12.2), t2 = P.tiang(15, 12.2), t3 = P.tiang(-14, -11.4, 8);
         P.kabel(t1, t2, 1.1);
         P.kabel(t1.clone().add(new Vector3(0.7, 0, 0)), t2.clone().add(new Vector3(0.7, 0, 0)), 1.4);
         P.kabel(t1.clone().add(new Vector3(-0.7, 0, 0)), t2.clone().add(new Vector3(-0.7, 0, 0)), 0.8);
         P.kabel(t1, t3, 0.9);
-        P.kabel(t1, new Vector3(-7.4, 3.9, 3.4), 0.5);
-        P.kabel(t2, new Vector3(7.4, 3.9, 3.4), 0.6);
-        P.motor(-9.6, 2.6, 0.4, '#2a2a2a');
-        P.motor(-9.2, 0.4, 0.3, '#c8a02a');
-        P.motor(12.4, 1, -0.3, '#b42a2a');
+        P.kabel(t1, new Vector3(-11.4, 3.9, 8.85), 0.5);
+        P.kabel(t2, new Vector3(11.4, 3.9, 8.85), 0.6);
+        P.motor(-13.6, 2.6, 0.4, '#2a2a2a');
+        P.motor(-13.2, 0.4, 0.3, '#c8a02a');
+        P.motor(16.4, 1, -0.3, '#b42a2a');
         return { gantiLuar: true, lebar: 1.15, zoomJauh: 0.85 };
       },
     });

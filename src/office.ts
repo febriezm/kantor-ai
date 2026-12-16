@@ -1,7 +1,7 @@
 /** Logika kantor (murni, dites di scripts/test.mjs): siapa sedang apa jam berapa, timelapse, dan aktivitas santai. */
 import { AGEN, BABAK, JADWAL, JAM_KANTOR, LAPORAN, type Agen, type RoomKey } from './config';
 
-export type Activity = 'kerja' | 'laporan' | 'belajar' | 'siaga' | 'pulang';
+export type Activity = 'kerja' | 'laporan' | 'belajar' | 'meeting' | 'siaga' | 'pulang';
 export interface Doing {
   activity: Activity;
   label: string;
@@ -86,18 +86,24 @@ export function lapseAt(t: number): { time: string; act: number; title: string; 
   return { time: BABAK[0]!.dari, act: 0, title: BABAK[0]!.judul, inAct: 0 };
 }
 
-/* ---------- agen santai: ngopi, lihat papan, ngobrol ---------- */
+/* ---------- agen santai: ngopi di dapur, lihat papan, ngobrol di sofa, ibadah ---------- */
 
-export type IdleSpot = 'meja' | 'papan' | 'kopi' | 'sofa';
-export const IDLE_LABEL: Record<IdleSpot, string> = { meja: 'siap menerima perintah', papan: 'lihat Mission Board', kopi: 'ngopi dulu', sofa: 'ngobrol di sofa' };
-const SPOTS: readonly IdleSpot[] = ['papan', 'kopi', 'sofa'];
+export type IdleSpot = 'meja' | 'papan' | 'kopi' | 'sofa' | 'ibadah';
+export const IDLE_LABEL: Record<IdleSpot, string> = {
+  meja: 'siap menerima perintah',
+  papan: 'lihat Mission Board',
+  kopi: 'ngopi di dapur',
+  sofa: 'santai di sofa',
+  ibadah: 'di tempat ibadah',
+};
+const SPOTS: readonly IdleSpot[] = ['papan', 'kopi', 'sofa', 'ibadah'];
 
 export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; walking: boolean } {
   const i = Math.max(0, AGEN.findIndex((a) => a.key === key));
   const shifted = t + i * 5.3;
   const cycle = ((shifted % 16) + 16) % 16;
   const n = Math.floor(shifted / 16);
-  const spot = SPOTS[(((n + i) % 3) + 3) % 3]!;
+  const spot = SPOTS[(((n + i) % SPOTS.length) + SPOTS.length) % SPOTS.length]!;
   const ease = (x: number) => x * x * (3 - 2 * x);
   if (cycle < 2.5) return { spot, k: ease(cycle / 2.5), walking: true };
   if (cycle < 8) return { spot, k: 1, walking: false };

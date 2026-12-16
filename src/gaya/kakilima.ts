@@ -250,11 +250,11 @@ export function perabot(s: Pelacak, c: KonteksDunia, kuas: Texture, malam: boole
 /** Lantai jalan (aspal tidak dominan: hanya pita di depan) + trotoar paving di sekeliling kantor. */
 export function tanahJalan(c: KonteksDunia, P: ReturnType<typeof perabot>, aspal: Texture, paving: Texture, dasar: string, marka: string) {
   aspal.repeat.set(10, 1.2);
-  paving.repeat.set(14, 9);
-  P.B(46, 0.2, 34, P.M('#ffffff', { map: paving }), 0, Y - 0.1, -2);
-  P.B(46, 0.06, 5, P.M('#ffffff', { map: aspal }), 0, Y + 0.03, 8.2);
-  for (let k = -9; k < 10; k++) P.B(1.4, 0.02, 0.16, P.M(marka, { basic: true }), k * 2.6, Y + 0.07, 8.2);
-  for (let k = -22; k < 23; k++) P.B(1, 0.22, 0.25, k % 2 ? '#f0f0f0' : dasar, k, Y + 0.08, 5.6);
+  paving.repeat.set(14, 12);
+  P.B(48, 0.2, 46, P.M('#ffffff', { map: paving }), 0, Y - 0.1, 0);
+  P.B(48, 0.06, 5, P.M('#ffffff', { map: aspal }), 0, Y + 0.03, 14.8);
+  for (let k = -9; k < 10; k++) P.B(1.4, 0.02, 0.16, P.M(marka, { basic: true }), k * 2.6, Y + 0.07, 14.8);
+  for (let k = -23; k < 24; k++) P.B(1, 0.22, 0.25, k % 2 ? '#f0f0f0' : dasar, k, Y + 0.08, 12.2);
   void c;
 }
 

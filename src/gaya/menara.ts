@@ -54,17 +54,17 @@ export const menara: PembangunGaya = {
           const y0 = Y - FH * (k + 1);
           const dx = k % 2 ? -0.6 : 0.5;
           const c = warna[k]!;
-          const lantai = pasang(K.kotak(14.6, 0.3, 7.1, 'neon'), K.bahan('#0c1022', 'alas'), dx, y0 + 0.15, -0.25);
+          const lantai = pasang(K.kotak(22.6, 0.3, 17.6, 'neon'), K.bahan('#0c1022', 'alas'), dx, y0 + 0.15, 0);
           lantai.add(garis(lantai.geometry, c));
-          const bel = pasang(K.kotak(14.6, FH - 0.3, 0.2, 'neon'), K.bahan('#101830', 'dinding'), dx, y0 + FH / 2 + 0.15, -3.7);
+          const bel = pasang(K.kotak(22.6, FH - 0.3, 0.2, 'neon'), K.bahan('#101830', 'dinding'), dx, y0 + FH / 2 + 0.15, -8.7);
           bel.add(garis(bel.geometry, c));
-          pasang(K.kotak(0.2, FH - 0.3, 7.1, 'neon'), K.bahan('#101830', 'dinding'), dx - 7.2, y0 + FH / 2 + 0.15, -0.25);
-          for (let w = 0; w < 8; w++) pasang(s.simpan(new PlaneGeometry(1.2, 1.6)), neon(r() > 0.4 ? '#1fd8ff' : '#ff6af2'), dx - 6 + w * 1.7, y0 + 1.9, -3.58);
-          const kaca = pasang(K.kotak(14.6, FH - 0.3, 0.05, 'kaca'), K.bahan('#8888ff', 'kaca'), dx, y0 + FH / 2 + 0.15, 3.3);
+          pasang(K.kotak(0.2, FH - 0.3, 17.6, 'neon'), K.bahan('#101830', 'dinding'), dx - 11.2, y0 + FH / 2 + 0.15, 0);
+          for (let w = 0; w < 11; w++) pasang(s.simpan(new PlaneGeometry(1.3, 1.6)), neon(r() > 0.4 ? '#1fd8ff' : '#ff6af2'), dx - 9.5 + w * 1.9, y0 + 1.9, -8.58);
+          const kaca = pasang(K.kotak(22.6, FH - 0.3, 0.05, 'kaca'), K.bahan('#8888ff', 'kaca'), dx, y0 + FH / 2 + 0.15, 8.75);
           kaca.add(garis(kaca.geometry, c));
-          pasang(K.kotak(14.8, 0.12, 0.12, 'neon'), neon(c), dx, y0 + FH - 0.1, 3.35);
-          pasang(K.kotak(0.12, 0.12, 7.3, 'neon'), neon(c), dx + 7.35, y0 + FH - 0.1, -0.25);
-          for (const x of [-4, 0.5, 4.5]) {
+          pasang(K.kotak(22.8, 0.12, 0.12, 'neon'), neon(c), dx, y0 + FH - 0.1, 8.8);
+          pasang(K.kotak(0.12, 0.12, 17.8, 'neon'), neon(c), dx + 11.35, y0 + FH - 0.1, 0);
+          for (const x of [-6.5, 0.5, 7]) {
             pasang(K.kotak(1.8, 0.1, 0.9, 'meja'), K.bahan('#222233', 'meja'), dx + x, y0 + 1.1, -0.5);
             pasang(s.simpan(new PlaneGeometry(0.8, 0.45)), neon('#7dff6a'), dx + x, y0 + 1.6, -0.9);
           }
@@ -72,7 +72,7 @@ export const menara: PembangunGaya = {
           l.position.set(dx, y0 + 2, 1);
           kantor.add(l);
           s.simpan({ dispose: () => l.removeFromParent() });
-          for (let t = 0; t < 10; t++) pasang(K.kotak(1.2, 0.12, 0.5, 'neon'), K.bahan('#2a2f50', 'alas'), dx + 8.2, y0 + 0.3 + (t * FH) / 10, (k % 2 ? 2.5 : -2.5) + (k % 2 ? -1 : 1) * t * 0.5);
+          for (let t = 0; t < 10; t++) pasang(K.kotak(1.2, 0.12, 0.5, 'neon'), K.bahan('#2a2f50', 'alas'), dx + 12.2, y0 + 0.3 + (t * FH) / 10, (k % 2 ? 3.5 : -3.5) + (k % 2 ? -1 : 1) * t * 0.5);
         }
         // tanah kisi, bintang, papan AGEN, gedung latar
         const dasar = Y - FH * 3;
@@ -96,7 +96,7 @@ export const menara: PembangunGaya = {
           g.textAlign = 'center';
           'AGEN'.split('').forEach((c, i) => g.fillText(c, w / 2, 95 + i * 115));
         }, { warna: true });
-        pasang(s.simpan(new PlaneGeometry(1.4, 5.6)), s.simpan(new MeshBasicMaterial({ map: teks })), -7.9, Y - 4.2, 3.2).rotation.y = Math.PI / 2;
+        pasang(s.simpan(new PlaneGeometry(1.4, 5.6)), s.simpan(new MeshBasicMaterial({ map: teks })), -12.1, Y - 4.2, 4.2).rotation.y = Math.PI / 2;
         for (let k = 0; k < 16; k++) {
           const h = 6 + r() * 20;
           const g = pasang(K.kotak(3, h, 3, 'neon'), K.bahan('#120a28', 'dinding'), -32 + k * 4.2, dasar + h / 2, -18 - r() * 8);
