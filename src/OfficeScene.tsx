@@ -162,7 +162,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       box(rw - 0.04, 0.14, rd - 0.02, m, cx, -0.07, cz);
       for (let z = r.z0 + 0.5; z < r.z1 - 0.15; z += 0.8) box(rw - 0.1, 0.005, 0.02, lineM, cx, 0.002, z);
       if (r.key === 'pm') {
-        box(3.4, 0.02, 2.7, mat(r.rug, 'karpet'), -8.9, 0.012, -5.2);
+        box(3.8, 0.02, 3.6, mat(r.rug, 'karpet'), -8.8, 0.012, -4.9);
       } else if (r.key === 'meeting') {
         box(5.2, 0.02, 3.2, mat(r.rug, 'karpet'), 5.0, 0.012, -5.5);
       } else if (r.key === 'kerja') {
@@ -333,6 +333,20 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       box(0.02, 0.11, 0.02, trimM, x, y + 0.04, zWall + 0.08);
       box(0.08, 0.02, 0.02, trimM, x + 0.04, y, zWall + 0.08);
     };
+    const certFrameZ = (x: number, y: number, zWall = Z0) => {
+      box(0.54, 0.42, 0.04, mat('#c99a5b', 'kayu'), x, y, zWall + 0.025);
+      box(0.42, 0.3, 0.045, acBodyM, x, y, zWall + 0.03);
+      box(0.26, 0.025, 0.02, trimM, x - 0.02, y + 0.05, zWall + 0.05);
+      box(0.2, 0.02, 0.02, binBodyM, x - 0.04, y - 0.01, zWall + 0.05);
+      add(cyl(0.035, 0.035, 0.02, mat('#f2b134', 'catatan')), x + 0.12, y - 0.07, zWall + 0.05).rotation.x = Math.PI / 2;
+    };
+    const certFrameX = (z: number, y: number, xWall = X0) => {
+      box(0.04, 0.42, 0.54, mat('#c99a5b', 'kayu'), xWall + 0.025, y, z);
+      box(0.045, 0.3, 0.42, acBodyM, xWall + 0.03, y, z);
+      box(0.02, 0.025, 0.26, trimM, xWall + 0.05, y + 0.05, z - 0.02);
+      box(0.02, 0.02, 0.2, binBodyM, xWall + 0.05, y - 0.01, z - 0.04);
+      add(cyl(0.035, 0.035, 0.02, mat('#f2b134', 'catatan')), xWall + 0.05, y - 0.07, z + 0.12).rotation.z = Math.PI / 2;
+    };
     const waterDispenser = (x: number, z: number) => {
       box(0.38, 0.9, 0.38, acBodyM, x, 0.45, z);
       box(0.32, 0.2, 0.06, trimM, x, 0.72, z + 0.17);
@@ -351,37 +365,77 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     acStanding(-4.15, 3.84, 0); // AC Ruang Santai menempel rapi di sudut dinding utara
     acStanding(3.35, 7.75, Math.PI / 2); // AC Ruang Dapur di sisi kiri agar sisi kulkas bersih
 
-    // 1) Ruang PM (-11 .. -1, z: -8.5 .. -2.7): rak buku, kredensa eksekutif, jam dinding, sertifikat, 2 kursi tamu, sofa, TV, tong sampah.
-    shelf(-7.1, -8.22, 0);
+    // 1) Ruang PM (-11 .. -1, z: -8.5 .. -2.7): rak buku, kredensa eksekutif, jam dinding, figura sertifikat, alat musik di ujung atas, ruang tamu private 3 sofa, TV, 2 kursi tamu, tong sampah.
+    shelf(-6.9, -8.22, 0);
     box(1.4, 0.72, 0.42, woodM, -2.0, 0.36, -8.22);
-    wallClock(-3.4, 2.45);
-    box(0.04, 0.54, 0.7, mat('#d4a373', 'kayu'), X0 + 0.03, 1.98, -3.4);
-    box(0.05, 0.4, 0.56, acBodyM, X0 + 0.04, 1.98, -3.4);
+    wallClock(-3.35, 2.55);
+    for (const cx of [-5.5, -4.8, -4.1]) certFrameZ(cx, 1.88);
+    certFrameX(-3.75, 1.98);
+    certFrameX(-3.05, 1.98);
     guestChair(-5.25, -5.2, 0);
     guestChair(-4.35, -5.2, 0);
     trashBin(-5.8, -5.8);
-    trashBin(-7.85, -3.75);
-    // TV dinding kiri Ruang PM menghadap +X ke sofa.
-    box(0.44, 0.54, 1.9, woodM, -10.66, 0.27, -5.2);
-    box(0.08, 0.92, 1.62, trimM, -10.86, 1.58, -5.2);
-    box(0.03, 0.8, 1.48, screenMat('#1d2d50', '#3a86ff'), -10.81, 1.58, -5.2);
-    // Sofa & meja tamu di Ruang PM menghadap -X ke TV + majalah.
-    box(0.76, 0.42, 1.9, mat('#5b4a72', 'sofa'), -7.85, 0.21, -5.2);
-    box(0.18, 0.5, 1.9, mat('#3a2a5c', 'sofa'), -7.52, 0.62, -5.2);
-    box(0.14, 0.24, 0.36, mat('#ffd166', 'catatan'), -7.72, 0.52, -5.8);
-    box(0.52, 0.3, 0.98, woodM, -9.15, 0.15, -5.2);
-    box(0.24, 0.03, 0.32, mat('#ffffff', 'kertas'), -9.15, 0.32, -5.33);
-    add(cyl(0.05, 0.04, 0.1, mat('#ffd166', 'kertas')), -9.15, 0.35, -4.95);
-    plant(-10.35, -3.35, 1.05);
+    trashBin(-7.45, -3.4);
+    // TV dinding kiri Ruang PM menghadap +X ke ruang tamu private.
+    box(0.44, 0.54, 1.9, woodM, -10.66, 0.27, -4.9);
+    box(0.08, 0.92, 1.62, trimM, -10.86, 1.58, -4.9);
+    box(0.03, 0.8, 1.48, screenMat('#1d2d50', '#3a86ff'), -10.81, 1.58, -4.9);
+    // Ruang tamu private dengan 3 sofa (formasi U) mengelilingi meja tamu di depan TV.
+    const pmSofaSeatM = mat('#5b4a72', 'sofa');
+    const pmSofaBackM = mat('#3a2a5c', 'sofa');
+    // Sofa 1 (timur, 3-seater menghadap -X ke TV).
+    box(0.76, 0.42, 1.95, pmSofaSeatM, -7.45, 0.21, -4.9);
+    box(0.18, 0.5, 1.95, pmSofaBackM, -7.12, 0.62, -4.9);
+    box(0.14, 0.24, 0.36, mat('#ffd166', 'catatan'), -7.32, 0.52, -5.5);
+    box(0.14, 0.24, 0.36, mat('#7bdff2', 'catatan'), -7.32, 0.52, -4.3);
+    // Sofa 2 (utara) & Sofa 3 (selatan): 2 sofa berhadapan menghadap meja tamu.
+    for (const [sz, bz, pz] of [[-6.3, -6.58, -6.42], [-3.45, -3.17, -3.33]] as const) {
+      box(1.65, 0.42, 0.72, pmSofaSeatM, -8.85, 0.21, sz);
+      box(1.65, 0.5, 0.18, pmSofaBackM, -8.85, 0.62, bz);
+      box(0.16, 0.34, 0.72, pmSofaBackM, -9.6, 0.45, sz);
+      box(0.16, 0.34, 0.72, pmSofaBackM, -8.1, 0.45, sz);
+      box(0.36, 0.24, 0.14, mat(sz < -5 ? '#ffd166' : '#ff8fa3', 'catatan'), -8.85, 0.52, pz);
+    }
+    // Meja tamu tengah + majalah & cangkir.
+    box(0.62, 0.3, 1.05, woodM, -8.9, 0.15, -4.9);
+    box(0.24, 0.03, 0.32, mat('#ffffff', 'kertas'), -8.9, 0.32, -5.05);
+    add(cyl(0.05, 0.04, 0.1, mat('#ffd166', 'kertas')), -8.9, 0.35, -4.65);
+    // Alat musik disimpan di ujung atas Ruang PM (pojok kiri-atas): keyboard piano berbangku & gitar akustik di stand.
+    const kb = new Group();
+    box(1.06, 0.09, 0.38, trimM, 0, 0.74, 0, kb);
+    box(0.96, 0.025, 0.16, acBodyM, 0, 0.79, 0.08, kb);
+    for (let k = -4; k <= 4; k++) if (k !== -1 && k !== 2) box(0.035, 0.025, 0.09, trimM, k * 0.1, 0.805, 0.03, kb);
+    box(0.42, 0.22, 0.03, trimM, 0, 0.9, -0.14, kb).rotation.x = -0.25;
+    for (const lx of [-0.42, 0.42]) {
+      box(0.05, 0.72, 0.05, metalM, lx, 0.36, 0, kb);
+      box(0.05, 0.05, 0.42, metalM, lx, 0.025, 0, kb);
+    }
+    box(0.56, 0.07, 0.28, trimM, 0, 0.46, 0.48, kb);
+    for (const bx of [-0.22, 0.22]) box(0.05, 0.44, 0.22, metalM, bx, 0.22, 0.48, kb);
+    kb.position.set(-9.15, 0, -7.88);
+    kantor.add(kb);
+    const gt = new Group();
+    add(cyl(0.18, 0.2, 0.1, mat('#c87d3b', 'kayu')), 0, 0.34, 0, gt).rotation.x = Math.PI / 2;
+    add(cyl(0.13, 0.14, 0.1, mat('#c87d3b', 'kayu')), 0, 0.56, 0, gt).rotation.x = Math.PI / 2;
+    add(cyl(0.055, 0.055, 0.02, trimM), 0, 0.44, 0.052, gt).rotation.x = Math.PI / 2;
+    box(0.05, 0.46, 0.04, woodM, 0, 0.86, 0, gt);
+    box(0.08, 0.12, 0.04, trimM, 0, 1.12, 0, gt);
+    box(0.24, 0.04, 0.28, trimM, 0, 0.02, 0, gt);
+    box(0.04, 0.28, 0.04, trimM, 0, 0.16, -0.1, gt);
+    gt.position.set(-10.4, 0, -7.85);
+    gt.rotation.y = 0.55;
+    kantor.add(gt);
+    plant(-10.4, -3.2, 1.05);
     plant(-1.5, -7.75, 0.95);
 
-    // 2) Ruang Meeting (-1 .. +11, z: -8.5 .. -2.7): ruang rapat privat, TV besar, proyektor, meja 3.6m (tanpa gelas), speaker rapat, 6 kursi.
+    // 2) Ruang Meeting (-1 .. +11, z: -8.5 .. -2.7): ruang rapat privat, TV besar, proyektor, figura sertifikat, meja 3.6m (tanpa gelas), speaker rapat, 6 kursi.
     box(2.35, 0.5, 0.44, woodM, 5.0, 0.25, Z0 + 0.25);
     box(2.45, 1.32, 0.09, trimM, 5.0, 1.82, Z0 + 0.06);
     box(2.26, 1.16, 0.03, screenMat('#13293d', '#38bdf8'), 5.0, 1.82, Z0 + 0.12);
     box(0.65, 0.2, 0.02, mat('#ffd166', 'catatan', '#ffd166'), 4.45, 2.02, Z0 + 0.15);
     box(0.84, 0.42, 0.02, mat('#7bdff2', 'catatan', '#7bdff2'), 5.58, 1.76, Z0 + 0.15);
-    wallClock(7.3, 2.45);
+    for (const [cx, cy] of [[2.25, 1.88], [3.05, 1.88], [6.95, 1.66], [7.75, 1.66]] as const) certFrameZ(cx, cy);
+    wallClock(7.35, 2.45);
     trashBin(9.8, -3.5);
     // Proyektor gantung di atas meja rapat menghadap TV/layar (-Z).
     box(0.06, 0.65, 0.06, metalM, 5.0, 3.16, -4.3);
@@ -521,36 +575,57 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     trashBin(2.2, 8.32);
     plant(-4.25, 8.2, 0.95);
 
-    // 4c) Ruang Dapur / Kitchen Set (+2.8 .. +11.0, z: +3.5 .. +8.5): kitchen counter, microwave, kulkas, dispenser, meja makan & kursi.
-    box(2.5, 0.88, 0.64, woodM, 7.8, 0.44, 3.94);
-    box(2.54, 0.06, 0.68, mat('#f3efe8', 'kertas'), 7.8, 0.9, 3.94);
-    box(0.42, 0.03, 0.32, metalM, 6.95, 0.94, 3.94);
-    box(0.04, 0.16, 0.04, metalM, 6.95, 1.02, 3.74);
-    box(0.44, 0.24, 0.3, acBodyM, 7.85, 1.05, 3.92);
-    box(0.26, 0.16, 0.02, trimM, 7.81, 1.05, 4.08);
-    box(0.34, 0.36, 0.26, trimM, 8.65, 1.11, 3.9);
-    add(cyl(0.06, 0.05, 0.12, mat('#ffffff', 'kertas')), 8.55, 0.99, 4.1);
-    add(cyl(0.06, 0.05, 0.12, mat('#ffd166', 'kertas')), 8.75, 0.99, 4.1);
+    // 4c) Ruang Dapur / Kitchen Set Cafe Bar (+2.8 .. +11.0, z: +3.5 .. +8.5): back bar espresso & pastry, kulkas, dispenser, meja cafe bar & 4 bar stool.
+    // Back bar counter di dinding utara dapur (sink, mesin espresso, grinder kopi, etalase pastry kaca, kulkas).
+    const barWoodM = mat('#6b4423', 'kayu');
+    const barTopM = mat('#f5efe6', 'kertas');
+    box(3.2, 0.88, 0.64, barWoodM, 7.45, 0.44, 3.94);
+    box(3.24, 0.06, 0.68, barTopM, 7.45, 0.9, 3.94);
+    box(0.42, 0.03, 0.32, metalM, 6.25, 0.94, 3.94);
+    box(0.04, 0.18, 0.04, metalM, 6.25, 1.03, 3.74);
+    // Mesin espresso 2-group + grinder kopi + 2 cangkir espresso + etalase pastry kaca.
+    box(0.56, 0.36, 0.34, metalM, 7.2, 1.11, 3.92);
+    box(0.52, 0.06, 0.16, trimM, 7.2, 1.02, 4.06);
+    add(cyl(0.04, 0.035, 0.07, mat('#ffffff', 'kertas')), 7.1, 1.02, 4.1);
+    add(cyl(0.04, 0.035, 0.07, mat('#ffd166', 'kertas')), 7.3, 1.02, 4.1);
+    add(cyl(0.07, 0.08, 0.28, trimM), 7.82, 1.07, 3.92);
+    add(cyl(0.09, 0.05, 0.14, partGlassM), 7.82, 1.26, 3.92);
+    box(0.64, 0.34, 0.36, partGlassM, 8.5, 1.1, 3.94);
+    box(0.66, 0.04, 0.38, trimM, 8.5, 0.95, 3.94);
+    for (const px of [8.35, 8.65]) add(ball(0.07, mat('#e6a15c', 'catatan')), px, 1.04, 3.94);
+    // Kulkas, dispenser air, dan 2 tong sampah cafe bar.
     box(0.62, 1.54, 0.62, mat('#e5eaf2', 'kertas'), 9.85, 0.77, 4.02);
     box(0.42, 0.04, 0.03, metalM, 9.85, 0.94, 4.35);
-    waterDispenser(5.1, 4.0);
-    trashBin(5.8, 4.0, mat('#5b6475', 'logam'));
-    trashBin(8.6, 7.6, mat('#5b6475', 'logam'));
-    // Meja Kitchen Set untuk makan & minum + 3 kursi makan (jalur z = 7.15 dibiarkan terbuka untuk kopi/minum).
-    box(2.2, 0.07, 0.86, mat('#e6d7c3', 'meja'), 6.8, 0.76, 6.1);
-    for (const lx of [5.95, 7.65]) for (const lz of [5.78, 6.42]) box(0.06, 0.72, 0.06, legM, lx, 0.36, lz);
-    add(cyl(0.14, 0.12, 0.03, mat('#ffffff', 'kertas')), 6.3, 0.81, 6.08);
-    add(cyl(0.14, 0.12, 0.03, mat('#ffffff', 'kertas')), 7.3, 0.81, 6.12);
-    add(cyl(0.05, 0.04, 0.12, mat('#ffd166', 'kertas')), 6.72, 0.85, 6.05);
-    add(cyl(0.07, 0.07, 0.18, metalM), 6.95, 0.88, 6.2);
-    guestChair(6.2, 5.45, Math.PI);
-    guestChair(7.4, 5.45, Math.PI);
-    guestChair(5.38, 6.1, -Math.PI / 2);
+    waterDispenser(5.05, 4.0);
+    trashBin(5.65, 4.0, mat('#5b6475', 'logam'));
+    trashBin(9.05, 7.6, mat('#5b6475', 'logam'));
+    // Meja Kitchen Set model Cafe Bar Island (dinding kayu berbilah, top marmer putih, pijakan kaki, teko V60 & gelas, + 4 kursi bar).
+    box(3.1, 1.02, 0.62, barWoodM, 7.1, 0.51, 5.95);
+    for (let sx = -1.35; sx <= 1.35; sx += 0.3) box(0.07, 0.96, 0.04, woodM, 7.1 + sx, 0.51, 6.27);
+    box(3.32, 0.08, 0.86, barTopM, 7.1, 1.05, 5.95);
+    box(3.05, 0.04, 0.05, metalM, 7.1, 0.18, 6.32);
+    // Sajian di atas meja cafe bar: toples kue, V60 carafe, cangkir kopi, & daftar menu.
+    add(cyl(0.11, 0.11, 0.16, partGlassM), 6.2, 1.17, 5.95);
+    add(cyl(0.08, 0.11, 0.18, trimM), 7.8, 1.18, 5.92);
+    add(cyl(0.05, 0.04, 0.11, mat('#ffffff', 'kertas')), 6.75, 1.14, 5.98);
+    add(cyl(0.05, 0.04, 0.11, mat('#ffd166', 'kertas')), 7.25, 1.14, 5.98);
+    box(0.18, 0.18, 0.04, trimM, 8.25, 1.18, 5.95);
+    // 4 High Bar Stools di depan meja cafe bar (menghadap -Z ke bar).
+    for (const bx of [6.05, 6.75, 7.45, 8.15]) {
+      const st = new Group();
+      add(cyl(0.19, 0.19, 0.06, barWoodM), 0, 0.68, 0, st);
+      box(0.32, 0.22, 0.05, barWoodM, 0, 0.82, 0.17, st);
+      add(cyl(0.035, 0.035, 0.66, trimM), 0, 0.34, 0, st);
+      add(cyl(0.2, 0.2, 0.03, metalM), 0, 0.015, 0, st);
+      add(cyl(0.14, 0.14, 0.02, metalM), 0, 0.24, 0, st);
+      st.position.set(bx, 0, 6.74);
+      kantor.add(st);
+    }
     plant(3.35, 4.1, 0.95);
     plant(10.35, 7.85, 1.0);
 
-    const pendant: { shade: Mesh; bulb: Mesh; light: PointLight; glow: string; intensity: number }[] = [];
-    const roomLampDefs: { x: number; z: number; distance: number; intensity: number; shade?: string; glow?: string }[] = [
+    const pendant: { shade: Mesh; bulb: Mesh; light: PointLight | null; glow: string; intensity: number }[] = [];
+    const roomLampDefs: { x: number; z: number; distance: number; intensity: number; shade?: string; glow?: string; noLight?: boolean }[] = [
       { x: -6.0, z: -5.6, distance: 12, intensity: 9.0 }, // Ruang PM
       { x: 5.0, z: -5.5, distance: 13, intensity: 9.0 }, // Ruang Meeting
       { x: -9.1, z: 0.4, distance: 10, intensity: 7.5, shade: '#60a5fa', glow: '#e0f2fe' }, // Ruang Server
@@ -558,19 +633,24 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       { x: 6.6, z: 0.4, distance: 12, intensity: 8.5 }, // Ruang Kerja (kanan)
       { x: -7.8, z: 6.0, distance: 10, intensity: 7.5 }, // Mushola
       { x: -0.8, z: 6.95, distance: 11, intensity: 7.5 }, // Area Santai
-      { x: 7.0, z: 6.0, distance: 11, intensity: 8.0 }, // Ruang Dapur
+      { x: 7.1, z: 5.95, distance: 11, intensity: 8.5 }, // Ruang Dapur / Cafe Bar utama
+      { x: 5.9, z: 5.95, distance: 0, intensity: 0, noLight: true }, // Pendant aksen Cafe Bar kiri
+      { x: 8.3, z: 5.95, distance: 0, intensity: 0, noLight: true }, // Pendant aksen Cafe Bar kanan
     ];
     for (const rl of roomLampDefs) {
       const shadeColor = rl.shade ?? '#ffb35c';
       const glow = rl.glow ?? '#ffe29a';
       box(0.02, 0.95, 0.02, trimM, rl.x, 3.35, rl.z);
-      const shade = add(cone(0.36, 0.28, mat('#271b3f', 'lampu', '#000000'), true), rl.x, 2.8, rl.z);
-      const bulb = add(ball(0.11, mat('#fff6d6', 'lampu', '#000000')), rl.x, 2.68, rl.z);
+      const shade = add(cone(rl.noLight ? 0.26 : 0.36, rl.noLight ? 0.22 : 0.28, mat('#271b3f', 'lampu', '#000000'), true), rl.x, 2.8, rl.z);
+      const bulb = add(ball(rl.noLight ? 0.08 : 0.11, mat('#fff6d6', 'lampu', '#000000')), rl.x, 2.68, rl.z);
       bulb.visible = false;
-      const light = new PointLight(glow, 0, rl.distance, 1.2);
-      light.position.set(rl.x, 2.62, rl.z);
-      kantor.add(light);
-      disposables.push({ dispose: () => (light.dispose(), light.removeFromParent()) });
+      let light: PointLight | null = null;
+      if (!rl.noLight) {
+        light = new PointLight(glow, 0, rl.distance, 1.2);
+        light.position.set(rl.x, 2.62, rl.z);
+        kantor.add(light);
+        disposables.push({ dispose: () => (light!.dispose(), light!.removeFromParent()) });
+      }
       (shade.material as MeshLambertMaterial).userData.shadeGlow = shadeColor;
       pendant.push({ shade, bulb, light, glow, intensity: rl.intensity });
     }
@@ -788,6 +868,11 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const zA = zoneOf(from.z);
       const zB = zoneOf(to.z);
       const pts: [number, number][] = [[from.x, from.z]];
+      const pushBot = () => {
+        pts.push([3.55, 4.9]);
+        if (to.x > 4.5 && to.z > 6.3) pts.push([4.6, 4.9], [4.6, 7.45], [to.x, 7.45]);
+        else pts.push([to.x, 4.9]);
+      };
       if (zA === 'top') {
         const doorX = from.x < -1.0 ? -2.2 : 4.85;
         pts.push([doorX, from.z], [doorX, -1.7]);
@@ -797,7 +882,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         } else if (zB === 'mid') {
           pts.push([to.x, -1.7]);
         } else {
-          pts.push([3.55, -1.7], [3.55, 4.9], [to.x, 4.9]);
+          pts.push([3.55, -1.7]);
+          pushBot();
         }
       } else if (zA === 'mid') {
         if (zB === 'top') {
@@ -806,7 +892,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         } else if (zB === 'mid') {
           pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.65], [to.x, -1.65]);
         } else {
-          pts.push([from.x, 2.0], [3.55, 2.0], [3.55, 4.9], [to.x, 4.9]);
+          pts.push([from.x, 2.0], [3.55, 2.0]);
+          pushBot();
         }
       }
       pts.push([to.x, to.z]);
@@ -857,7 +944,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           p.bulb.visible = isNight;
           bm.emissive.set(isNight ? p.glow : '#000000');
           bm.emissiveIntensity = isNight ? 1.15 : 0;
-          p.light.intensity = isNight ? (K.selaluMalam ? p.intensity * 0.45 : p.intensity) : 0;
+          if (p.light) p.light.intensity = isNight ? (K.selaluMalam ? p.intensity * 0.45 : p.intensity) : 0;
         }
         const slm = standLamp.material as MeshLambertMaterial;
         slm.emissive.set(isNight ? '#ffcf4d' : '#000000');
@@ -905,7 +992,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           }
           const slot = (a.index % 3) - 1;
           if (spot === 'papan') dest.set(BOARD.x + slot * 0.75, 0, -1.55);
-          else if (spot === 'kopi') dest.set(6.2 + (a.index % 2) * 1.2, 0, 7.15);
+          else if (spot === 'kopi') dest.set(6.05 + (a.index % 4) * 0.7, 0, 6.74);
           else if (spot === 'sofa') dest.set(1.98, 0, 7.0 + slot * 0.55);
           else if (spot === 'ibadah') dest.set(-8.8 + (a.index % 3) * 1.0, 0, 6.2);
           else dest.copy(a.seat);
@@ -923,7 +1010,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         else if (spot === 'sofa' && k === 1) a.root.rotation.set(0, Math.PI / 2, 0);
         else if (standing) a.root.rotation.set(0, 0, 0);
         else a.root.rotation.set(0, a.homeRotY, 0);
-        a.root.position.y = spot === 'sofa' && k === 1 ? -0.05 : 0;
+        a.root.position.y = spot === 'kopi' && k === 1 ? 0.14 : spot === 'sofa' && k === 1 ? -0.05 : 0;
         a.label.set(pos.x, (standing && !sitting ? 1.95 : (cinematic ? 1.75 : 2.1)) + hk * 2, pos.z);
         if (reduce) continue;
         const s = Math.sin(t * 9 + a.phase);

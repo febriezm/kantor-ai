@@ -96,9 +96,12 @@ export const hologram: PembangunGaya = {
         const tmp = new Vector3();
         titik.onBeforeRender = () => {
           if (!asal.length) {
+            kantor.updateWorldMatrix(true, true);
             kantor.traverse((o) => {
               const m = o as Mesh;
-              if (m.isMesh && (m.material as { userData?: { peran?: string } }).userData?.peran === 'layar') asal.push(m.position.clone());
+              if (m.isMesh && (m.material as { userData?: { peran?: string } }).userData?.peran === 'layar') {
+                asal.push(kantor.worldToLocal(m.getWorldPosition(new Vector3())));
+              }
             });
             if (!asal.length) asal.push(new Vector3(-4, 1.1, 0), new Vector3(4, 1.1, 0));
           }
