@@ -45,8 +45,8 @@ export const toko: PembangunGaya = {
         const nama = pasang(s.simpan(new PlaneGeometry(5.3, 1.15)), s.simpan(new MeshBasicMaterial({ map: papanNama(s, KANTOR.nama, '#3d5a4a', '#ffe7b0') })), 0.1, 4.8, -8.87);
         nama.renderOrder = 1;
         for (const x of [-2.3, 2.5]) bx(0.15, 1.6, 0.15, '#6b4a32', x, 3.8, -9.0, 'kayu');
-        // kanopi bergaris di atas jendela belakang
-        for (let k = 0; k < 12; k++) bx(1.82, 0.06, 0.8, k % 2 ? '#f4e6c8' : '#d9734e', -10.0 + k * 1.82, 3.1, -8.15, 'karpet').rotation.x = 0.4;
+        // kanopi bergaris di atas dinding belakang (bebas di atas jendela, AC, dan plakat logo).
+        for (let k = 0; k < 12; k++) bx(1.82, 0.06, 0.8, k % 2 ? '#f4e6c8' : '#d9734e', -10.0 + k * 1.82, 3.35, -8.2, 'karpet').rotation.x = 0.4;
         // lampu jalan, pot, bangku
         const lampu: PointLight[] = [];
         for (const x of [-12.5, 12.5]) {

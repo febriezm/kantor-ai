@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import {
   AmbientLight,
+  CanvasTexture,
   CircleGeometry,
   Color,
   DirectionalLight,
@@ -13,8 +14,11 @@ import {
   type Material,
   type BufferGeometry,
   OrthographicCamera,
+  PlaneGeometry,
   PointLight,
   Scene,
+  SphereGeometry,
+  SRGBColorSpace,
   Vector3,
   WebGLRenderer,
 } from 'three';
@@ -50,6 +54,10 @@ export interface SceneProps {
   onFail?: () => void;
   /** Id gaya 3D (src/gaya). Ganti = scene dibangun ulang. */
   gaya?: string;
+  /** Paket serah-terima task antar agen pada simulasi maintenance. */
+  handoff?: { from: string; to: string; color: string; ts?: number } | null;
+  /** Fokus kamera opsional ke ruangan tertentu (mis. klik Card Temuan Anomali). */
+  cameraFocus?: { x: number; z: number; zoom?: number } | null;
 }
 
 const shade = (hex: string, f: number) => {
@@ -77,6 +85,39 @@ const MEETING_SEATS = [
   { x: 7.2, z: -5.5, rotY: Math.PI / 2 },
 ] as const;
 
+// Slot unik per aktor (5 agen) di tiap zona agar tidak pernah bertumpuk / menyatu posisinya.
+const WUDHU_SLOTS = [
+  { x: -9.8, z: 4.42 },
+  { x: -9.1, z: 4.42 },
+  { x: -8.4, z: 4.42 },
+  { x: -7.7, z: 4.42 },
+  { x: -7.0, z: 4.42 },
+] as const;
+
+const MUSHOLA_SLOTS = [
+  { x: -9.15, z: 5.65 },
+  { x: -9.15, z: 6.55 },
+  { x: -9.15, z: 7.45 },
+  { x: -7.25, z: 6.05 },
+  { x: -7.25, z: 7.05 },
+] as const;
+
+const SOFA_SLOTS = [
+  { x: -0.68, z: 5.61, rotY: Math.PI - 0.58 },
+  { x: 1.98, z: 6.18, rotY: Math.PI / 2 },
+  { x: 0.02, z: 6.07, rotY: Math.PI - 0.58 },
+  { x: 1.98, z: 7.0, rotY: Math.PI / 2 },
+  { x: 1.98, z: 7.82, rotY: Math.PI / 2 },
+] as const;
+
+const KOPI_SLOTS = [
+  { x: 6.05, z: 6.74 },
+  { x: 6.75, z: 6.74 },
+  { x: 7.45, z: 6.74 },
+  { x: 8.15, z: 6.74 },
+  { x: 5.45, z: 6.74 },
+] as const;
+
 interface Actor {
   key: AgentKey;
   root: Group;
@@ -86,6 +127,7 @@ interface Actor {
   armR: Mesh;
   legL: Mesh;
   legR: Mesh;
+  pad: Group;
   screen: Mesh;
   deskTop: Mesh;
   book: Mesh;
@@ -100,10 +142,10 @@ interface Actor {
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya }: SceneProps) {
+export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null }: SceneProps) {
   const host = useRef<HTMLDivElement>(null);
-  const live = useRef({ desks, night, boardCount, dirty: true });
-  live.current = { desks, night, boardCount, dirty: true };
+  const live = useRef({ desks, night, boardCount, handoff, cameraFocus, dirty: true });
+  live.current = { desks, night, boardCount, handoff, cameraFocus, dirty: true };
 
   useEffect(() => {
     const el = host.current;
@@ -166,7 +208,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       } else if (r.key === 'meeting') {
         box(5.2, 0.02, 3.2, mat(r.rug, 'karpet'), 5.0, 0.012, -5.5);
       } else if (r.key === 'kerja') {
-        box(14.8, 0.02, 2.9, mat(r.rug, 'karpet'), 2.3, 0.012, 0.55);
+        box(13.6, 0.02, 2.9, mat(r.rug, 'karpet'), 1.6, 0.012, 0.55);
       } else {
         box(4.8, 0.02, 2.8, mat(r.rug, 'karpet'), -0.9, 0.012, 6.95);
       }
@@ -218,8 +260,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
 
     // 1) Sekat tembok Zona Atas (Ruang PM | Ruang Meeting tertutup penuh) langsung berbatasan dengan Ruang Kerja di z = -2.7.
     solidWallZ(-1.0, Z0, -2.7, 1.35);
-    solidWallX(-2.7, -11.0, -2.9); // Pintu Ruang PM di x = -2.9 .. -1.5
-    solidWallX(-2.7, -1.5, 0.2);
+    solidWallX(-2.7, -11.0, -4.2); // Pintu Ruang PM di x = -4.2 .. -2.8 (tengah antara meja PM & Anomali)
+    solidWallX(-2.7, -2.8, 0.2);
     box(2.8, 3.05, 0.16, wallM, BOARD.x, 1.525, -2.7); // Feature wall Mission Board (x = 0.2 .. 3.0)
     box(2.84, 0.1, 0.2, woodM, BOARD.x, 0.05, -2.7);
     box(2.84, 0.06, 0.2, woodM, BOARD.x, 3.08, -2.7);
@@ -365,16 +407,16 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     acStanding(-4.15, 3.84, 0); // AC Ruang Santai menempel rapi di sudut dinding utara
     acStanding(3.35, 7.75, Math.PI / 2); // AC Ruang Dapur di sisi kiri agar sisi kulkas bersih
 
-    // 1) Ruang PM (-11 .. -1, z: -8.5 .. -2.7): rak buku, kredensa eksekutif, jam dinding, figura sertifikat, alat musik di ujung atas, ruang tamu private 3 sofa, TV, 2 kursi tamu, tong sampah.
+    // 1) Ruang PM (-11 .. -1, z: -8.5 .. -2.7): meja PM & Anomali, rak buku, jam dinding, figura sertifikat, alat musik ujung atas, ruang tamu 3 sofa, TV, 2 kursi tamu, tong sampah.
     shelf(-6.9, -8.22, 0);
-    box(1.4, 0.72, 0.42, woodM, -2.0, 0.36, -8.22);
-    wallClock(-3.35, 2.55);
-    for (const cx of [-5.5, -4.8, -4.1]) certFrameZ(cx, 1.88);
+    wallClock(-3.5, 2.55);
+    for (const cx of [-5.65, -4.95, -4.25]) certFrameZ(cx, 1.88);
     certFrameX(-3.75, 1.98);
     certFrameX(-3.05, 1.98);
-    guestChair(-5.25, -5.2, 0);
-    guestChair(-4.35, -5.2, 0);
-    trashBin(-5.8, -5.8);
+    guestChair(-5.4, -5.2, 0);
+    guestChair(-4.5, -5.2, 0);
+    trashBin(-5.9, -5.8);
+    trashBin(-1.25, -5.8);
     trashBin(-7.45, -3.4);
     // TV dinding kiri Ruang PM menghadap +X ke ruang tamu private.
     box(0.44, 0.54, 1.9, woodM, -10.66, 0.27, -4.9);
@@ -386,15 +428,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     // Sofa 1 (timur, 3-seater menghadap -X ke TV).
     box(0.76, 0.42, 1.95, pmSofaSeatM, -7.45, 0.21, -4.9);
     box(0.18, 0.5, 1.95, pmSofaBackM, -7.12, 0.62, -4.9);
-    box(0.14, 0.24, 0.36, mat('#ffd166', 'catatan'), -7.32, 0.52, -5.5);
-    box(0.14, 0.24, 0.36, mat('#7bdff2', 'catatan'), -7.32, 0.52, -4.3);
+    box(0.14, 0.24, 0.36, mat('#ffd166', 'sofa'), -7.32, 0.52, -5.5);
+    box(0.14, 0.24, 0.36, mat('#7bdff2', 'sofa'), -7.32, 0.52, -4.3);
     // Sofa 2 (utara) & Sofa 3 (selatan): 2 sofa berhadapan menghadap meja tamu.
     for (const [sz, bz, pz] of [[-6.3, -6.58, -6.42], [-3.45, -3.17, -3.33]] as const) {
       box(1.65, 0.42, 0.72, pmSofaSeatM, -8.85, 0.21, sz);
       box(1.65, 0.5, 0.18, pmSofaBackM, -8.85, 0.62, bz);
       box(0.16, 0.34, 0.72, pmSofaBackM, -9.6, 0.45, sz);
       box(0.16, 0.34, 0.72, pmSofaBackM, -8.1, 0.45, sz);
-      box(0.36, 0.24, 0.14, mat(sz < -5 ? '#ffd166' : '#ff8fa3', 'catatan'), -8.85, 0.52, pz);
+      box(0.36, 0.24, 0.14, mat(sz < -5 ? '#ffd166' : '#ff8fa3', 'sofa'), -8.85, 0.52, pz);
     }
     // Meja tamu tengah + majalah & cangkir.
     box(0.62, 0.3, 1.05, woodM, -8.9, 0.15, -4.9);
@@ -437,6 +479,59 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     for (const [cx, cy] of [[2.25, 1.88], [3.05, 1.88], [6.95, 1.66], [7.75, 1.66]] as const) certFrameZ(cx, cy);
     wallClock(7.35, 2.45);
     trashBin(9.8, -3.5);
+    // Logo perusahaan PT Aurora Tekno Global pada tembok Ruang Meeting tepat di atas TV besar.
+    box(1.76, 0.56, 0.04, trimM, 5.0, 2.94, Z0 + 0.025);
+    box(1.66, 0.48, 0.045, acBodyM, 5.0, 2.94, Z0 + 0.032);
+    {
+      const logoCanvas = document.createElement('canvas');
+      logoCanvas.width = 512;
+      logoCanvas.height = 148;
+      const ctx = logoCanvas.getContext('2d');
+      const logoTex = new CanvasTexture(logoCanvas);
+      logoTex.colorSpace = SRGBColorSpace;
+      disposables.push(logoTex);
+      const drawPlaque = (img?: HTMLImageElement) => {
+        if (!ctx) return;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 512, 148);
+        if (img) {
+          ctx.drawImage(img, 24, 24, 100, 100);
+        } else {
+          const g = ctx.createLinearGradient(24, 24, 124, 124);
+          g.addColorStop(0, '#0f1ed8');
+          g.addColorStop(1, '#269e9c');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.moveTo(28, 120);
+          ctx.lineTo(68, 28);
+          ctx.lineTo(96, 62);
+          ctx.lineTo(56, 120);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.fillStyle = '#1b1330';
+        ctx.font = '800 32px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText('AURORA', 142, 68);
+        ctx.fillStyle = '#475569';
+        ctx.font = '600 17px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText('PT Aurora Tekno Global', 142, 98);
+        ctx.fillStyle = '#0284c7';
+        ctx.font = '600 13px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.fillText('IT Consultant & Financial Technology', 142, 120);
+        logoTex.needsUpdate = true;
+      };
+      drawPlaque();
+      const logoImg = new Image();
+      logoImg.onload = () => {
+        drawPlaque(logoImg);
+        live.current.dirty = true;
+      };
+      logoImg.src = '/logo-aurora.png';
+      const logoMat = new MeshLambertMaterial({ map: logoTex, emissive: '#ffffff', emissiveMap: logoTex, emissiveIntensity: 0.18 });
+      logoMat.userData.peran = 'kertas';
+      disposables.push(logoMat);
+      add(new Mesh(geo(new PlaneGeometry(1.6, 0.46)), logoMat), 5.0, 2.94, Z0 + 0.058);
+    }
     // Proyektor gantung di atas meja rapat menghadap TV/layar (-Z).
     box(0.06, 0.65, 0.06, metalM, 5.0, 3.16, -4.3);
     box(0.46, 0.16, 0.38, mat('#f3efe8', 'kertas'), 5.0, 2.8, -4.3);
@@ -469,7 +564,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     }
     box(0.46, 0.68, 0.42, binBodyM, -10.55, 0.34, 2.8);
     box(0.03, 0.06, 0.06, screenMat('#facc15', '#facc15'), -10.31, 0.55, 2.8);
-    add(cyl(0.12, 0.12, 0.78, mat('#dc2626', 'catatan')), -8.0, 0.39, -2.0);
+    add(cyl(0.12, 0.12, 0.78, mat('#dc2626', 'logam')), -8.0, 0.39, -2.0);
     add(cyl(0.03, 0.03, 0.1, trimM), -8.0, 0.82, -2.0);
     trashBin(-8.0, -1.1);
 
@@ -480,32 +575,46 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     box(0.48, 0.32, 0.38, trimM, -6.15, 1.06, 2.75);
     box(0.28, 0.05, 0.2, mat('#ffffff', 'kertas'), -6.15, 1.24, 2.75);
     // Mesin Absensi & Kotak P3K pada dinding utara Ruang Kerja (z = -2.7) menghadap +Z.
-    box(0.2, 0.24, 0.08, trimM, -0.65, 0.82, -2.59);
-    box(0.11, 0.1, 0.03, screenMat('#38bdf8', '#38bdf8'), -0.65, 0.85, -2.54);
+    box(0.2, 0.24, 0.08, trimM, -1.3, 0.82, -2.59);
+    box(0.11, 0.1, 0.03, screenMat('#38bdf8', '#38bdf8'), -1.3, 0.85, -2.54);
     box(0.32, 0.38, 0.08, acBodyM, 3.55, 0.82, -2.59);
     box(0.16, 0.04, 0.02, mat('#ef4444', 'catatan'), 3.55, 0.82, -2.54);
     box(0.04, 0.16, 0.02, mat('#ef4444', 'catatan'), 3.55, 0.82, -2.54);
     // CCTV sudut feature wall & APAR.
     add(ball(0.1, trimM, true), 2.8, 2.9, -2.55).rotation.x = Math.PI;
-    add(cyl(0.09, 0.09, 0.48, mat('#dc2626', 'catatan')), -5.2, 0.24, 2.85);
+    add(cyl(0.09, 0.09, 0.48, mat('#dc2626', 'logam')), -5.2, 0.24, 2.85);
     add(cyl(0.03, 0.03, 0.08, trimM), -5.2, 0.52, 2.85);
-    // Tong sampah di masing-masing 4 meja Ruang Kerja (Developer, Tester, Anomali, Technical Writter).
-    for (const [bx, bz] of [[-2.9, 0.7], [0.5, 0.7], [5.9, 0.7], [9.3, 0.7]] as const) trashBin(bx, bz);
+    // Tong sampah di masing-masing 3 meja Ruang Kerja (Developer, Tester, Technical Writter) + rak arsip kanan.
+    for (const [bx, bz] of [[-2.9, 0.7], [0.5, 0.7], [7.5, 0.7]] as const) trashBin(bx, bz);
+    shelf(9.6, -2.25, 0);
     plant(-6.5, -1.5, 0.9);
     plant(-4.4, 2.88, 0.85);
     plant(10.35, 2.85, 0.95);
 
     // 4) Zona Bawah (-11.0 .. +11.0, z: +3.5 .. +8.5):
-    // 4a) Tempat Ibadah / Mushola (-11.0 .. -4.8, z: +3.5 .. +8.5).
-    box(4.2, 0.025, 2.8, mat('#1f7a6e', 'karpet'), -7.8, 0.015, 6.4);
-    for (const sx of [-8.8, -7.8, -6.8]) {
-      box(0.58, 0.02, 1.15, mat(sx === -7.8 ? '#8f2d46' : '#14534a', 'catatan'), sx, 0.032, 6.3);
-    }
+    // 4a) Tempat Ibadah / Mushola (-11.0 .. -4.8, z: +3.5 .. +8.5): tempat wudhu di dinding utara + 5 sajadah menghadap kiblat (-X).
+    box(3.6, 0.08, 0.62, mat('#cbd5e1', 'kaki'), -8.4, 0.04, 3.86);
+    box(3.3, 0.02, 0.14, trimM, -8.4, 0.085, 3.92);
+    box(3.6, 0.95, 0.06, mat('#dbeafe', 'kertas'), -8.4, 0.56, 3.58);
+    box(3.4, 0.04, 0.05, metalM, -8.4, 0.86, 3.63);
+    const wudhuWaterM = mat('#38bdf8', 'air', '#38bdf8');
+    const wudhuStreams = WUDHU_SLOTS.map((ws) => {
+      box(0.05, 0.06, 0.14, metalM, ws.x, 0.84, 3.71);
+      box(0.46, 0.04, 0.3, woodM, ws.x, 0.02, 4.14);
+      const stream = box(0.03, 0.46, 0.03, wudhuWaterM, ws.x, 0.54, 3.78);
+      stream.visible = false;
+      return stream;
+    });
+    box(4.6, 0.025, 3.1, mat('#1f7a6e', 'karpet'), -8.1, 0.015, 6.6);
+    MUSHOLA_SLOTS.forEach((ms, si) => {
+      box(1.12, 0.02, 0.58, mat(si === 1 ? '#8f2d46' : '#14534a', 'karpet'), ms.x, 0.032, ms.z);
+      box(0.18, 0.022, 0.52, mat('#d4a373', 'kayu'), ms.x - 0.44, 0.035, ms.z);
+    });
     box(0.04, 0.72, 0.62, mat('#d4a373', 'kayu'), X0 + 0.04, 1.45, 6.4);
-    box(0.34, 0.78, 0.72, woodM, -5.45, 0.39, 7.85);
-    box(0.22, 0.12, 0.34, mat('#ffffff', 'kertas'), -5.45, 0.84, 7.85);
+    box(0.34, 0.78, 0.72, woodM, -5.35, 0.39, 7.85);
+    box(0.22, 0.12, 0.34, mat('#ffffff', 'kertas'), -5.35, 0.84, 7.85);
     box(0.3, 0.28, 0.6, woodM, -5.55, 0.14, 4.15);
-    plant(-10.3, 7.85, 0.9);
+    plant(-10.45, 8.05, 0.85);
 
     // 4b) Area Santai (-4.8 .. +2.8, z: +3.5 .. +8.5): tata letak lounge L-shape nyaman & estetik (TV, sideboard, sofa menempel dinding, armchair, coffee table, lampu).
     // Sideboard rendah & lukisan dekoratif di dinding utara (z = 3.5) menghadap +Z.
@@ -518,35 +627,39 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       box(0.68, 0.46, 0.03, trimM, ax, 0.96, 3.59);
       box(0.56, 0.34, 0.02, mat(ax < -1 ? '#ffd166' : '#7bdff2', 'kertas'), ax, 0.96, 3.61);
     }
-    // Kabinet media, TV game layar lebar, soundbar & Game Console pada partisi barat (-4.8) menghadap +X.
+    // Kabinet media, TV game layar lebar, soundbar & Game Console PS5 pada partisi barat (-4.8) menghadap +X.
     box(0.48, 0.48, 2.3, woodM, -4.36, 0.24, 6.95);
     box(0.08, 0.92, 1.76, trimM, -4.46, 1.18, 6.95);
     box(0.03, 0.8, 1.6, screenMat('#13293d', '#38bdf8'), -4.41, 1.18, 6.95);
-    box(0.02, 0.14, 0.68, screenMat('#4ade80', '#4ade80'), -4.39, 1.38, 6.72);
-    box(0.02, 0.26, 0.45, screenMat('#facc15', '#facc15'), -4.39, 1.1, 7.32);
-    box(0.02, 0.18, 0.36, screenMat('#f43f5e', '#f43f5e'), -4.39, 1.06, 6.58);
+    const ps5HudA = box(0.02, 0.14, 0.68, screenMat('#4ade80', '#4ade80'), -4.39, 1.38, 6.72);
+    const ps5HudB = box(0.02, 0.26, 0.45, screenMat('#facc15', '#facc15'), -4.39, 1.1, 7.32);
+    const ps5HudC = box(0.02, 0.18, 0.36, screenMat('#f43f5e', '#f43f5e'), -4.39, 1.06, 6.58);
     box(0.1, 0.07, 1.1, trimM, -4.24, 0.51, 6.95);
-    // Konsol Game (PS-style putih-hitam dengan LED biru menyala) + dock aksesoris di atas kabinet TV.
+    // Konsol Game PS5 (putih-hitam dengan LED biru menyala) + dock aksesoris di atas kabinet TV.
     box(0.15, 0.36, 0.25, acBodyM, -4.28, 0.66, 7.82);
     box(0.08, 0.34, 0.21, trimM, -4.28, 0.66, 7.82);
-    box(0.02, 0.26, 0.03, screenMat('#38bdf8', '#38bdf8'), -4.2, 0.67, 7.82);
+    const ps5Led = box(0.02, 0.26, 0.03, screenMat('#38bdf8', '#38bdf8'), -4.2, 0.67, 7.82);
     box(0.14, 0.1, 0.2, trimM, -4.28, 0.53, 6.08);
     box(0.03, 0.04, 0.12, screenMat('#4ade80', '#4ade80'), -4.2, 0.54, 6.08);
-    // Sofa utama 3-seater menempel rapi di dinding timur (x = 2.8) menghadap -X ke meja kopi & TV.
-    box(0.84, 0.42, 2.35, mat('#5b4a72', 'sofa'), 2.2, 0.21, 7.0);
-    box(0.18, 0.5, 2.35, mat('#3a2a5c', 'sofa'), 2.55, 0.62, 7.0);
-    box(0.14, 0.24, 0.38, mat('#ffd166', 'catatan'), 2.33, 0.52, 6.25);
-    box(0.14, 0.24, 0.38, mat('#7bdff2', 'catatan'), 2.33, 0.52, 7.75);
-    // Sofa tambahan 2-seater khusus main game & santai di sisi utara karpet menghadap +Z.
+    // Sofa utama 3-seater menempel rapi di dinding timur (x = 2.8) menghadap -X ke meja kopi & TV PS5.
+    box(0.84, 0.42, 2.55, mat('#5b4a72', 'sofa'), 2.2, 0.21, 7.0);
+    box(0.18, 0.5, 2.55, mat('#3a2a5c', 'sofa'), 2.55, 0.62, 7.0);
+    box(0.14, 0.24, 0.34, mat('#ffd166', 'sofa'), 2.35, 0.52, 5.92);
+    box(0.14, 0.24, 0.34, mat('#7bdff2', 'sofa'), 2.35, 0.52, 8.08);
+    // Sofa tambahan 2-seater khusus main game PS5, diserongkan menghadap meja kopi & TV PS5.
     const sofa2M = mat('#3d5a80', 'sofa');
     const sofa2BackM = mat('#293d5c', 'sofa');
-    box(1.75, 0.4, 0.8, sofa2M, -0.25, 0.2, 5.75);
-    box(1.75, 0.5, 0.18, sofa2BackM, -0.25, 0.61, 5.43);
-    box(0.16, 0.32, 0.8, sofa2BackM, -1.04, 0.44, 5.75);
-    box(0.16, 0.32, 0.8, sofa2BackM, 0.54, 0.44, 5.75);
-    box(0.36, 0.24, 0.14, mat('#ffd166', 'catatan'), -0.68, 0.5, 5.58);
-    box(0.36, 0.24, 0.14, mat('#ff8fa3', 'catatan'), 0.18, 0.5, 5.58);
-    // Kursi Santai (Lounge Armchair) bersudut diagonal di kiri-atas karpet menghadap meja kopi & TV.
+    const sofa2Group = new Group();
+    box(1.75, 0.4, 0.8, sofa2M, 0, 0.2, 0, sofa2Group);
+    box(1.75, 0.5, 0.18, sofa2BackM, 0, 0.61, -0.32, sofa2Group);
+    box(0.16, 0.32, 0.8, sofa2BackM, -0.79, 0.44, 0, sofa2Group);
+    box(0.16, 0.32, 0.8, sofa2BackM, 0.79, 0.44, 0, sofa2Group);
+    box(0.36, 0.24, 0.14, mat('#ffd166', 'sofa'), -0.43, 0.5, -0.17, sofa2Group);
+    box(0.36, 0.24, 0.14, mat('#ff8fa3', 'sofa'), 0.43, 0.5, -0.17, sofa2Group);
+    sofa2Group.position.set(-0.25, 0, 5.72);
+    sofa2Group.rotation.y = -0.58;
+    kantor.add(sofa2Group);
+    // Kursi Santai (Lounge Armchair) bersudut diagonal menghadap meja kopi & TV PS5.
     const loungeM = mat('#2a9d8f', 'sofa');
     const loungeDarkM = mat('#1e6f65', 'sofa');
     const chairGroup = new Group();
@@ -554,9 +667,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     box(0.8, 0.52, 0.16, loungeDarkM, 0, 0.58, -0.31, chairGroup);
     box(0.14, 0.34, 0.78, loungeDarkM, -0.39, 0.45, 0, chairGroup);
     box(0.14, 0.34, 0.78, loungeDarkM, 0.39, 0.45, 0, chairGroup);
-    box(0.46, 0.22, 0.14, mat('#ffd166', 'catatan'), 0, 0.44, -0.15, chairGroup);
-    chairGroup.position.set(-2.45, 0, 5.85);
-    chairGroup.rotation.y = 0.55;
+    box(0.46, 0.22, 0.14, mat('#ffd166', 'sofa'), 0, 0.44, -0.15, chairGroup);
+    chairGroup.position.set(-2.55, 0, 5.65);
+    chairGroup.rotation.y = -0.78;
     kantor.add(chairGroup);
     // Meja kopi desainer berkaki ramping + 2 stik gamepad nirkabel, majalah, cangkir, mini sukulen; standing lamp & tong sampah.
     box(1.25, 0.06, 1.1, woodM, -0.55, 0.33, 7.2);
@@ -717,27 +830,26 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const hk = 0.24 * (K.agen.kepala - 1);
     const actors: Actor[] = desks.map((d, i) => {
       const { x, z } = d.desk;
-      const isPm = d.desk.key === 'pm';
-      const dir = isPm ? -1 : 1;
-      const homeRotY = isPm ? Math.PI : 0;
+      const facesSouth = d.desk.room === 'pm';
+      const dir = facesSouth ? -1 : 1;
+      const homeRotY = facesSouth ? Math.PI : 0;
       const deskTop = box(1.45, 0.08, 0.78, mat('#c9a27c', 'meja', '#000000'), x, 0.78, z);
       box(1.35, 0.7, 0.05, legM, x, 0.38, z - 0.32 * dir);
       box(0.06, 0.74, 0.68, woodM, x - 0.66, 0.38, z);
       box(0.06, 0.74, 0.68, woodM, x + 0.66, 0.38, z);
-      const monX = isPm ? x + 0.42 : x - 0.05;
-      const monZ = isPm ? z - 0.14 : z - 0.22;
-      const monFrame = box(0.66, 0.44, 0.05, trimM, monX, 1.12, monZ);
-      const screen = box(0.6, 0.36, 0.01, mat('#1b1330', 'layar', '#000000'), monX, 1.12, monZ + (isPm ? -0.03 : 0.03));
+      const monX = x - 0.05;
+      const monZ = z - 0.22 * dir;
+      box(0.66, 0.44, 0.05, trimM, monX, 1.12, monZ);
+      const screen = box(0.6, 0.36, 0.01, mat('#1b1330', 'layar', '#000000'), monX, 1.12, monZ + 0.03 * dir);
       box(0.08, 0.16, 0.08, trimM, monX, 0.9, monZ);
-      if (isPm) {
-        monFrame.rotation.y = -0.45;
-        screen.rotation.y = -0.45;
-      } else if (d.desk.key === 'developer' || d.desk.key === 'anomali') {
+      if (d.desk.key === 'developer') {
         box(0.36, 0.26, 0.04, trimM, x + 0.45, 1.02, z - 0.12).rotation.set(0, -0.5, 0);
+      } else if (d.desk.key === 'anomali') {
+        box(0.36, 0.26, 0.04, trimM, x + 0.45, 1.02, z + 0.12).rotation.set(0, Math.PI + 0.5, 0);
       }
       box(0.52, 0.02, 0.18, mat('#efe9f6', 'kertas'), x - 0.05, 0.83, z + 0.08 * dir);
-      add(cyl(0.06, 0.05, 0.12, mat(d.desk.color, 'pot')), x + (isPm ? -0.52 : 0.5), 0.88, z + 0.15 * dir);
-      const book = box(0.34, 0.06, 0.26, mat('#f3355b', 'buku'), x + (isPm ? -0.32 : 0.32), 0.86, z + 0.12 * dir);
+      add(cyl(0.06, 0.05, 0.12, mat(d.desk.color, 'pot')), x + (facesSouth ? -0.52 : 0.5), 0.88, z + 0.15 * dir);
+      const book = box(0.34, 0.06, 0.26, mat('#f3355b', 'buku'), x + (facesSouth ? -0.32 : 0.32), 0.86, z + 0.12 * dir);
       const lamp = add(ball(0.1, mat('#fff3b0', 'lampu', '#ffcf4d')), x - 0.52, 1.1, z - 0.15 * dir);
       box(0.04, 0.28, 0.04, trimM, x - 0.52, 0.96, z - 0.15 * dir);
       let light: PointLight | null = null;
@@ -774,8 +886,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const armR = limb(0.07, 0.34, shirt, 0.29, 1.12);
       const legL = limb(0.085, 0.38, pants, -0.11, 0.62);
       const legR = limb(0.085, 0.38, pants, 0.11, 0.62);
+      const pad = new Group();
+      box(0.24, 0.04, 0.13, mat('#f8fafc', 'kertas'), 0, 0, 0, pad);
+      box(0.14, 0.042, 0.06, trimM, 0, 0, 0.02, pad);
+      box(0.1, 0.015, 0.02, screenMat('#38bdf8', '#38bdf8'), 0, 0.022, -0.04, pad);
+      pad.position.set(0, 0.96, -0.34);
+      pad.visible = false;
+      root.add(pad);
       kantor.add(root);
-      return { key: d.desk.key, root, body, head, armL, armR, legL, legR, screen, deskTop, book, lamp, light, seat, homeRotY, label: new Vector3(), phase: i * 1.7, index: i };
+      return { key: d.desk.key, root, body, head, armL, armR, legL, legR, pad, screen, deskTop, book, lamp, light, seat, homeRotY, label: new Vector3(), phase: i * 1.7, index: i };
     });
 
     // ---------- camera ----------
@@ -824,11 +943,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const aimA = new Vector3();
     const aimB = new Vector3();
     const look = new Vector3();
+    const camLook = home.clone();
+    let camZoom = idleZoom * (dunia.zoomJauh ?? 1);
     const placeCamera = (t: number) => {
       const autoCam = !!cinematic && !!director && !reduce;
       const swing = autoCam ? (portrait ? 0.14 : 0.32) * Math.sin(t * 0.21) : 0;
       const a = (portrait ? 1.15 : Math.PI / 4) + swing;
-      let zoom = idleZoom * (dunia.zoomJauh ?? 1);
+      const baseZoom = idleZoom * (dunia.zoomJauh ?? 1);
+      const cf = !autoCam ? live.current.cameraFocus : null;
+      let zoom = baseZoom;
       look.copy(home);
       if (autoCam) {
         const i = Math.floor(t / SHOT);
@@ -838,10 +961,18 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         const e = f * f * (3 - 2 * f);
         look.copy(aimA).lerp(aimB, e);
         zoom = (zA + (zB - zA) * e) * (1 + 0.03 * Math.sin(t * 0.5));
+      } else {
+        const targetZoom = cf ? (cf.zoom ?? 1.55) * (dunia.zoomJauh ?? 1) : baseZoom;
+        if (cf) look.set(cf.x, 1.0 + naik, cf.z);
+        const lerpK = reduce ? 1 : 0.12;
+        camLook.lerp(look, lerpK);
+        camZoom += (targetZoom - camZoom) * lerpK;
+        look.copy(camLook);
+        zoom = camZoom;
       }
       camera.position.set(look.x + 34 * Math.sin(a), look.y + 25, look.z + 34 * Math.cos(a));
       camera.lookAt(look);
-      if (camera.zoom !== zoom) {
+      if (Math.abs(camera.zoom - zoom) > 1e-4) {
         camera.zoom = zoom;
         camera.updateProjectionMatrix();
       }
@@ -871,26 +1002,33 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const pushBot = () => {
         pts.push([3.55, 4.9]);
         if (to.x > 4.5 && to.z > 6.3) pts.push([4.6, 4.9], [4.6, 7.45], [to.x, 7.45]);
+        else if (to.x >= 1.7 && to.x <= 2.3 && to.z >= 5.9) pts.push([1.35, 4.9], [1.35, to.z]);
+        else if (to.x > -1.5 && to.x < 1.0 && to.z > 5.0 && to.z < 6.4) pts.push([0.95, 4.9], [0.95, 6.65]);
         else pts.push([to.x, 4.9]);
       };
       if (zA === 'top') {
-        const doorX = from.x < -1.0 ? -2.2 : 4.85;
-        pts.push([doorX, from.z], [doorX, -1.7]);
+        const doorX = from.x < -1.0 ? -3.5 : 4.85;
         if (zB === 'top') {
-          const toDoorX = to.x < -1.0 ? -2.2 : 4.85;
-          pts.push([toDoorX, -1.7], [toDoorX, to.z]);
+          const sameRoom = (from.x < -1.0 && to.x < -1.0) || (from.x >= -1.0 && to.x >= -1.0);
+          if (sameRoom && from.x < -1.0) {
+            pts.push([-3.5, from.z], [-3.5, to.z]);
+          } else {
+            const toDoorX = to.x < -1.0 ? -3.5 : 4.85;
+            pts.push([doorX, from.z], [doorX, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
+          }
         } else if (zB === 'mid') {
-          pts.push([to.x, -1.7]);
+          pts.push([doorX, from.z], [doorX, -1.7], [to.x, -1.7]);
         } else {
-          pts.push([3.55, -1.7]);
+          pts.push([doorX, from.z], [doorX, -1.7], [3.55, -1.7]);
           pushBot();
         }
       } else if (zA === 'mid') {
         if (zB === 'top') {
-          const toDoorX = to.x < -1.0 ? -2.2 : 4.85;
+          const toDoorX = to.x < -1.0 ? -3.5 : 4.85;
           pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
         } else if (zB === 'mid') {
-          pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.65], [to.x, -1.65]);
+          if (to.z < 0) pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.65], [to.x, -1.65]);
+          else pts.push([from.x, 2.0], [to.x, 2.0]);
         } else {
           pts.push([from.x, 2.0], [3.55, 2.0]);
           pushBot();
@@ -919,9 +1057,56 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       return out.set(to.x, 0, to.z);
     };
 
+    const orbMat = new MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.92 });
+    disposables.push(orbMat);
+    const handoffOrb = new Mesh(geo(new SphereGeometry(0.14, 12, 10)), orbMat);
+    handoffOrb.visible = false;
+    kantor.add(handoffOrb);
+
+    const visitPos = (to: Actor, out: Vector3) => {
+      if (to.key === 'pm') return out.set(-3.95, 0, -5.45);
+      if (to.key === 'anomali') return out.set(-3.2, 0, -5.45);
+      return out.set(to.seat.x - 1.05, 0, to.seat.z - 0.15);
+    };
+    let lastHoTs = 0;
+    let hoStartT = -99;
+    let lastHo: { from: string; to: string; color: string } | null = null;
+    const visitDest = new Vector3();
+
     let lastNight: boolean | null = null;
     const applyState = (t: number) => {
-      const { desks: list, boardCount: count } = live.current;
+      const { desks: list, boardCount: count, handoff: ho } = live.current;
+      if (ho && ho.ts && ho.ts !== lastHoTs) {
+        lastHoTs = ho.ts;
+        if (ho.from !== ho.to) {
+          hoStartT = t;
+          lastHo = { from: ho.from, to: ho.to, color: ho.color };
+        } else {
+          lastHo = null;
+        }
+      } else if (!ho) {
+        lastHo = null;
+        lastHoTs = 0;
+      }
+      const hoDt = lastHo ? t - hoStartT : 99;
+      const hoActive = !!lastHo && hoDt >= 0 && hoDt < 4.0 && !reduce;
+      const hoFrom = hoActive ? actors.find((x) => x.key === lastHo!.from) ?? null : null;
+      const hoTo = hoActive ? actors.find((x) => x.key === lastHo!.to) ?? null : null;
+      const talkPhase = !!(hoFrom && hoTo && hoDt >= 1.4 && hoDt < 2.8);
+      if (hoFrom && hoTo && talkPhase) {
+        const u = (hoDt - 1.4) / 1.4;
+        handoffOrb.visible = true;
+        orbMat.color.set(lastHo!.color);
+        visitPos(hoTo, visitDest);
+        handoffOrb.position.set(
+          visitDest.x + (hoTo.seat.x - visitDest.x) * u,
+          1.42 + Math.sin(u * Math.PI) * 0.65,
+          visitDest.z + (hoTo.seat.z - visitDest.z) * u,
+        );
+        handoffOrb.scale.setScalar(0.85 + 0.2 * Math.sin(t * 10));
+      } else {
+        handoffOrb.visible = false;
+      }
       const isNight = live.current.night || !!K.selaluMalam;
       if (isNight !== lastNight) {
         lastNight = isNight;
@@ -953,6 +1138,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         dunia.malam?.(isNight);
       }
       notes.forEach((n, i) => (n.visible = i < count));
+      wudhuStreams.forEach((ws) => (ws.visible = false));
+      let ps5Active = false;
       for (const a of actors) {
         const d = list.find((x) => x.desk.key === a.key);
         const act = d?.doing.activity ?? 'pulang';
@@ -972,14 +1159,36 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           dm.emissiveIntensity = reduce ? 0.5 : 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 6));
         } else dm.emissiveIntensity = 0;
 
-        // Seated, meeting in Ruang Meeting, or (siaga, cinematic) off to board, kitchen, sofa, or prayer area.
+        // Seated, visiting peer desk on simulation handoff, meeting in Ruang Meeting, or (siaga, cinematic) idle spots.
         let k = 0;
         let walking = false;
         let going = true;
+        let talking = false;
         let spot: IdleSpot = 'meja';
+        let idleCycle = 0;
+        let ibadahSub: 'none' | 'wudhu' | 'to_sajadah' | 'sholat' = 'none';
+        let sofaRotY = Math.PI / 2;
         const meeting = act === 'meeting';
         const mSeat = MEETING_SEATS[a.index % MEETING_SEATS.length]!;
-        if (meeting) {
+        const wSlot = WUDHU_SLOTS[a.index % WUDHU_SLOTS.length]!;
+        const mSlot = MUSHOLA_SLOTS[a.index % MUSHOLA_SLOTS.length]!;
+        const sSlot = SOFA_SLOTS[a.index % SOFA_SLOTS.length]!;
+        const kSlot = KOPI_SLOTS[a.index % KOPI_SLOTS.length]!;
+        if (hoFrom === a && hoTo) {
+          visitPos(hoTo, dest);
+          if (hoDt < 1.4) {
+            k = smooth(hoDt / 1.4);
+            walking = true;
+            going = true;
+          } else if (hoDt < 2.8) {
+            k = 1;
+            talking = true;
+          } else {
+            k = 1 - smooth((hoDt - 2.8) / 1.2);
+            walking = true;
+            going = false;
+          }
+        } else if (meeting) {
           k = 1;
           dest.set(mSeat.x, 0, mSeat.z);
         } else {
@@ -988,33 +1197,170 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             k = idle.k;
             walking = idle.walking;
             spot = idle.spot;
+            idleCycle = idle.cycle;
             going = walking && idleAt(a.key, t + 0.05).k >= k;
           }
-          const slot = (a.index % 3) - 1;
-          if (spot === 'papan') dest.set(BOARD.x + slot * 0.75, 0, -1.55);
-          else if (spot === 'kopi') dest.set(6.05 + (a.index % 4) * 0.7, 0, 6.74);
-          else if (spot === 'sofa') dest.set(1.98, 0, 7.0 + slot * 0.55);
-          else if (spot === 'ibadah') dest.set(-8.8 + (a.index % 3) * 1.0, 0, 6.2);
-          else dest.copy(a.seat);
+          if (spot === 'papan') dest.set(BOARD.x + (a.index - 2) * 0.65, 0, -1.55);
+          else if (spot === 'kopi') dest.set(kSlot.x, 0, kSlot.z);
+          else if (spot === 'sofa') {
+            dest.set(sSlot.x, 0, sSlot.z);
+            sofaRotY = sSlot.rotY;
+          } else if (spot === 'ibadah') {
+            if (idleCycle < 4.3) {
+              dest.set(wSlot.x, 0, wSlot.z);
+              if (idleCycle >= 2.2) ibadahSub = 'wudhu';
+            } else if (idleCycle < 5.2) {
+              dest.set(mSlot.x, 0, mSlot.z);
+              ibadahSub = 'to_sajadah';
+              walking = true;
+            } else if (idleCycle < 10.2) {
+              dest.set(mSlot.x, 0, mSlot.z);
+              ibadahSub = 'sholat';
+            } else {
+              dest.set(mSlot.x, 0, mSlot.z);
+            }
+          } else dest.copy(a.seat);
         }
+
         const standing = k > 0;
-        pathAt(a.seat, dest, k, pos, ahead);
+        if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
+          const u = smooth((idleCycle - 4.3) / 0.9);
+          pos.set(wSlot.x + (mSlot.x - wSlot.x) * u, 0, wSlot.z + (mSlot.z - wSlot.z) * u);
+        } else {
+          pathAt(a.seat, dest, k, pos, ahead);
+        }
         a.root.position.copy(pos);
-        const sitting = meeting || !standing || ((spot === 'sofa' || spot === 'kopi') && k === 1);
+
+        const playingPs5 = spot === 'sofa' && k === 1 && !talking;
+        if (playingPs5) ps5Active = true;
+        const sitting = meeting || !standing || ((spot === 'kopi' || spot === 'sofa') && k === 1 && !talking);
         if (!meeting && standing && walking) {
-          pathAt(a.seat, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp);
-          const dx = ahead.x - pos.x;
-          const dz = ahead.z - pos.z;
-          if (dx * dx + dz * dz > 1e-8) a.root.rotation.set(0, Math.atan2(-dx, -dz), 0);
-        } else if (meeting) a.root.rotation.set(0, mSeat.rotY, 0);
-        else if (spot === 'sofa' && k === 1) a.root.rotation.set(0, Math.PI / 2, 0);
+          if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
+            a.root.rotation.set(0, Math.atan2(-(mSlot.x - wSlot.x), -(mSlot.z - wSlot.z)), 0);
+          } else {
+            pathAt(a.seat, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp);
+            const dx = ahead.x - pos.x;
+            const dz = ahead.z - pos.z;
+            if (dx * dx + dz * dz > 1e-8) a.root.rotation.set(0, Math.atan2(-dx, -dz), 0);
+          }
+        } else if (talking && hoTo) a.root.rotation.set(0, Math.atan2(-(hoTo.seat.x - pos.x), -(hoTo.seat.z - pos.z)), 0);
+        else if (meeting) a.root.rotation.set(0, mSeat.rotY, 0);
+        else if (spot === 'sofa' && k === 1) a.root.rotation.set(0, sofaRotY, 0);
+        else if (spot === 'ibadah' && ibadahSub === 'wudhu') a.root.rotation.set(0, 0, 0);
+        else if (spot === 'ibadah' && ibadahSub === 'sholat') a.root.rotation.set(0, Math.PI / 2, 0);
         else if (standing) a.root.rotation.set(0, 0, 0);
         else a.root.rotation.set(0, a.homeRotY, 0);
-        a.root.position.y = spot === 'kopi' && k === 1 ? 0.14 : spot === 'sofa' && k === 1 ? -0.05 : 0;
+
+        a.root.position.y = spot === 'kopi' && k === 1 && !talking ? 0.14 : spot === 'sofa' && k === 1 && !talking ? -0.1 : 0;
         a.label.set(pos.x, (standing && !sitting ? 1.95 : (cinematic ? 1.75 : 2.1)) + hk * 2, pos.z);
         if (reduce) continue;
+
+        // Reset dasar tiap frame sebelum pose spesifik (mencegah sisa offset gerakan rukuk/sujud/ps5).
+        a.body.position.set(0, 0.92, 0);
+        a.body.rotation.set(0, 0, 0);
+        a.head.position.set(0, 1.42 + hk, 0);
+        a.head.rotation.set(0, 0, 0);
+        a.armL.position.set(-0.29, 1.12, 0);
+        a.armR.position.set(0.29, 1.12, 0);
+        a.legL.position.set(-0.11, 0.62, 0);
+        a.legR.position.set(0.11, 0.62, 0);
+        a.pad.visible = false;
+
         const s = Math.sin(t * 9 + a.phase);
-        if (!sitting) {
+        if (spot === 'ibadah' && ibadahSub === 'wudhu') {
+          const stream = wudhuStreams[a.index % wudhuStreams.length];
+          if (stream) {
+            stream.visible = true;
+            stream.scale.y = 0.8 + 0.25 * Math.sin(t * 24);
+          }
+          const splash = 0.32 * Math.sin(t * 8 + a.phase);
+          a.body.position.set(0, 0.96, 0);
+          a.body.rotation.set(-0.12, 0, 0);
+          a.head.position.set(0, 1.45 + hk, -0.06);
+          a.head.rotation.set(-0.34 + 0.08 * Math.sin(t * 6), 0.1 * Math.sin(t * 4), 0);
+          a.legL.position.set(-0.11, 0.7, 0);
+          a.legR.position.set(0.11, 0.7, 0);
+          a.legL.rotation.set(0, 0, 0);
+          a.legR.rotation.set(0, 0, 0);
+          a.armL.position.set(-0.27, 1.15, -0.04);
+          a.armR.position.set(0.27, 1.15, -0.04);
+          a.armL.rotation.set(1.18 + splash, 0, 0.22);
+          a.armR.rotation.set(1.18 - splash, 0, -0.22);
+        } else if (spot === 'ibadah' && ibadahSub === 'sholat') {
+          const pu = Math.max(0, Math.min(1, (idleCycle - 5.2) / 5.0));
+          a.legL.position.set(-0.11, 0.7, 0);
+          a.legR.position.set(0.11, 0.7, 0);
+          a.legL.rotation.set(0, 0, 0);
+          a.legR.rotation.set(0, 0, 0);
+          if (pu < 0.16) {
+            // Takbiratul ihram -> bersedekap.
+            a.body.position.set(0, 0.98, 0);
+            a.head.position.set(0, 1.48 + hk, 0);
+            a.armL.position.set(-0.29, 1.18, 0);
+            a.armR.position.set(0.29, 1.18, 0);
+            if (pu < 0.06) {
+              const raise = smooth(pu / 0.06);
+              a.armL.rotation.set(2.3 * raise, 0, 0.15);
+              a.armR.rotation.set(2.3 * raise, 0, -0.15);
+            } else {
+              a.armL.rotation.set(1.12, 0, 0.45);
+              a.armR.rotation.set(1.12, 0, -0.45);
+              a.head.rotation.set(-0.15, 0, 0);
+            }
+          } else if (pu < 0.34) {
+            // Rukuk: membungkuk menghadap kiblat (-Z lokal = -X dunia).
+            const bend = pu < 0.21 ? smooth((pu - 0.16) / 0.05) : pu > 0.29 ? 1 - smooth((pu - 0.29) / 0.05) : 1;
+            const pitch = -1.24 * bend;
+            a.body.position.set(0, 0.72 + 0.26 * Math.cos(pitch), 0.26 * Math.sin(pitch));
+            a.body.rotation.set(pitch, 0, 0);
+            a.head.position.set(0, 0.72 + 0.76 * Math.cos(pitch), 0.76 * Math.sin(pitch));
+            a.head.rotation.set(pitch * 0.65, 0, 0);
+            a.armL.position.set(-0.27, 0.72 + 0.46 * Math.cos(pitch), 0.46 * Math.sin(pitch));
+            a.armR.position.set(0.27, 0.72 + 0.46 * Math.cos(pitch), 0.46 * Math.sin(pitch));
+            a.armL.rotation.set(0.22 * bend, 0, 0.08);
+            a.armR.rotation.set(0.22 * bend, 0, -0.08);
+          } else if (pu < 0.44) {
+            // I'tidal: berdiri tegak sejenak.
+            a.body.position.set(0, 0.98, 0);
+            a.head.position.set(0, 1.48 + hk, 0);
+            a.armL.position.set(-0.29, 1.18, 0);
+            a.armR.position.set(0.29, 1.18, 0);
+            a.armL.rotation.set(0.08, 0, 0.08);
+            a.armR.rotation.set(0.08, 0, -0.08);
+          } else if (pu < 0.72) {
+            // Sujud di atas sajadah.
+            a.legL.position.set(-0.11, 0.22, -0.04);
+            a.legR.position.set(0.11, 0.22, -0.04);
+            a.legL.rotation.set(-1.35, 0, 0);
+            a.legR.rotation.set(-1.35, 0, 0);
+            const pitch = -1.36;
+            a.body.position.set(0, 0.28 + 0.24 * Math.cos(pitch), 0.24 + 0.24 * Math.sin(pitch));
+            a.body.rotation.set(pitch, 0, 0);
+            a.head.position.set(0, 0.22 * K.agen.kepala + 0.04, -0.44);
+            a.head.rotation.set(-1.1, 0, 0);
+            a.armL.position.set(-0.24, 0.32, -0.22);
+            a.armR.position.set(0.24, 0.32, -0.22);
+            a.armL.rotation.set(1.25, 0, 0.15);
+            a.armR.rotation.set(1.25, 0, -0.15);
+          } else {
+            // Duduk Iftirasy / Tahiyat -> Salam kanan & kiri.
+            a.legL.position.set(-0.11, 0.24, -0.08);
+            a.legR.position.set(0.11, 0.24, -0.08);
+            a.legL.rotation.set(-1.42, 0, 0);
+            a.legR.rotation.set(-1.42, 0, 0);
+            a.body.position.set(0, 0.56, 0.12);
+            a.head.position.set(0, 1.06 + hk, 0.12);
+            a.armL.position.set(-0.26, 0.76, 0.12);
+            a.armR.position.set(0.26, 0.76, 0.12);
+            a.armL.rotation.set(0.85, 0, 0.15);
+            a.armR.rotation.set(0.95, 0, -0.15);
+            if (pu >= 0.88) {
+              const su = (pu - 0.88) / 0.12;
+              const yaw = su < 0.5 ? -0.68 * Math.sin((su / 0.5) * Math.PI) : 0.68 * Math.sin(((su - 0.5) / 0.5) * Math.PI);
+              a.head.rotation.set(0, yaw, 0);
+            }
+          }
+        } else if (!sitting) {
           const bob = walking ? 0.03 * Math.abs(s) : 0;
           a.body.position.y = 0.98 + bob;
           a.head.position.y = 1.48 + hk + bob;
@@ -1022,37 +1368,61 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           a.legL.position.y = a.legR.position.y = 0.7;
           a.legL.rotation.set(walking ? 0.6 * s : 0, 0, 0);
           a.legR.rotation.set(walking ? -0.6 * s : 0, 0, 0);
-          a.armL.rotation.set(walking ? -0.5 * s : 0, 0, 0.08);
-          a.armR.rotation.set(walking ? 0.5 * s : 0, 0, -0.08);
-          a.head.rotation.set(walking ? 0 : -0.15, 0, 0);
+          if (talking) {
+            a.armL.rotation.set(0.65 + 0.25 * Math.sin(t * 7), 0, 0.14);
+            a.armR.rotation.set(0.75 + 0.25 * Math.cos(t * 7), 0, -0.14);
+            a.head.rotation.set(0.05 * Math.sin(t * 4), 0.1 * Math.sin(t * 3), 0);
+          } else {
+            a.armL.rotation.set(walking ? -0.5 * s : 0, 0, 0.08);
+            a.armR.rotation.set(walking ? 0.5 * s : 0, 0, -0.08);
+            a.head.rotation.set(walking ? 0 : 0.15, 0, 0);
+          }
         } else {
           a.legL.position.y = a.legR.position.y = 0.62;
-          a.legL.rotation.set(-1.4, 0, 0);
-          a.legR.rotation.set(-1.4, 0, 0);
+          a.legL.rotation.set(1.4, 0, 0);
+          a.legR.rotation.set(1.4, 0, 0);
           a.body.position.y = 0.92;
           a.head.position.y = 1.42 + hk;
           a.armL.position.y = a.armR.position.y = 1.12;
-          if (busy) {
-            a.armL.rotation.set(-1.15 + 0.12 * Math.sin(t * 16 + a.phase), 0, 0.1);
-            a.armR.rotation.set(-1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
+          if (talkPhase && hoTo === a) {
+            a.armL.rotation.set(0.65 + 0.15 * Math.sin(t * 6), 0, 0.15);
+            a.armR.rotation.set(0.65 + 0.15 * Math.cos(t * 6), 0, -0.15);
+            a.head.rotation.set(0.06 * Math.sin(t * 4), a.key === 'anomali' ? -0.5 : 0.5, 0);
+          } else if (playingPs5) {
+            a.pad.visible = true;
+            a.pad.position.set(0, 0.96 + 0.02 * Math.sin(t * 7 + a.phase), -0.35);
+            a.pad.rotation.set(0.22 + 0.1 * Math.cos(t * 9 + a.phase), 0, 0.18 * Math.sin(t * 7 + a.phase));
+            a.armL.rotation.set(1.16 + 0.14 * Math.sin(t * 14 + a.phase), 0, 0.24);
+            a.armR.rotation.set(1.16 + 0.14 * Math.cos(t * 14 + a.phase), 0, -0.24);
+            a.body.position.y = 0.92 + 0.022 * Math.abs(Math.sin(t * 5 + a.phase));
+            a.head.rotation.set(-0.04 + 0.06 * Math.sin(t * 4.5 + a.phase), 0.14 * Math.sin(t * 3.1 + a.phase), 0.05 * Math.sin(t * 6));
+          } else if (busy) {
+            a.armL.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase), 0, 0.1);
+            a.armR.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
             a.body.position.y = 0.92 + 0.012 * Math.abs(s);
-            a.head.rotation.set(0.1 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
+            a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
           } else if (meeting) {
-            a.armL.rotation.set(-0.7 + 0.18 * Math.max(0, Math.sin(t * 2.2 + a.phase)), 0, 0.15);
-            a.armR.rotation.set(-0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
+            a.armL.rotation.set(0.7 + 0.18 * Math.max(0, Math.sin(t * 2.2 + a.phase)), 0, 0.15);
+            a.armR.rotation.set(0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
             a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.8 + a.phase);
             a.head.rotation.set(0.05 * Math.sin(t * 2 + a.phase), 0.35 * Math.sin(t * 0.9 + a.phase), 0);
           } else if (act === 'belajar') {
-            a.armL.rotation.set(-0.9, 0, 0.2);
-            a.armR.rotation.set(-0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
-            a.head.rotation.set(0.38 + 0.04 * Math.sin(t * 1.2 + a.phase), 0.32, 0);
+            a.armL.rotation.set(0.9, 0, 0.2);
+            a.armR.rotation.set(0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
+            a.head.rotation.set(-0.38 + 0.04 * Math.sin(t * 1.2 + a.phase), -0.32, 0);
           } else {
-            a.armL.rotation.set(-0.5, 0, 0.12);
-            a.armR.rotation.set(-0.5, 0, -0.12);
+            a.armL.rotation.set(0.5, 0, 0.12);
+            a.armR.rotation.set(0.5, 0, -0.12);
             a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.6 + a.phase);
             a.head.rotation.set(0, 0.5 * Math.sin(t * 0.4 + a.phase), 0);
           }
         }
+      }
+      if (!reduce) {
+        ps5HudA.scale.z = ps5Active ? 0.65 + 0.45 * Math.sin(t * 7) : 1;
+        ps5HudB.position.y = ps5Active ? 1.1 + 0.12 * Math.sin(t * 5.2) : 1.1;
+        ps5HudC.position.z = ps5Active ? 6.58 + 0.14 * Math.cos(t * 6.5) : 6.58;
+        (ps5Led.material as MeshLambertMaterial).emissiveIntensity = ps5Active ? 1.1 + 0.4 * Math.sin(t * 8) : 0.7;
       }
     };
 

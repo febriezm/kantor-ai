@@ -17,7 +17,7 @@ export const stickman: PembangunGaya = {
       kapsul: (r, len, p) => (p === 'baju' && len > 0.38 ? new CapsuleGeometry(r * 0.32, len, 3, 8) : new CylinderGeometry(r * 0.32, r * 0.32, len + r * 2, 6)),
       bola: (r, p, kubah) => (p === 'daun' ? new IcosahedronGeometry(r, 1) : kubah ? new CylinderGeometry(0.001, 0.001, 0.001, 3) : new IcosahedronGeometry(r, 3)),
       hias: (m, p) => {
-        if (HITAM.includes(p) || p === 'kulit' || p === 'garis' || p === 'layar' || p === 'baju') return;
+        if (HITAM.includes(p) || p === 'kulit' || p === 'garis' || p === 'layar' || p === 'baju' || p === 'air') return;
         const e = s.simpan(new EdgesGeometry(m.geometry, 25));
         m.add(new LineSegments(e, garis));
       },

@@ -69,7 +69,7 @@ export const hologram: PembangunGaya = {
       dunia: ({ kantor, K, pasang }) => {
         const Y = -0.65;
         // Lantai grid cyan di dalam kantor + grid luas redup di luar.
-        const kisi = new GridHelper(26, 52, CYAN, '#0e4a5e');
+        const kisi = new GridHelper(24, 48, CYAN, '#0e4a5e');
         kisi.position.set(0, 0.03, 0);
         const luas = new GridHelper(140, 70, '#0b3a4a', '#0a2233');
         luas.position.y = Y - 0.02;

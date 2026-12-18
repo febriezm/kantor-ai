@@ -8,7 +8,17 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-sheet { position: fixed; inset: 0; z-index: 5; display: grid; place-items: end center; background: rgb(0 0 0 / 0.35); }
 .ko-sheet-in { width: min(480px, 100%); margin: 16px; padding: 20px; border-radius: 20px; background: #fff; color: #1b1330; }
 .ko-sheet-in h3 { margin: 0 0 8px; } .ko-sheet-in h3 small { font-weight: 500; color: #6a6380; }
-.ko-sheet-sum { padding: 10px; border-radius: 12px; background: #f4f1f9; }
+.ko-sheet-status { margin: 0 0 10px; font-size: 0.9rem; }
+.ko-sheet-sum { margin: 0 0 10px; padding: 11px 12px; border-radius: 12px; background: #f4f1f9; line-height: 1.45; font-size: 0.9rem; }
+.ko-sheet-task { display: grid; gap: 3px; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid #e2daf0; background: #faf8fd; }
+.ko-sheet-task small { font-size: 0.72rem; font-weight: 700; color: #5b4a72; }
+.ko-sheet-task b { font-size: 0.9rem; color: #1b1330; }
+.ko-sheet-task span { font-size: 0.76rem; color: #3a86ff; font-weight: 600; }
+.ko-sheet-kb { display: grid; gap: 2px; margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: #eef6ff; border: 1px solid #bfdbfe; }
+.ko-sheet-kb small { font-size: 0.7rem; font-weight: 700; color: #1d4ed8; }
+.ko-sheet-kb span { font-size: 0.74rem; color: #1e3a8a; line-height: 1.35; }
+.ko-sheet-wait small { display: block; margin-bottom: 4px; font-size: 0.74rem; font-weight: 700; color: #6a6380; }
+.ko-sheet-wait ul { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 4px; font-size: 0.86rem; }
 .ko-sheet-urgent { color: #c4173f; font-weight: 600; }
 .ko-sheet-in button { margin-top: 8px; padding: 10px 16px; border: 0; border-radius: 10px; background: #271b3f; color: #fff; font: inherit; cursor: pointer; }
 .ko-urgent { font-size: 14px; }
@@ -471,12 +481,37 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 16px;
+  gap: 11px;
+  padding: 8px 16px 8px 10px;
   border-radius: 999px;
   background: rgb(27 19 48 / 0.82);
   color: #fff;
   backdrop-filter: blur(8px);
+}
+.ko-brand-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.96);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
+  flex-shrink: 0;
+}
+.ko-brand-logo {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  display: block;
+}
+.ko-brand-mark .ko-live {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #1b1330;
 }
 .ko-brand b {
   display: block;
@@ -560,19 +595,152 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   left: 24px;
   bottom: max(24px, env(safe-area-inset-bottom));
   z-index: 2;
-  width: min(380px, calc(100vw - 48px));
-  padding: 14px 16px;
+  width: min(400px, calc(100vw - 48px));
+  padding: 13px 15px;
   border-radius: 20px;
-  background: rgb(27 19 48 / 0.86);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  background: rgb(22 15 40 / 0.9);
   color: #fff;
   backdrop-filter: blur(10px);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 0.28);
+}
+.ko-mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
 }
 .ko-mini h2 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 0.75rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  opacity: 0.8;
+  opacity: 0.85;
+}
+.ko-mini-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(58 134 255 / 0.22);
+  border: 1px solid rgb(96 165 250 / 0.35);
+  color: #bfdbfe;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+.ko-mini-tasks {
+  display: grid;
+  gap: 7px;
+  max-height: min(195px, calc(100vh - 510px));
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ko-task-card {
+  width: 100%;
+  display: grid;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.05);
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ko-task-card:hover {
+  background: rgb(255 255 255 / 0.1);
+}
+.ko-task-card.active {
+  border-color: rgb(96 165 250 / 0.6);
+  background: rgb(58 134 255 / 0.14);
+}
+.ko-task-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ko-task-ids {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ko-task-ids b {
+  font-size: 0.74rem;
+  color: #fff;
+}
+.ko-task-ids small {
+  font-size: 0.62rem;
+  color: rgb(255 255 255 / 0.62);
+}
+.ko-task-kind {
+  font-style: normal;
+  font-size: 0.58rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(59 130 246 / 0.28);
+  color: #93c5fd;
+}
+.ko-task-kind.bug {
+  background: rgb(239 68 68 / 0.26);
+  color: #fca5a5;
+}
+.ko-task-kind.error {
+  background: rgb(245 158 11 / 0.28);
+  color: #fde68a;
+}
+.ko-task-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.34);
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #f8fafc;
+  flex-shrink: 0;
+}
+.ko-task-owner i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--owner);
+  display: block;
+}
+.ko-task-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.32;
+  color: #f8fafc;
+}
+.ko-task-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.66rem;
+  color: rgb(255 255 255 / 0.68);
+}
+.ko-task-stage {
+  color: #93c5fd;
+  font-weight: 600;
+  text-align: right;
+}
+.ko-task-prog {
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.12);
+  overflow: hidden;
+}
+.ko-task-prog span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.25s ease;
 }
 .ko-mini ul {
   display: grid;
@@ -587,7 +755,9 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
-  margin: 12px 0 0;
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid rgb(255 255 255 / 0.1);
 }
 .ko-mini dd {
   margin: 0;
@@ -675,4 +845,621 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 .ko[data-gaya='hologram'] .ko-name-act {
   color: #67e8f9;
+}
+.ko[data-gaya='hologram'] .ko-brand,
+.ko[data-gaya='hologram'] .ko-mini,
+.ko[data-gaya='hologram'] .ko-sim,
+.ko[data-gaya='hologram'] .ko-sim-toggle {
+  border: 1px solid rgb(34 211 238 / 0.35);
+  background: rgb(3 12 28 / 0.88);
+  box-shadow: 0 0 18px rgb(34 211 238 / 0.16);
+}
+.ko[data-gaya='hologram'] .ko-task-card {
+  border-color: rgb(34 211 238 / 0.24);
+  background: rgb(8 24 48 / 0.72);
+}
+.ko[data-gaya='hologram'] .ko-task-card.active {
+  border-color: #22d3ee;
+  background: rgb(14 116 144 / 0.35);
+}
+
+/* ---------- Simulasi Workflow Maintenance PDAM (10 langkah) ---------- */
+.ko-sim-wrap {
+  position: absolute;
+  right: 24px;
+  top: 96px;
+  z-index: 4;
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+}
+.ko-sim-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: 999px;
+  background: rgb(27 19 48 / 0.86);
+  color: #fff;
+  font: 700 0.8125rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+}
+.ko-sim-toggle small {
+  font-weight: 500;
+  color: #93c5fd;
+  font-size: 0.72rem;
+}
+.ko-sim-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #64748b;
+}
+.ko-sim-led.on {
+  background: #4ade80;
+  box-shadow: 0 0 8px #4ade80;
+}
+.ko-sim {
+  width: min(410px, calc(100vw - 32px));
+  max-height: calc(100vh - 178px);
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  background: rgb(20 14 36 / 0.92);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.35);
+}
+.ko-sim-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ko-sim-head b {
+  display: block;
+  font-size: 0.9rem;
+}
+.ko-sim-head small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  color: rgb(255 255 255 / 0.68);
+}
+.ko-sim-head-acts {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ko-sim button {
+  padding: 6px 10px;
+  border: 1px solid rgb(255 255 255 / 0.16);
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.08);
+  color: #fff;
+  font: 600 0.74rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-sim button:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.16);
+}
+.ko-sim button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ko-sim button.is-on {
+  background: #16a34a;
+  border-color: #4ade80;
+}
+.ko-sim button.ko-sim-primary {
+  background: #3a86ff;
+  border-color: #60a5fa;
+}
+.ko-sim button.warn {
+  background: #b91c1c;
+  border-color: #f87171;
+}
+.ko-sim button.anm {
+  background: #5b21b6;
+  border-color: #a78bfa;
+}
+.ko-sim-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 0.25);
+}
+.ko-sim-tabs button {
+  border: 0;
+  background: transparent;
+}
+.ko-sim-tabs button[aria-selected='true'] {
+  background: #3a86ff;
+}
+.ko-sim-body,
+.ko-sim-form {
+  display: grid;
+  gap: 10px;
+}
+.ko-sim-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: rgb(255 255 255 / 0.8);
+}
+.ko-sim-form select,
+.ko-sim-form input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 8px;
+  background: rgb(15 10 28 / 0.9);
+  color: #fff;
+  font: inherit;
+}
+.ko-sim-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.ko-sim-tickets {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.ko-sim-tickets button {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  min-width: 118px;
+  padding: 6px 8px;
+}
+.ko-sim-tickets button.active {
+  border-color: #60a5fa;
+  background: rgb(58 134 255 / 0.22);
+}
+.ko-sim-tickets button small {
+  color: #93c5fd;
+  font-size: 0.65rem;
+}
+.ko-sim-card {
+  padding: 10px;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.06);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+.ko-sim-card p {
+  margin: 6px 0;
+  line-height: 1.35;
+}
+.ko-sim-card small,
+.ko-sim-card code {
+  color: rgb(255 255 255 / 0.72);
+  font-size: 0.69rem;
+}
+.ko-sim-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.ko-sim-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgb(58 134 255 / 0.25);
+  color: #bfdbfe;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+.ko-sim-badge.warn {
+  background: rgb(239 68 68 / 0.28);
+  color: #fecaca;
+}
+.ko-sim-badge.ok {
+  background: rgb(34 197 94 / 0.28);
+  color: #bbf7d0;
+}
+.ko-sim-steps {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ko-sim-steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.04);
+  font-size: 0.73rem;
+}
+.ko-sim-steps li.cur {
+  background: rgb(58 134 255 / 0.28);
+  border: 1px solid rgb(96 165 250 / 0.6);
+  font-weight: 700;
+}
+.ko-sim-steps li.done {
+  color: #86efac;
+}
+.ko-sim-steps li.muted {
+  opacity: 0.5;
+}
+.ko-sim-steps li.anm {
+  background: rgb(139 92 246 / 0.22);
+  color: #ddd6fe;
+}
+.ko-sim-ctrls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.ko-sim-report {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgb(34 197 94 / 0.16);
+  border: 1px solid rgb(74 222 128 / 0.35);
+}
+.ko-sim-report p {
+  margin: 4px 0 0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+.ko-sim-logs ul {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ko-sim-logs li {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgb(0 0 0 / 0.24);
+  font-size: 0.7rem;
+  line-height: 1.35;
+}
+.ko-sim-logs li.rework {
+  border-left: 3px solid #f87171;
+}
+.ko-sim-logs li.success {
+  border-left: 3px solid #4ade80;
+}
+.ko-sim-logs li.anomali {
+  border-left: 3px solid #a78bfa;
+}
+.ko-sim-kb-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.ko-sim-kb-grid ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 0.71rem;
+  display: grid;
+  gap: 3px;
+}
+.ko-sim-int-list {
+  display: grid;
+  gap: 3px;
+  font-size: 0.7rem;
+  color: rgb(255 255 255 / 0.8);
+}
+.ko-sim-md {
+  margin: 0;
+  max-height: 145px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.35);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  color: #cbd5e1;
+  font: 500 0.68rem/1.4 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap;
+}
+/* ---------- Card Danger Temuan Anomali ---------- */
+.ko-anomali {
+  position: absolute;
+  left: 24px;
+  top: 94px;
+  z-index: 3;
+  width: min(370px, calc(100vw - 48px));
+  padding: 12px 14px;
+  border-radius: 18px;
+  border: 1px solid rgb(248 113 113 / 0.45);
+  background: linear-gradient(160deg, rgb(69 10 18 / 0.93), rgb(36 8 15 / 0.95));
+  color: #fff1f2;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgb(127 29 29 / 0.4);
+}
+.ko-anomali-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ko-anomali-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ko-anomali-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 10px #ef4444;
+  animation: ko-pulse 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+.ko-anomali h2 {
+  margin: 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fecaca;
+}
+.ko-anomali-total {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgb(248 113 113 / 0.4);
+  background: rgb(220 38 38 / 0.34);
+  color: #fee2e2;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.ko-anomali-toggle {
+  padding: 4px 9px;
+  border: 1px solid rgb(254 202 202 / 0.25);
+  border-radius: 999px;
+  background: rgb(239 68 68 / 0.18);
+  color: #fee2e2;
+  font: 600 0.68rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-anomali-toggle:hover {
+  background: rgb(239 68 68 / 0.34);
+}
+.ko-anomali-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  max-height: min(260px, calc(100vh - 340px));
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.ko-anomali-batch {
+  display: grid;
+  gap: 6px;
+}
+.ko-anomali-batch.clickable {
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid rgb(248 113 113 / 0.25);
+  background: rgb(0 0 0 / 0.16);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ko-anomali-batch.clickable:hover {
+  background: rgb(239 68 68 / 0.16);
+  border-color: rgb(248 113 113 / 0.55);
+}
+.ko-anomali-batch.clickable.active {
+  background: rgb(220 38 38 / 0.22);
+  border-color: #f87171;
+}
+.ko-anomali-route {
+  margin-top: 2px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: #fde68a;
+}
+.ko-anomali-route.muted {
+  font-weight: 500;
+  color: rgb(254 202 202 / 0.65);
+}
+.ko-anomali-empty {
+  display: grid;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 0.25);
+  border: 1px dashed rgb(248 113 113 / 0.35);
+}
+.ko-anomali-empty p {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: rgb(255 241 242 / 0.85);
+}
+.ko-anomali-empty code {
+  font-size: 0.68rem;
+  color: #fecaca;
+}
+.ko-anomali-audit {
+  padding: 6px 10px;
+  border: 1px solid rgb(254 202 202 / 0.35);
+  border-radius: 8px;
+  background: rgb(220 38 38 / 0.28);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ko-anomali-audit:hover:not(:disabled) {
+  background: rgb(220 38 38 / 0.45);
+}
+.ko-anomali-audit:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+.ko-anomali-note {
+  color: #fde68a !important;
+  font-weight: 500;
+}
+.ko-focus-pill {
+  position: absolute;
+  left: 50%;
+  top: 20px;
+  translate: -50% 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgb(248 113 113 / 0.45);
+  background: rgb(45 10 20 / 0.92);
+  color: #fff1f2;
+  font-size: 0.76rem;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.ko-focus-pill button {
+  padding: 4px 10px;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  border-radius: 999px;
+  background: rgb(239 68 68 / 0.28);
+  color: #fff;
+  font: 700 0.7rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-sim-check {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.ko-sim-check input {
+  width: auto !important;
+  accent-color: #3a86ff;
+}
+.ko-sim-gov {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 0.72rem;
+}
+.ko-sim-gov.warn {
+  background: rgb(245 158 11 / 0.16);
+  border: 1px solid rgb(251 191 36 / 0.45);
+}
+.ko-sim-gov.ok {
+  background: rgb(34 197 94 / 0.14);
+  border: 1px solid rgb(74 222 128 / 0.35);
+}
+.ko-sim-gov b,
+.ko-sim-gov small {
+  display: block;
+}
+.ko-sim-gov small {
+  margin-top: 2px;
+  color: rgb(255 255 255 / 0.75);
+  font-size: 0.66rem;
+}
+.ko-sim-merge-btns {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.ko-sim-all-git {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 3px;
+  font-size: 0.69rem;
+}
+.ko-anomali-batch-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 0.72rem;
+  color: #fff;
+}
+.ko-anomali-batch-head span {
+  font-size: 0.66rem;
+  color: #fca5a5;
+}
+.ko-anomali-batch ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ko-anomali-batch li {
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 0.32);
+  border: 1px solid rgb(248 113 113 / 0.18);
+  border-left: 3px solid #f97316;
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+.ko-anomali-batch li[data-lvl='tinggi'] {
+  border-left-color: #ef4444;
+  background: rgb(127 29 29 / 0.28);
+}
+.ko-anomali-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ko-anomali-row strong {
+  font-size: 0.74rem;
+  color: #fff;
+}
+.ko-anomali-cnt {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(239 68 68 / 0.28);
+  border: 1px solid rgb(248 113 113 / 0.35);
+  color: #fecaca;
+  font-size: 0.65rem;
+  font-weight: 700;
+}
+.ko-anomali-batch li p {
+  margin: 3px 0 2px;
+  color: rgb(255 241 242 / 0.86);
+}
+.ko-anomali-batch li small {
+  font-size: 0.64rem;
+  color: #fda4af;
+}
+@media (max-width: 767px) {
+  .ko-anomali {
+    left: 16px;
+    right: 16px;
+    top: 132px;
+    width: auto;
+  }
+  .ko-anomali-body {
+    max-height: 180px;
+  }
+  .ko-sim-wrap {
+    right: 16px;
+    top: 84px;
+  }
+  .ko-sim-toggle small {
+    display: none;
+  }
 }

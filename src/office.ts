@@ -93,22 +93,22 @@ export const IDLE_LABEL: Record<IdleSpot, string> = {
   meja: 'siap menerima perintah',
   papan: 'lihat Mission Board',
   kopi: 'ngopi di dapur',
-  sofa: 'santai di sofa',
-  ibadah: 'di tempat ibadah',
+  sofa: 'main PS5 & santai',
+  ibadah: 'wudhu & sholat di mushola',
 };
 const SPOTS: readonly IdleSpot[] = ['papan', 'kopi', 'sofa', 'ibadah'];
 
-export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; walking: boolean } {
+export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; walking: boolean; cycle: number } {
   const i = Math.max(0, AGEN.findIndex((a) => a.key === key));
   const shifted = t + i * 5.3;
   const cycle = ((shifted % 16) + 16) % 16;
   const n = Math.floor(shifted / 16);
   const spot = SPOTS[(((n + i) % SPOTS.length) + SPOTS.length) % SPOTS.length]!;
   const ease = (x: number) => x * x * (3 - 2 * x);
-  if (cycle < 2.5) return { spot, k: ease(cycle / 2.5), walking: true };
-  if (cycle < 8) return { spot, k: 1, walking: false };
-  if (cycle < 10.5) return { spot, k: 1 - ease((cycle - 8) / 2.5), walking: true };
-  return { spot: 'meja', k: 0, walking: false };
+  if (cycle < 2.2) return { spot, k: ease(cycle / 2.2), walking: true, cycle };
+  if (cycle < 10.2) return { spot, k: 1, walking: false, cycle };
+  if (cycle < 12.4) return { spot, k: 1 - ease((cycle - 10.2) / 2.2), walking: true, cycle };
+  return { spot: 'meja', k: 0, walking: false, cycle };
 }
 
 /** URL: ?timelapse=1 (satu hari 30 detik), &rekam=1 (gambar per frame untuk skrip rekam), &jam=08.10 (jam tetap). */

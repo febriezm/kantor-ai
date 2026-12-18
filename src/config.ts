@@ -49,13 +49,13 @@ export interface Agen {
   z: number;
 }
 
-/** Lima agen PDAM Specialist: PM di atas, 4 tim di Ruang Kerja tengah kantor. */
+/** Lima agen PDAM Specialist: PM & Anomali di Ruang PM atas, 3 tim di Ruang Kerja tengah kantor. */
 export const AGEN: Agen[] = [
-  { key: 'pm', nama: 'PM', tugas: 'Manajemen proyek PDAM', ruang: 'pm', warna: '#e4572e', x: -4.8, z: -6.2 },
-  { key: 'developer', nama: 'Developer', tugas: 'Pengembangan SIM-PDAM', ruang: 'kerja', warna: '#3a86ff', x: -3.8, z: 0.3 },
-  { key: 'tester', nama: 'Tester', tugas: 'QA tarif & regresi PDAM', ruang: 'kerja', warna: '#2a9d8f', x: -0.4, z: 0.3 },
-  { key: 'anomali', nama: 'Anomali', tugas: 'Audit anomali & NRW air', ruang: 'kerja', warna: '#8e6bd8', x: 5.0, z: 0.3 },
-  { key: 'techwriter', nama: 'Technical Writter', tugas: 'SDD, SOP & manual PDAM', ruang: 'kerja', warna: '#f2b134', x: 8.4, z: 0.3 },
+  { key: 'pm', nama: 'PM', tugas: 'Manajemen proyek PDAM Tirta Sukapura', ruang: 'pm', warna: '#e4572e', x: -4.95, z: -6.2 },
+  { key: 'anomali', nama: 'Anomali', tugas: 'Audit anomali Aplikasi Inventori', ruang: 'pm', warna: '#8e6bd8', x: -2.1, z: -6.2 },
+  { key: 'developer', nama: 'Developer', tugas: 'Pengembangan Aplikasi Inventori', ruang: 'kerja', warna: '#3a86ff', x: -3.8, z: 0.3 },
+  { key: 'tester', nama: 'Tester', tugas: 'QA mutasi & stok Inventori', ruang: 'kerja', warna: '#2a9d8f', x: -0.4, z: 0.3 },
+  { key: 'techwriter', nama: 'Technical Writer', tugas: 'SDD, SOP & laporan Inventori', ruang: 'kerja', warna: '#f2b134', x: 6.6, z: 0.3 },
 ];
 
 export type Aktivitas = 'kerja' | 'laporan' | 'belajar' | 'meeting';
@@ -63,10 +63,10 @@ export type Aktivitas = 'kerja' | 'laporan' | 'belajar' | 'meeting';
 /** Jadwal kerja (WIB). `agen: '*'` = semua agen. `hari` 1 = Senin … 7 = Minggu. `menit` = lama tampil. */
 export const JADWAL: { agen: string[] | '*'; mulai: string; menit: number; hari: number[]; aktivitas: Aktivitas; label: string }[] = [
   { agen: ['pm'], mulai: '07:32', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'sinkronisasi sprint PDAM…' },
-  { agen: ['anomali'], mulai: '07:45', menit: 35, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'audit anomali pemakaian air…' },
-  { agen: ['developer'], mulai: '07:58', menit: 40, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'coding modul billing PDAM…' },
-  { agen: ['tester'], mulai: '08:10', menit: 35, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'uji tarif progresif & regresi…' },
-  { agen: ['techwriter'], mulai: '08:20', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'menyusun SOP & manual PDAM…' },
+  { agen: ['anomali'], mulai: '07:45', menit: 35, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'audit anomali kartu stok Inventori…' },
+  { agen: ['developer'], mulai: '07:58', menit: 40, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'coding modul Aplikasi Inventori…' },
+  { agen: ['tester'], mulai: '08:10', menit: 35, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'uji FIFO & stock opname Inventori…' },
+  { agen: ['techwriter'], mulai: '08:20', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'kerja', label: 'menyusun SOP Aplikasi Inventori…' },
   { agen: '*', mulai: '09:00', menit: 30, hari: [1, 2, 3, 4, 5], aktivitas: 'meeting', label: 'rapat koordinasi tim PDAM…' },
   { agen: '*', mulai: '15:42', menit: 25, hari: [1, 2, 3, 4, 5], aktivitas: 'laporan', label: 'menulis laporan harian…' },
   { agen: '*', mulai: '20:00', menit: 120, hari: [1, 2, 3, 4, 5, 6, 7], aktivitas: 'belajar', label: 'belajar malam…' },

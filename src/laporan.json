@@ -1,55 +1,55 @@
 {
   "pm": {
-    "ringkasan": "Tiga milestone implementasi SIM-PDAM berjalan sesuai jadwal; siap evaluasi UAT minggu ini.",
+    "ringkasan": "Pemantauan maintenance Aplikasi Inventori PDAM Tirta Sukapura berjalan sesuai target sprint.",
     "menunggu": [
-      "Setujui jadwal UAT modul Hublang PDAM"
+      "Tinjau hasil perbaikan kartu stok FIFO Inventori"
     ],
     "angka": [
       {
-        "label": "Proyek aktif",
-        "nilai": "3 PDAM"
+        "label": "Klien aktif",
+        "nilai": "1 PDAM"
       }
     ]
   },
   "anomali": {
-    "ringkasan": "Audit baca meter selesai; 18 pelanggan terindikasi lonjakan kubikasi dan 4 meter macet.",
+    "ringkasan": "Audit database inventori selesai; 4 kartu stok minus dan 2 mutasi tanpa berita acara opname.",
     "menunggu": [
-      "Konfirmasi penjadwalan cek lapangan Zona Timur"
+      "Konfirmasi penyesuaian stok gudang Tirta Sukapura"
     ],
     "mendesak": [
-      "Lonjakan pemakaian Zona Timur di atas ambang wajar"
+      "Saldo kartu stok minus pada gudang utama"
     ],
     "angka": [
       {
-        "label": "Anomali air",
-        "nilai": "22 kasus"
+        "label": "Anomali stok",
+        "nilai": "6 kasus"
       }
     ]
   },
   "techwriter": {
-    "ringkasan": "Dokumen SDD dan SOP operasional modul Sambungan Baru serta Baca Meter siap ditinjau.",
+    "ringkasan": "Laporan perbaikan modul FIFO dan SOP Stock Opname Inventori siap ditinjau PM.",
     "menunggu": [
-      "Review final User Manual Billing v2"
+      "Review laporan rilis Aplikasi Inventori v2"
     ],
     "angka": [
       {
-        "label": "Dokumen siap",
-        "nilai": "4 modul"
+        "label": "Modul siap",
+        "nilai": "1 modul"
       }
     ]
   },
   "developer": {
-    "ringkasan": "Integrasi API PPOB dan optimasi kalkulasi tarif progresif air selesai dikerjakan.",
+    "ringkasan": "Perbaikan logika mutasi gudang pada branch fix Inventori selesai diuji unit.",
     "menunggu": [
-      "Approve rilis patch API baca meter ke staging"
+      "Siap merge manual branch perbaikan Inventori"
     ]
   },
   "tester": {
-    "ringkasan": "42 skenario uji tarif golongan dan denda keterlambatan lulus tanpa error konsol.",
+    "ringkasan": "Skenario uji kartu stok FIFO dan stock opname gudang Inventori lulus tanpa error.",
     "angka": [
       {
         "label": "Uji lulus",
-        "nilai": "42 kasus"
+        "nilai": "12 kasus"
       }
     ]
   }
