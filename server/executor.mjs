@@ -139,7 +139,6 @@ function buildExecutionPrompt(ticket, baseUrl, rootDir) {
     `- ID: ${ticket.id}`,
     `- Jenis: ${ticket.kind.toUpperCase()}`,
     `- Judul/Deskripsi: ${ticket.title}`,
-    `- Butuh perubahan DB manual: ${ticket.requiresDbWrite ? 'YA' : 'TIDAK'}`,
     `- API Status Kantor AI: ${baseUrl}`,
     ``,
     `ATURAN EKSEKUSI WAJIB:`,
@@ -152,7 +151,7 @@ function buildExecutionPrompt(ticket, baseUrl, rootDir) {
     `   - Jika task JELAS: panggil POST ${baseUrl}/api/advance {"ticketId":"${ticket.id}"} untuk maju ke mapping_pm, lalu panggil lagi untuk masuk ke dev_work.`,
     `2. Developer (di ${app.repoPath}):`,
     `   - Pastikan berbasis branch development lalu checkout branch baru "${branchSlug}".`,
-    `   - Gunakan HTTP MCP ${app.mcpDb} hanya secara Read-Only. Jika ternyata perlu ubah tabel/kolom DB namun belum disesuaikan user, laporkan dan tunggu.`,
+    `   - Gunakan HTTP MCP ${app.mcpDb} hanya secara Read-Only. Analisis mandiri apakah task membutuhkan perubahan struktur/data DB; jika perlu perubahan DB (ALTER/CREATE/INSERT/UPDATE/SP), siapkan QUERY SQL lengkap siap eksekusi dan sertakan di bagian "DB:" laporan agar dijalankan manual oleh operator.`,
     `   - Terapkan perubahan kode PHP 8.4/Phalcon 5/Volt/JS sesuai konvensi repo dan commit pada branch "${branchSlug}" (JANGAN merge ke development/production).`,
     `   - Setelah siap uji, panggil POST ${baseUrl}/api/advance {"ticketId":"${ticket.id}"} untuk masuk ke qa_test.`,
     `3. Tester QA:`,
@@ -160,7 +159,7 @@ function buildExecutionPrompt(ticket, baseUrl, rootDir) {
     `   - Jika ada error/bug: panggil POST ${baseUrl}/api/advance {"ticketId":"${ticket.id}","failQa":true}, perbaiki hingga lolos, lalu kirim ulang ke qa_test.`,
     `   - Jika lolos tanpa bug: panggil POST ${baseUrl}/api/advance {"ticketId":"${ticket.id}","failQa":false} menuju tech_doc.`,
     `4. Technical Writer & PM Approve:`,
-    `   - Panggil POST ${baseUrl}/api/advance {"ticketId":"${ticket.id}","summary":"Ringkasan: <apa yang diubah dalam bahasa sederhana> | Branch: ${branchSlug} (commit <hash>) | File: <path1 (fungsi perubahan)>; <path2 (fungsi perubahan)> | DB: <tanpa perubahan skema DB / catatan DB> | QA: <hasil php -l, diff, dan cek MCP>"} (ke pm_approve), lalu panggil sekali lagi {"ticketId":"${ticket.id}"} untuk menandai task done.`,
+    `   - Panggil POST ${baseUrl}/api/advance {"ticketId":"${ticket.id}","summary":"Ringkasan: <apa yang diubah dalam bahasa sederhana> | Branch: ${branchSlug} (commit <hash>) | File: <path1 (fungsi perubahan)>; <path2 (fungsi perubahan)> | DB: <tanpa perubahan skema DB ATAU tuliskan query SQL lengkap jika ada perubahan DB> | QA: <hasil php -l, diff, dan cek MCP>"} (ke pm_approve), lalu panggil sekali lagi {"ticketId":"${ticket.id}"} untuk menandai task done.`,
   ].join('\n');
 }
 

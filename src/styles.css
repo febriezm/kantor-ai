@@ -5,22 +5,45 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   background: radial-gradient(130% 90% at 50% 15%, #fff7ee 0%, #f3e6d6 55%, #e2cfbb 100%); }
 .ko[data-night] { color: #fff; background: radial-gradient(130% 90% at 50% 15%, #2b2147 0%, #150f26 60%, #0b0816 100%); }
 .ko .ko-stage { position: absolute; inset: 0; aspect-ratio: auto; min-height: 0; border: 0; border-radius: 0; background: none; }
-.ko-sheet { position: fixed; inset: 0; z-index: 5; display: grid; place-items: end center; background: rgb(0 0 0 / 0.35); }
-.ko-sheet-in { width: min(480px, 100%); margin: 16px; padding: 20px; border-radius: 20px; background: #fff; color: #1b1330; }
-.ko-sheet-in h3 { margin: 0 0 8px; } .ko-sheet-in h3 small { font-weight: 500; color: #6a6380; }
-.ko-sheet-status { margin: 0 0 10px; font-size: 0.9rem; }
-.ko-sheet-sum { margin: 0 0 10px; padding: 11px 12px; border-radius: 12px; background: #f4f1f9; line-height: 1.45; font-size: 0.9rem; }
-.ko-sheet-task { display: grid; gap: 3px; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid #e2daf0; background: #faf8fd; }
-.ko-sheet-task small { font-size: 0.72rem; font-weight: 700; color: #5b4a72; }
-.ko-sheet-task b { font-size: 0.9rem; color: #1b1330; }
-.ko-sheet-task span { font-size: 0.76rem; color: #3a86ff; font-weight: 600; }
-.ko-sheet-kb { display: grid; gap: 2px; margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: #eef6ff; border: 1px solid #bfdbfe; }
-.ko-sheet-kb small { font-size: 0.7rem; font-weight: 700; color: #1d4ed8; }
-.ko-sheet-kb span { font-size: 0.74rem; color: #1e3a8a; line-height: 1.35; }
+.ko-sheet { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; background: rgb(0 0 0 / 0.45); backdrop-filter: blur(3px); }
+.ko-sheet-in { width: min(560px, calc(100% - 24px)); max-height: calc(100vh - 36px); overflow-y: auto; margin: 16px; padding: 20px 22px; border-radius: 20px; background: #fff; color: #1b1330; box-shadow: 0 22px 54px rgb(15 10 30 / 0.35); }
+.ko-sheet-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid #ede9f6; }
+.ko-sheet-head h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 2px; font-size: 1.08rem; }
+.ko-sheet-swatch { width: 12px; height: 12px; border-radius: 4px; display: inline-block; flex-shrink: 0; border: 1px solid rgb(0 0 0 / 0.18); }
+.ko-sheet-sub { display: block; font-size: 0.8rem; color: #64748b; }
+.ko-sheet-badge { flex-shrink: 0; padding: 4px 10px; border-radius: 999px; font-size: 0.72rem; font-weight: 700; }
+.ko-sheet-badge.work { background: #dcfce7; color: #166534; }
+.ko-sheet-badge.idle { background: #f1f5f9; color: #475569; }
+.ko-sheet-status { margin: 0 0 12px; padding: 8px 11px; border-radius: 10px; background: #f8fafc; font-size: 0.84rem; color: #334155; }
+.ko-sheet-task { display: grid; gap: 4px; margin: 0 0 12px; padding: 11px 13px; border-radius: 12px; border: 1px solid #bfdbfe; background: #eff6ff; }
+.ko-sheet-task small { font-size: 0.72rem; font-weight: 700; color: #1d4ed8; }
+.ko-sheet-task b { font-size: 0.9rem; color: #1e293b; }
+.ko-sheet-task span { font-size: 0.76rem; color: #2563eb; font-weight: 600; }
+.ko-sheet-section { display: grid; gap: 8px; margin: 0 0 12px; }
+.ko-sheet-section h4 { margin: 0; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #5b4a72; }
+.ko-sheet-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; max-height: 310px; overflow-y: auto; padding-right: 2px; }
+.ko-sheet-list > li { display: grid; gap: 6px; padding: 11px 12px; border-radius: 12px; border: 1px solid #e2daf0; background: #faf8fd; font-size: 0.8rem; line-height: 1.4; }
+.ko-sheet-list-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.ko-sheet-list-top b { font-size: 0.84rem; color: #1b1330; line-height: 1.35; }
+.ko-sheet-tag { flex-shrink: 0; padding: 2px 8px; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 0.67rem; font-weight: 700; white-space: nowrap; }
+.ko-sheet-tag.ok { background: #dcfce7; color: #166534; }
+.ko-sheet-tag.run { background: #dbeafe; color: #1d4ed8; }
+.ko-sheet-tag.wait { background: #f1f5f9; color: #475569; }
+.ko-sheet-tag.warn { background: #fee2e2; color: #991b1b; }
+.ko-sheet-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.ko-sheet-chips span { padding: 2px 7px; border-radius: 6px; background: #eef2ff; border: 1px solid #c7d2fe; color: #3730a3; font-size: 0.69rem; font-weight: 600; }
+.ko-sheet-bullets { margin: 0; padding-left: 17px; display: grid; gap: 3px; color: #334155; font-size: 0.78rem; }
+.ko-sheet-files { display: grid; gap: 4px; }
+.ko-sheet-files small { font-size: 0.69rem; font-weight: 700; color: #64748b; }
+.ko-sheet-files div { display: flex; flex-wrap: wrap; gap: 4px; }
+.ko-sheet-files code { padding: 2px 6px; border-radius: 6px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; font-size: 0.68rem; overflow-wrap: anywhere; }
+.ko-sheet-note { font-size: 0.7rem; color: #64748b; }
+.ko-sheet-empty { margin: 0; padding: 10px 12px; border-radius: 10px; background: #f8fafc; border: 1px dashed #cbd5e1; color: #64748b; font-size: 0.78rem; line-height: 1.45; }
 .ko-sheet-wait small { display: block; margin-bottom: 4px; font-size: 0.74rem; font-weight: 700; color: #6a6380; }
-.ko-sheet-wait ul { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 4px; font-size: 0.86rem; }
+.ko-sheet-wait ul { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 4px; font-size: 0.84rem; }
 .ko-sheet-urgent { color: #c4173f; font-weight: 600; }
-.ko-sheet-in button { margin-top: 8px; padding: 10px 16px; border: 0; border-radius: 10px; background: #271b3f; color: #fff; font: inherit; cursor: pointer; }
+.ko-sheet-close { width: 100%; margin-top: 6px; padding: 10px 16px; border: 0; border-radius: 10px; background: #271b3f; color: #fff; font: 600 0.85rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif; cursor: pointer; }
+.ko-sheet-close:hover { background: #3b2a5e; }
 .ko-urgent { font-size: 14px; }
 /* Kantor AI: label, gelembung, HUD, Mission Board */
 .ko {
@@ -604,12 +627,38 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   backdrop-filter: blur(10px);
   box-shadow: 0 12px 30px rgb(0 0 0 / 0.28);
 }
+.ko-mini.is-closed {
+  padding: 10px 14px;
+}
 .ko-mini-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 9px;
+}
+.ko-mini.is-closed .ko-mini-head {
+  margin-bottom: 0;
+}
+.ko-mini-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.ko-mini-toggle {
+  padding: 4px 10px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.08);
+  color: #f8fafc;
+  font: 600 0.68rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ko-mini-toggle:hover {
+  background: rgb(255 255 255 / 0.16);
 }
 .ko-mini h2 {
   margin: 0;
@@ -1680,13 +1729,130 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   font: 500 0.68rem/1.4 ui-monospace, Menlo, monospace;
   white-space: pre-wrap;
 }
-/* ---------- Card Danger Temuan Anomali ---------- */
-.ko-anomali {
+/* ---------- Left Stack: Status Actor + Card Danger Temuan Anomali ---------- */
+.ko-left-stack {
   position: absolute;
   left: 24px;
-  top: 94px;
+  top: 82px;
   z-index: 3;
   width: min(410px, calc(100vw - 48px));
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+.ko-left-stack > * {
+  pointer-events: auto;
+}
+.ko-actor-bar {
+  display: grid;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 16px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  background: rgb(22 15 40 / 0.88);
+  color: #f8fafc;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 10px 26px rgb(0 0 0 / 0.26);
+}
+.ko-actor-status {
+  display: grid;
+  gap: 5px;
+}
+.ko-actor-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 0.69rem;
+}
+.ko-actor-lbl {
+  font-weight: 700;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.ko-actor-lbl.ok {
+  color: #86efac;
+}
+.ko-actor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.ko-actor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  background: rgb(255 255 255 / 0.08);
+  color: #f8fafc;
+  font: 600 0.66rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-actor-chip:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+.ko-actor-chip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--shirt);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.ko-actor-none {
+  font-size: 0.66rem;
+  color: rgb(255 255 255 / 0.56);
+  font-style: italic;
+}
+.ko-actor-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgb(255 255 255 / 0.08);
+}
+.ko-actor-legend-lbl {
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: rgb(255 255 255 / 0.62);
+  margin-right: 2px;
+}
+.ko-actor-shirt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(0 0 0 / 0.24);
+  color: rgb(255 255 255 / 0.88);
+  font: 600 0.64rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-actor-shirt:hover {
+  background: rgb(255 255 255 / 0.12);
+}
+.ko-actor-shirt.is-work {
+  border-color: rgb(74 222 128 / 0.45);
+  background: rgb(34 197 94 / 0.14);
+  color: #fff;
+}
+.ko-actor-shirt i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--shirt);
+  border: 1px solid rgb(255 255 255 / 0.35);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.ko-anomali {
+  position: relative;
+  width: 100%;
   padding: 12px 14px;
   border-radius: 18px;
   border: 1px solid rgb(248 113 113 / 0.45);
@@ -1783,7 +1949,7 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   display: grid;
   gap: 10px;
   margin-top: 10px;
-  max-height: min(260px, calc(100vh - 340px));
+  max-height: min(210px, calc(100vh - 430px));
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -2028,7 +2194,7 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   color: #fda4af;
 }
 @media (max-width: 767px) {
-  .ko-anomali {
+  .ko-left-stack {
     left: 16px;
     right: 16px;
     top: 132px;

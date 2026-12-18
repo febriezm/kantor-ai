@@ -66,8 +66,7 @@ interface Props {
   knowledgeDocs?: KnowledgeDoc[];
   syncNotice?: string | null;
   onSyncAmora?: () => void;
-  onSelectTicket: (id: string) => void;
-  onCreateTicket: (input: { source: TicketSource; pdam: string; appKey: string; kind: TicketKind; title: string; requiresDbWrite?: boolean }) => void;
+  onCreateTicket: (input: { source: TicketSource; pdam: string; appKey: string; kind: TicketKind; title: string }) => void;
   onExecuteTicket: (ticketId: string) => void;
   onStopExecution: () => void;
   onClarifyTicket: (ticketId: string, title: string) => void;
@@ -99,7 +98,6 @@ export default function SimPanel({
   knowledgeDocs = [],
   syncNotice,
   onSyncAmora,
-  onSelectTicket,
   onCreateTicket,
   onExecuteTicket,
   onStopExecution,
@@ -114,16 +112,14 @@ export default function SimPanel({
   const [appKey, setAppKey] = useState<string>('inventori');
   const [kind, setKind] = useState<TicketKind>('bug');
   const [title, setTitle] = useState('');
-  const [requiresDbWrite, setRequiresDbWrite] = useState(false);
   const [clarifyTitle, setClarifyTitle] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [tab, setTab] = useState<'flow' | 'intake' | 'knowledge'>('flow');
 
-  const active = state.tickets.find((t) => t.id === state.activeTicketId) ?? state.tickets[0] ?? null;
+  const active = state.activeTicketId ? (state.tickets.find((t) => t.id === state.activeTicketId) ?? null) : null;
   const activeApp = findApp(active?.appKey ?? appKey);
   const activeIdx = active ? PIPELINE.findIndex((x) => x.stage === active.stage) : -1;
   const openCount = state.tickets.filter((t) => t.stage !== 'done').length;
-  const doneCount = state.tickets.length - openCount;
   const anomCount = state.anomalies.reduce((n, a) => n + a.count, 0);
 
   useEffect(() => {
@@ -152,9 +148,8 @@ export default function SimPanel({
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    onCreateTicket({ source, pdam, appKey, kind, title, requiresDbWrite });
+    onCreateTicket({ source, pdam, appKey, kind, title });
     setTitle('');
-    setRequiresDbWrite(false);
     setTab('flow');
   };
 
@@ -251,10 +246,6 @@ export default function SimPanel({
                   placeholder="Contoh: Penambahan fitur master stok..."
                 />
               </label>
-              <label className="ko-sim-check">
-                <input type="checkbox" checked={requiresDbWrite} onChange={(e) => setRequiresDbWrite(e.target.checked)} />
-                <span>Butuh ubah struktur/data DB (dikerjakan manual oleh kita)</span>
-              </label>
               <button type="submit" className="ko-sim-primary">
                 ✓ Kirim Task ke PM
               </button>
@@ -263,40 +254,6 @@ export default function SimPanel({
 
           {tab === 'flow' && (
             <div className="ko-sim-body">
-              <div className="ko-sim-summary">
-                <div>
-                  <b>{openCount}</b>
-                  <span>Task Aktif</span>
-                </div>
-                <div>
-                  <b>{doneCount}</b>
-                  <span>Selesai</span>
-                </div>
-                <div className={anomCount > 0 ? 'warn' : ''}>
-                  <b>{anomCount}</b>
-                  <span>Anomali 09:00</span>
-                </div>
-              </div>
-
-              {state.tickets.length > 0 && (
-                <div className="ko-sim-tickets">
-                  {state.tickets.slice(0, 6).map((tk) => (
-                    <button
-                      key={tk.id}
-                      type="button"
-                      className={tk.id === active?.id ? 'active' : ''}
-                      onClick={() => onSelectTicket(tk.id)}
-                    >
-                      <div className="ko-sim-t-top">
-                        <b>{tk.id}</b>
-                        <small>{tk.stage === 'done' ? 'Selesai' : STAGE_INFO[tk.stage].title.split('.')[0]}</small>
-                      </div>
-                      <span className="ko-sim-t-title">{tk.title}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {active ? (
                 <>
                   <div className="ko-sim-card">
@@ -548,14 +505,37 @@ export default function SimPanel({
                       </div>
                     );
                   })()}
+                  <div className="ko-sim-logs">
+                    <div className="ko-sim-logs-head">
+                      <b>Log Aktivitas</b>
+                      <span>{state.logs.length} catatan</span>
+                    </div>
+                    <ul>
+                      {state.logs.length > 0 ? (
+                        state.logs.slice(0, 8).map((l) => (
+                          <li key={l.id} className={l.kind}>
+                            <small>[{l.time} · Tahap {l.stepNo}]</small> {l.message}
+                          </li>
+                        ))
+                      ) : (
+                        <li className="info">
+                          <small>[Siaga]</small> Belum ada aktivitas untuk task ini.
+                        </li>
+                      )}
+                    </ul>
+                  </div>
                 </>
               ) : (
                 <div className="ko-sim-card">
                   <div className="ko-sim-card-top">
-                    <b>Belum Ada Task Aktif</b>
-                    <span className="ko-sim-badge ok">Semua Actor Santai</span>
+                    <b>Belum Ada Task Dipilih</b>
+                    <span className="ko-sim-badge ok">Bersih</span>
                   </div>
-                  <p>Tambahkan task baru agar actor langsung masuk meja kerja sesuai tahapnya, atau cek audit SP Anomali 09:00.</p>
+                  <p>
+                    {state.tickets.length > 0
+                      ? 'Klik salah satu task di card Mission Board untuk menampilkan detail & alur kerjanya, atau klik lagi task terpilih untuk menutup.'
+                      : 'Tambahkan task baru lewat tab + Buat Task, atau jalankan audit SP Anomali 09:00.'}
+                  </p>
                   <div className="ko-sim-ctrls">
                     <button type="button" className="ko-sim-primary" onClick={() => setTab('intake')}>
                       + Buat Task Baru
@@ -566,26 +546,6 @@ export default function SimPanel({
                   </div>
                 </div>
               )}
-
-              <div className="ko-sim-logs">
-                <div className="ko-sim-logs-head">
-                  <b>Log Aktivitas</b>
-                  <span>{state.logs.length} catatan</span>
-                </div>
-                <ul>
-                  {state.logs.length > 0 ? (
-                    state.logs.slice(0, 8).map((l) => (
-                      <li key={l.id} className={l.kind}>
-                        <small>[{l.time} · Tahap {l.stepNo}]</small> {l.message}
-                      </li>
-                    ))
-                  ) : (
-                    <li className="info">
-                      <small>[Siaga]</small> Belum ada aktivitas. Actor akan bergerak otomatis saat ada task atau temuan anomali.
-                    </li>
-                  )}
-                </ul>
-              </div>
             </div>
           )}
 

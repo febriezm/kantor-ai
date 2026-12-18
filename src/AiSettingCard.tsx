@@ -286,7 +286,7 @@ export default function AiSettingCard({ open, ai, models, liveTicketId, liveUsag
               <li>
                 <div className="ko-ai-task-top">
                   <b>{liveTicketId} (Live)</b>
-                  <span className="ko-sim-badge">{fmt(liveTot)} tok</span>
+                  <span className="ko-sim-badge">{fmt(liveTot)} token</span>
                 </div>
                 <small>Sedang berjalan · In {fmt(liveIn)} / Out {fmt(liveOut)} / Think {fmt(liveThink)}</small>
               </li>
@@ -297,7 +297,7 @@ export default function AiSettingCard({ open, ai, models, liveTicketId, liveUsag
                 <li key={tk.ticketId}>
                   <div className="ko-ai-task-top">
                     <b>{tk.ticketId}{extra > 0 ? ' (Live)' : ''}</b>
-                    <span className="ko-sim-badge ok">{fmt(tk.totalTokens + extra)} tok</span>
+                    <span className="ko-sim-badge ok">{fmt(tk.totalTokens + extra)} token</span>
                   </div>
                   <p>{tk.title}</p>
                   <small>

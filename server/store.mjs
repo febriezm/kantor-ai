@@ -51,7 +51,7 @@ export function createWorkflowStore(rootDir, customStateFile) {
   return {
     get: () => state,
     toggleEnabled: (val) => save({ ...state, enabled: val ?? !state.enabled, started: (val ?? !state.enabled) ? state.started : false }),
-    selectTicket: (id) => save({ ...state, enabled: true, activeTicketId: id }),
+    selectTicket: (id) => save({ ...state, enabled: true, activeTicketId: id || null }),
     addTicket: (input) => save(createTicket(state, { ...input, time: input.time || hmNow() })),
     clarify: (opts = {}) => save(clarifyTicket(state, { ...opts, time: opts.time || hmNow() })),
     advance: (opts = {}) =>
