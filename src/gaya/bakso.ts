@@ -68,7 +68,18 @@ export const bakso: PembangunGaya = {
         P.sepeda(-5.6, 10.5, 0.1, '#2a7ad2');
         P.sepeda(6, 10.3, -0.1, '#2aa04a');
         P.motor(8, 10.3, 0.15, '#2a2a2a');
-        return { gantiLuar: true, lebar: 1.15, zoomJauh: 0.85 };
+        // Lampu hangat untuk kedua gerobak saat mode malam.
+        const lBakso = P.cahaya(13.6, 2.2, 0.6, '#ffd27a', 0, 10);
+        const lEs = P.cahaya(-13.4, 2.0, 1.6, '#ffe6a8', 0, 9);
+        return {
+          gantiLuar: true,
+          lebar: 1.15,
+          zoomJauh: 0.85,
+          malam: (m) => {
+            lBakso.intensity = m ? 4.5 : 0;
+            lEs.intensity = m ? 4.0 : 0;
+          },
+        };
       },
     });
   },

@@ -22,7 +22,14 @@ export const kayu: PembangunGaya = {
     }, { warna: true });
     return buatKit(s, {
       warna: (c) => campur(c, '#e9dcc0', 0.3),
-      bahan: (c) => new MeshStandardMaterial({ color: c, map: serat, roughness: 0.65 }),
+      bahan: (c, p) =>
+        new MeshStandardMaterial({
+          color: c,
+          map: p === 'kaca' || p === 'layar' || p === 'lampu' ? null : serat,
+          roughness: p === 'kaca' ? 0.15 : 0.65,
+          transparent: p === 'kaca',
+          opacity: p === 'kaca' ? 0.45 : 1,
+        }),
       kotak: (w, h, d) => kotakBulat(w, h, d, Math.min(0.03, Math.min(w, h, d) * 0.2)),
       tabung: (rt, rb, h) => tabungBulat(rt, rb, h, 0.03),
       kapsul: (rad, len, p) => (p === 'baju' ? tabungBulat(rad, rad * 1.25, len + rad * 2, 0.04) : tabungBulat(rad, rad, len + rad * 2, rad * 0.5)),

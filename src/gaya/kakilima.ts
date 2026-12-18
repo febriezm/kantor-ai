@@ -262,7 +262,13 @@ export function tanahJalan(c: KonteksDunia, P: ReturnType<typeof perabot>, aspal
 export function bahanKakiLima(s: Pelacak, kuas: Texture, peta: Partial<Record<string, Texture>>, malam: boolean) {
   return (w: string, p: string): MeshLambertMaterial => {
     const map = peta[p];
-    if (p === 'kaca') return new MeshLambertMaterial({ color: malam ? '#ffcf7a' : '#cfe9ff', emissive: malam ? '#7a4a14' : '#203040' });
+    if (p === 'kaca')
+      return new MeshLambertMaterial({
+        color: malam ? '#ffcf7a' : '#cfe9ff',
+        emissive: malam ? '#7a4a14' : '#203040',
+        transparent: !malam,
+        opacity: malam ? 1 : 0.5,
+      });
     if (p === 'lampu' || p === 'layar' || p === 'catatan' || p === 'neon') return new MeshLambertMaterial({ color: w, map: kuas });
     return new MeshLambertMaterial({ color: map ? '#ffffff' : w, map: map ?? kuas, emissive: malam ? '#140c06' : '#000000' });
   };

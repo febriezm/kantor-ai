@@ -21,7 +21,13 @@ export function bagianVoxel(s: Pelacak): BagianKit {
   }, { piksel: true });
   const kotak = (w: number, h: number, d: number) => skalaUV(new BoxGeometry(w, h, d), w, h, d, 0.5);
   return {
-    bahan: (c, p) => new MeshLambertMaterial({ color: c, map: p === 'layar' || p === 'kaca' ? null : blok }),
+    bahan: (c, p) =>
+      new MeshLambertMaterial({
+        color: c,
+        map: p === 'layar' || p === 'kaca' || p === 'lampu' ? null : blok,
+        transparent: p === 'kaca',
+        opacity: p === 'kaca' ? 0.48 : 1,
+      }),
     kotak,
     bola: (rad, _p, kubah) => {
       if (!kubah) return kotak(rad * 1.8, rad * 1.8, rad * 1.8);

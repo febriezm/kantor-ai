@@ -13,7 +13,12 @@ export const stickman: PembangunGaya = {
     const garis = s.simpan(new LineBasicMaterial({ color: TINTA }));
     return buatKit(s, {
       warna: (c, p) => (HITAM.includes(p) ? TINTA : WARNA.includes(p) ? c : p === 'lantai' || p === 'tanah' ? '#fbfbf9' : '#ffffff'),
-      bahan: (c) => new MeshLambertMaterial({ color: c }),
+      bahan: (c, p) =>
+        new MeshLambertMaterial({
+          color: c,
+          transparent: p === 'kaca',
+          opacity: p === 'kaca' ? 0.45 : 1,
+        }),
       kapsul: (r, len, p) => (p === 'baju' && len > 0.38 ? new CapsuleGeometry(r * 0.32, len, 3, 8) : new CylinderGeometry(r * 0.32, r * 0.32, len + r * 2, 6)),
       bola: (r, p, kubah) => (p === 'daun' ? new IcosahedronGeometry(r, 1) : kubah ? new CylinderGeometry(0.001, 0.001, 0.001, 3) : new IcosahedronGeometry(r, 3)),
       hias: (m, p) => {

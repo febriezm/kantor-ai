@@ -279,77 +279,107 @@ ORDER BY nomor ASC
 // Metadata tabel, level severity, dan query ringkas sp_simentor_anomali_detail(p_param) untuk tiap nomor SP.
 const SP_RULE_META = {
   '1.0': {
-    tabel: 'simentor_dpb',
+    judul: 'DPB Sudah Terambil Tapi Belum Ada OP',
+    penjelasan: 'Permintaan barang (DPB) sudah ditandai terambil, namun Order Pembelian (OP) belum dibuat.',
+    tabelLabel: 'Daftar Permintaan Barang (simentor_dpb)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT d.nomor AS ref, d.tgl AS tanggal FROM inventori_sukapura.simentor_dpb AS d LEFT JOIN inventori_sukapura.simentor_po AS p ON FIND_IN_SET(d.id, p.id_dpb) > 0 WHERE d.is_terambil = 1 AND p.id IS NULL LIMIT 3`,
   },
   '2.0': {
-    tabel: 'simentor_dpb',
+    judul: 'DPB Belum Terambil Tapi Sudah Ada di OP',
+    penjelasan: 'Order Pembelian (OP) sudah dibuat dari DPB ini, namun status DPB masih belum ditandai terambil.',
+    tabelLabel: 'Daftar Permintaan Barang (simentor_dpb)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT d.nomor AS ref, d.tgl AS tanggal FROM inventori_sukapura.simentor_dpb AS d JOIN inventori_sukapura.simentor_po AS p ON FIND_IN_SET(d.id, p.id_dpb) > 0 WHERE d.is_terambil = 0 LIMIT 3`,
   },
   '3.0': {
-    tabel: 'simentor_po',
+    judul: 'PO Belum Terambil Tapi Sudah Masuk LPB',
+    penjelasan: 'Penerimaan barang (LPB) sudah tercatat, namun status PO masih belum ditandai terambil.',
+    tabelLabel: 'Order Pembelian (simentor_po)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT po.nomor AS ref, po.tgl AS tanggal FROM inventori_sukapura.simentor_po po JOIN inventori_sukapura.simentor_lpb lpb ON po.id = lpb.id_po WHERE po.is_terambil = 0 LIMIT 3`,
   },
   '4.0': {
-    tabel: 'simentor_po',
+    judul: 'PO Sudah Terambil Tapi Belum Ada LPB',
+    penjelasan: 'PO sudah berstatus terambil, tetapi Laporan Penerimaan Barang (LPB) belum dibuat.',
+    tabelLabel: 'Order Pembelian (simentor_po)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT po.nomor AS ref, po.tgl AS tanggal FROM inventori_sukapura.simentor_po po LEFT JOIN inventori_sukapura.simentor_lpb lpb ON po.id = lpb.id_po WHERE po.is_terambil = 1 AND lpb.id_po IS NULL LIMIT 3`,
   },
   '5.0': {
-    tabel: 'simentor_bkp_cabang',
+    judul: 'Kode Satker Permintaan Cabang Kosong',
+    penjelasan: 'Ada dokumen BKP cabang yang belum memiliki kode satuan kerja (satker).',
+    tabelLabel: 'BKP Cabang (simentor_bkp_cabang)',
     tingkat: 'tinggi',
     detailSql: `SELECT bkpc.nomor AS ref, bkpc.tgl AS tanggal FROM inventori_sukapura.simentor_bkp_cabang bkpc WHERE bkpc.kode_satker IS NULL OR TRIM(bkpc.kode_satker) = '' LIMIT 3`,
   },
   '6.0': {
-    tabel: 'simentor_stok',
+    judul: 'Saldo Stok Barang Minus',
+    penjelasan: 'Sisa stok bernilai negatif (pengeluaran BPB melebihi stok awal ditambah LPB dan retur).',
+    tabelLabel: 'Kartu Stok (simentor_stok)',
     tingkat: 'tinggi',
     detailSql: `WITH _cte_barang_ AS (SELECT id AS id_barang, kode, nama FROM inventori_sukapura.master_barang), _cte_stok_awal_ AS (SELECT id_barang, qty AS stok_awal FROM inventori_sukapura.simentor_stok WHERE tahun = YEAR(CURRENT_DATE())), _cte_stok_masuk_ AS (SELECT id_barang, SUM(qty) AS jumlah FROM (SELECT d.id_barang, d.qty FROM inventori_sukapura.simentor_lpb m JOIN inventori_sukapura.simentor_lpb_detail d ON m.id = d.id_lpb WHERE YEAR(m.tgl) = YEAR(CURRENT_DATE()) AND MONTH(m.tgl) <= MONTH(CURRENT_DATE()) UNION ALL SELECT d.id_barang, d.qty FROM inventori_sukapura.simentor_po_gantung m JOIN inventori_sukapura.simentor_po_gantung_detail d ON m.id = d.id_pog WHERE m.is_lpb != 1 AND YEAR(m.tgl) = YEAR(CURRENT_DATE()) AND MONTH(m.tgl) <= MONTH(CURRENT_DATE())) t GROUP BY id_barang), _cte_stok_keluar_ AS (SELECT d.id_barang, SUM(d.qty) AS jumlah FROM inventori_sukapura.simentor_bpb m JOIN inventori_sukapura.simentor_bpb_detail d ON m.id = d.id_bpb WHERE YEAR(m.tgl) = YEAR(CURRENT_DATE()) AND MONTH(m.tgl) <= MONTH(CURRENT_DATE()) GROUP BY d.id_barang), _cte_retur_ AS (SELECT d.id_barang, SUM(d.qty) AS jumlah FROM inventori_sukapura.simentor_retur_detail d JOIN inventori_sukapura.simentor_retur m ON m.id = d.id_retur WHERE YEAR(m.tgl) = YEAR(CURRENT_DATE()) AND MONTH(m.tgl) <= MONTH(CURRENT_DATE()) GROUP BY d.id_barang) SELECT b.kode AS ref, (COALESCE(awal.stok_awal, 0) + COALESCE(masuk.jumlah, 0) + COALESCE(retur.jumlah, 0) - COALESCE(keluar.jumlah, 0)) AS sisa_stok FROM _cte_barang_ b LEFT JOIN _cte_stok_awal_ awal ON awal.id_barang = b.id_barang LEFT JOIN _cte_stok_masuk_ masuk ON masuk.id_barang = b.id_barang LEFT JOIN _cte_stok_keluar_ keluar ON keluar.id_barang = b.id_barang LEFT JOIN _cte_retur_ retur ON retur.id_barang = b.id_barang HAVING sisa_stok < 0 LIMIT 3`,
   },
   '7.0': {
-    tabel: 'simentor_lpb_detail',
+    judul: 'Jumlah Barang LPB Melebihi PO',
+    penjelasan: 'Total barang yang diterima di LPB lebih besar daripada jumlah pesanan pada PO.',
+    tabelLabel: 'Detail LPB (simentor_lpb_detail)',
     tingkat: 'tinggi',
     detailSql: `WITH _cte_2026_lpb_ AS (SELECT l.id_po, GROUP_CONCAT(DISTINCT l.nomor SEPARATOR ', ') AS no_lpb, ld.id_barang, SUM(ld.qty) AS qty FROM inventori_sukapura.simentor_lpb_detail ld JOIN inventori_sukapura.simentor_lpb l ON l.id = ld.id_lpb WHERE YEAR(l.tgl) = YEAR(CURRENT_DATE()) GROUP BY l.id_po, ld.id_barang) SELECT p.nomor AS ref, ld.no_lpb AS lpb, ld.qty AS qty_lpb, pd.qty AS qty_po FROM _cte_2026_lpb_ ld JOIN inventori_sukapura.simentor_po p ON p.id = ld.id_po JOIN inventori_sukapura.simentor_po_detail pd ON pd.id_po = p.id AND pd.id_barang = ld.id_barang WHERE ld.qty > pd.qty LIMIT 3`,
   },
   '8.0': {
-    tabel: 'simentor_stok',
+    judul: 'Barang Stok Tidak Ada di Master Barang',
+    penjelasan: 'Terdapat data stok yang ID barangnya belum terdaftar di tabel master barang.',
+    tabelLabel: 'Kartu Stok (simentor_stok)',
     tingkat: 'tinggi',
     detailSql: `SELECT s.kode_barang AS ref, s.id_barang FROM inventori_sukapura.simentor_stok s LEFT JOIN inventori_sukapura.master_barang r ON s.id_barang = r.id WHERE r.id IS NULL LIMIT 3`,
   },
   '9.0': {
-    tabel: 'simentor_bkp_cabang',
+    judul: 'BKP Sudah Terambil Tapi Belum Ada BPP',
+    penjelasan: 'Permintaan barang cabang (BKP) berstatus terambil, tetapi dokumen BPP belum dibuat.',
+    tabelLabel: 'BKP Cabang (simentor_bkp_cabang)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT d.nomor AS ref, d.tgl AS tanggal FROM inventori_sukapura.simentor_bkp_cabang AS d LEFT JOIN inventori_sukapura.simentor_bpb AS p ON FIND_IN_SET(d.id, p.id_bkpc) > 0 WHERE d.is_terambil = 1 AND p.id IS NULL LIMIT 3`,
   },
   '10.0': {
-    tabel: 'simentor_bkp_cabang',
+    judul: 'BKP Belum Terambil Tapi Sudah Ada BPP',
+    penjelasan: 'Bukti pengeluaran (BPP) sudah dibuat, namun status BKP cabang masih belum terambil.',
+    tabelLabel: 'BKP Cabang (simentor_bkp_cabang)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT d.nomor AS ref, d.tgl AS tanggal FROM inventori_sukapura.simentor_bkp_cabang AS d JOIN inventori_sukapura.simentor_bpb AS p ON FIND_IN_SET(d.id, p.id_bkpc) > 0 WHERE d.is_terambil = 0 LIMIT 3`,
   },
   '11.0': {
-    tabel: 'simentor_bpb',
+    judul: 'BPP Sudah Terambil Tapi Belum Ada BPPB',
+    penjelasan: 'BPP berstatus terambil, namun dokumen realisasi barang keluar (BPPB) belum dibuat.',
+    tabelLabel: 'Bukti Pengeluaran (simentor_bpb)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT d.nomor AS ref, d.tgl AS tanggal FROM inventori_sukapura.simentor_bpb AS d LEFT JOIN inventori_sukapura.simentor_bpb_realisasi AS p ON FIND_IN_SET(d.id, p.id_bpb) > 0 WHERE d.is_terambil = 1 AND p.id IS NULL LIMIT 3`,
   },
   '12.0': {
-    tabel: 'simentor_bpb',
+    judul: 'BPP Belum Terambil Tapi Sudah Ada BPPB',
+    penjelasan: 'Realisasi pengeluaran (BPPB) sudah tercatat, tetapi status BPP masih belum terambil.',
+    tabelLabel: 'Bukti Pengeluaran (simentor_bpb)',
     tingkat: 'sedang',
     detailSql: `SELECT DISTINCT d.nomor AS ref, d.tgl AS tanggal FROM inventori_sukapura.simentor_bpb AS d JOIN inventori_sukapura.simentor_bpb_realisasi AS p ON FIND_IN_SET(d.id, p.id_bpb) > 0 WHERE d.is_terambil = 0 LIMIT 3`,
   },
   '13.0': {
-    tabel: 'simentor_bpb_realisasi_detail',
+    judul: 'Jumlah Realisasi BPPB Melebihi BPP',
+    penjelasan: 'Total barang yang dikeluarkan di BPPB melebihi jumlah permintaan pada dokumen BPP.',
+    tabelLabel: 'Realisasi BPPB (simentor_bpb_realisasi_detail)',
     tingkat: 'tinggi',
     detailSql: `WITH _cte_2026_bppb_ AS (SELECT r.id_bpb, GROUP_CONCAT(DISTINCT r.nomor SEPARATOR ', ') AS no_bppb, rd.id_barang, SUM(rd.qty) AS qty FROM inventori_sukapura.simentor_bpb_realisasi_detail rd JOIN inventori_sukapura.simentor_bpb_realisasi r ON r.id = rd.id_bpbr WHERE YEAR(r.tgl) = YEAR(CURRENT_DATE()) GROUP BY r.id_bpb, rd.id_barang) SELECT p.nomor AS ref, ld.no_bppb AS bppb, ld.qty AS qty_bppb, pd.qty AS qty_bpp FROM _cte_2026_bppb_ ld JOIN inventori_sukapura.simentor_bpb p ON p.id = ld.id_bpb JOIN inventori_sukapura.simentor_bpb_detail pd ON pd.id_bpb = p.id AND pd.id_barang = ld.id_barang WHERE ld.qty > pd.qty LIMIT 3`,
   },
   '14.0': {
-    tabel: 'simentor_lpb_detail',
+    judul: 'Nilai Rupiah LPB Berbeda dengan OP',
+    penjelasan: 'Nominal rupiah penerimaan LPB tidak sama dengan harga setelah pajak pada Order Pembelian.',
+    tabelLabel: 'Detail LPB (simentor_lpb_detail)',
     tingkat: 'tinggi',
     detailSql: `WITH _cte_2026_lpb_harga_ AS (SELECT l.id_po, GROUP_CONCAT(DISTINCT l.nomor SEPARATOR ', ') AS no_lpb, ld.id_barang, SUM(ld.harga) AS harga FROM inventori_sukapura.simentor_lpb_detail ld JOIN inventori_sukapura.simentor_lpb l ON l.id = ld.id_lpb WHERE YEAR(l.tgl) = YEAR(CURRENT_DATE()) GROUP BY l.id_po, ld.id_barang) SELECT p.nomor AS ref, ld.no_lpb AS lpb, ld.id_barang FROM _cte_2026_lpb_harga_ ld JOIN inventori_sukapura.simentor_po p ON p.id = ld.id_po JOIN inventori_sukapura.simentor_po_detail pd ON pd.id_po = p.id AND pd.id_barang = ld.id_barang WHERE ld.harga != pd.harga_setelah_pajak LIMIT 3`,
   },
   '15.0': {
-    tabel: 'simentor_bkp_cabang',
+    judul: 'Status Barang Terambil SAMBAR Belum Update',
+    penjelasan: 'Pengambilan barang sambungan baru (SAMBAR) sudah tercatat di BKP, namun status survey belum ter-update.',
+    tabelLabel: 'SAMBAR & BKP (simentor_bkp_cabang)',
     tingkat: 'tinggi',
     detailSql: `SELECT DISTINCT bkpc.nomor AS ref, bkpc.kode_satker, bkpc.tgl AS tanggal FROM inventori_sukapura.simentor_bkp_cabang bkpc JOIN inventori_sukapura.calon_pelanggan_temporary cp ON cp.id = bkpc.id_pelanggan JOIN inventori_sukapura.survey_temporary s ON s.id_calon_pelanggan = cp.id WHERE bkpc.id_keperluan = 1 AND (s.is_barang_terambil = 0 OR s.is_barang_terambil IS NULL) LIMIT 3`,
   },
@@ -390,9 +420,9 @@ export async function runRealMcpAudit(env = process.env) {
 
     if (positiveRows.length === 0) {
       details.push({
-        judul: 'Audit sp_simentor_anomali Normal (0 Anomali)',
-        rincian: `Seluruh ${rows.length} pemeriksaan sp_simentor_anomali & sp_simentor_anomali_detail di ${database} berstatus bersih (0 temuan).`,
-        tabel: 'sp_simentor_anomali',
+        judul: 'Database Aman — Tidak Ada Anomali',
+        rincian: `Seluruh ${rows.length} pengecekan transaksi & stok (DPB, PO, LPB, BKP, BPP, BPPB, Stok, SAMBAR) dalam kondisi normal.`,
+        tabel: `Audit 09:00 · ${database}`,
         jumlah: 0,
         tingkat: 'sedang',
       });
@@ -400,7 +430,13 @@ export async function runRealMcpAudit(env = process.env) {
       for (const row of positiveRows) {
         const nomor = normNomor(row.nomor);
         const count = Number(row.jumlah || 0);
-        const meta = SP_RULE_META[nomor] ?? { tabel: 'sp_simentor_anomali', tingkat: 'sedang', detailSql: null };
+        const meta = SP_RULE_META[nomor] ?? {
+          judul: row.keterangan || 'Temuan Anomali',
+          penjelasan: `Ditemukan ${count} data yang perlu diperiksa.`,
+          tabelLabel: 'sp_simentor_anomali',
+          tingkat: 'sedang',
+          detailSql: null,
+        };
         let sampleNote = '';
         if (meta.detailSql) {
           try {
@@ -408,21 +444,21 @@ export async function runRealMcpAudit(env = process.env) {
             const sampleRows = parseTabularMcp(rawDetail);
             if (sampleRows.length > 0) {
               const refs = sampleRows.map((d) => d.ref || d.id_barang || Object.values(d)[0]).filter(Boolean);
-              if (refs.length) sampleNote = ` Contoh data (${refs.join(', ')}).`;
+              if (refs.length) sampleNote = ` Contoh nomor/kode: ${refs.join(', ')}.`;
             }
           } catch {
             /* detail opsional; rekap utama tetap valid */
           }
         }
         details.push({
-          judul: `[SP #${nomor}] ${row.keterangan || 'Temuan Anomali'}`,
-          rincian: `Hasil sp_simentor_anomali_detail('${nomor}'): ditemukan ${count} kasus.${sampleNote}`,
-          tabel: meta.tabel,
+          judul: meta.judul || row.keterangan || 'Temuan Anomali',
+          rincian: `${meta.penjelasan}${sampleNote}`,
+          tabel: meta.tabelLabel,
           jumlah: count,
           tingkat: count >= 5 || meta.tingkat === 'tinggi' ? 'tinggi' : 'sedang',
         });
       }
-      if (details.some((d) => d.rincian.includes('sp_simentor_anomali_detail'))) {
+      if (details.some((d) => d.rincian.includes('Contoh nomor/kode:'))) {
         liveSources.push('sp_simentor_anomali_detail');
       }
     }

@@ -100,7 +100,15 @@ export function buatKit(s: Pelacak, o: BagianKit = {}): Kit {
     warna,
     bahan: (c, p, e) => {
       const cc = warna(c, p);
-      const m = s.simpan(o.bahan ? o.bahan(cc, p, e) : new MeshLambertMaterial({ color: cc }));
+      const m = s.simpan(
+        o.bahan
+          ? o.bahan(cc, p, e)
+          : new MeshLambertMaterial({
+              color: cc,
+              transparent: p === 'kaca',
+              opacity: p === 'kaca' ? 0.48 : 1,
+            }),
+      );
       m.userData.peran = p;
       if (e) m.emissive.set(e);
       return m;

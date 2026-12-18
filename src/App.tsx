@@ -3,18 +3,18 @@ import { flushSync } from 'react-dom';
 import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from './config';
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, isoDay, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
-import SimPanel, { type IntegrationStatus, type KnowledgeDoc } from './SimPanel';
+import AiSettingCard, { type AiModelOption, type AiSettingsState } from './AiSettingCard';
+import SimPanel, { type ExecutionStatus, type IntegrationStatus, type KnowledgeDoc } from './SimPanel';
 import {
   APP_CATALOG,
   STAGE_INFO,
-  advanceSimulation,
   applyWorkflowToDesks,
+  clearAnomalies,
   confirmDbAdjusted,
   createInitialSimState,
   createTicket,
   findApp,
   getAnomalyRoomTarget,
-  markNextQaFail,
   mergeTicketBranch,
   simulationBoard,
   type AnomalyRoomTarget,
@@ -45,11 +45,16 @@ export default function App() {
   });
   const [pilihBuka, setPilihBuka] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [anomaliOpen, setAnomaliOpen] = useState(true);
-  const [autoPlay, setAutoPlay] = useState(false);
   const [sim, setSim] = useState(createInitialSimState);
   const [workerOnline, setWorkerOnline] = useState(false);
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
+  const [execution, setExecution] = useState<ExecutionStatus | null>(null);
+  const [aiSettings, setAiSettings] = useState<AiSettingsState | null>(null);
+  const [aiModels, setAiModels] = useState<AiModelOption[]>([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>([]);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
@@ -68,14 +73,14 @@ export default function App() {
   const handleAuditAnomali = () => {
     if (auditBusy) return;
     setAuditBusy(true);
-    setSyncNotice('Menjalankan sp_simentor_anomali via HTTP MCP...');
+    setSyncNotice('Memeriksa database via sp_simentor_anomali...');
     callWorker('/api/anomalies/audit', {})
       .then((d) => {
         setWorkerOnline(true);
         if (d?.state) setSim(d.state);
         if (d?.mode === 'mcp_live') {
           const total = d?.mcp?.totalCount ?? 0;
-          setSyncNotice(`Audit SP Live (${d.mcp?.liveSources?.join(', ')}) selesai: ${total} temuan.`);
+          setSyncNotice(total === 0 ? 'Audit selesai: Database aman (0 anomali).' : `Audit selesai: ${total} temuan anomali.`);
         } else {
           setSyncNotice(`Audit HTTP MCP gagal: ${d?.mcp?.reason ?? 'Koneksi MCP gagal'}`);
         }
@@ -83,6 +88,24 @@ export default function App() {
       .catch(() => {
         setWorkerOnline(false);
         setSyncNotice('Backend API / MCP belum merespons. Pastikan server aktif ("npm run dev" atau "npm start").');
+      })
+      .finally(() => setAuditBusy(false));
+  };
+
+  const handleClearAnomali = () => {
+    if (auditBusy) return;
+    setAuditBusy(true);
+    callWorker('/api/anomalies/clear', {})
+      .then((d) => {
+        setWorkerOnline(true);
+        if (d?.state) setSim(d.state);
+        setRoomFocus(null);
+        setSyncNotice('Data temuan anomali dibersihkan dari tampilan & storage.');
+      })
+      .catch(() => {
+        setSim((prev) => clearAnomalies(prev));
+        setRoomFocus(null);
+        setSyncNotice('Data temuan anomali dibersihkan.');
       })
       .finally(() => setAuditBusy(false));
   };
@@ -97,42 +120,55 @@ export default function App() {
         setWorkerOnline(true);
         if (data?.state) setSim(data.state);
         if (data?.integrations) setIntegrations(data.integrations);
+        if (data?.execution) setExecution(data.execution);
+        if (data?.ai) setAiSettings(data.ai);
       } catch {
         if (alive) setWorkerOnline(false);
       }
     };
     syncOnce();
+    fetch('/api/ai/settings')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((a) => {
+        if (!alive) return;
+        if (a?.ai) setAiSettings(a.ai);
+        if (Array.isArray(a?.models)) setAiModels(a.models);
+      })
+      .catch(() => undefined);
     fetch('/api/knowledge')
       .then((r) => (r.ok ? r.json() : null))
       .then((k) => {
         if (alive && k?.docs) setKnowledgeDocs(k.docs);
       })
       .catch(() => undefined);
-    const id = window.setInterval(syncOnce, 2000);
+    const pollMs = execution?.status === 'running' ? 1000 : 2000;
+    const id = window.setInterval(syncOnce, pollMs);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [p.lapse, p.rec]);
+  }, [p.lapse, p.rec, execution?.status]);
 
   useEffect(() => {
-    if (!autoPlay || !sim.enabled) return;
-    const id = window.setInterval(() => {
-      const cur = sim.tickets.find((x) => x.id === sim.activeTicketId);
-      if (!cur || cur.stage === 'done') {
-        setAutoPlay(false);
-        return;
-      }
-      if (workerOnline) {
-        callWorker('/api/advance', {})
-          .then((d) => d?.state && setSim(d.state))
-          .catch(() => setWorkerOnline(false));
-      } else {
-        setSim((prev) => advanceSimulation(prev, { time: hm(new Date()) }));
-      }
-    }, 4300);
-    return () => window.clearInterval(id);
-  }, [autoPlay, sim.enabled, sim.activeTicketId, sim.tickets, workerOnline]);
+    if (!aiOpen || p.lapse || p.rec) return;
+    let alive = true;
+    const syncQuota = () => {
+      fetch('/api/ai/settings?refresh=1')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((a) => {
+          if (!alive || !a) return;
+          if (a.ai) setAiSettings(a.ai);
+          if (Array.isArray(a.models)) setAiModels(a.models);
+        })
+        .catch(() => undefined);
+    };
+    syncQuota();
+    const id = window.setInterval(syncQuota, 8000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [aiOpen, p.lapse, p.rec]);
   const gantiGaya = (id: GayaId) => {
     setGaya(id);
     setPilihBuka(false);
@@ -168,8 +204,7 @@ export default function App() {
 
   const lapse = p.lapse ? lapseAt(t) : null;
   const time = lapse?.time ?? p.time ?? hm(now);
-  const quiet = (!sim.enabled || !sim.started) && !p.lapse && !p.rec;
-  const desks = applyWorkflowToDesks(officeDesks(isoDay(now), time, p.alwaysWork), sim, p.lapse || p.rec);
+  const desks = applyWorkflowToDesks(officeDesks(isoDay(now), time, p.alwaysWork), sim, p.lapse || p.rec, now.getTime());
   const simBoard = !p.lapse && !p.rec ? simulationBoard(sim) : null;
   const board = simBoard ?? missionBoard(desks);
   const night = isNight(time);
@@ -195,7 +230,7 @@ export default function App() {
             manual={p.rec}
             drive={drive}
             gaya={gaya}
-            handoff={sim.enabled && sim.started ? sim.handoff : null}
+            handoff={!p.lapse && !p.rec ? sim.handoff : null}
             cameraFocus={roomFocus ? { x: roomFocus.x, z: roomFocus.z, zoom: roomFocus.zoom } : null}
           />
         </Suspense>
@@ -205,7 +240,7 @@ export default function App() {
             <Tag
               key={d.desk.key}
               d={d}
-              quiet={quiet || (!p.lapse && !p.rec && sim.enabled && sim.started && d.doing.label === 'siap bertugas')}
+              quiet={!p.lapse && !p.rec && d.doing.activity === 'siaga'}
               spot={spotKey === d.desk.key}
               idle={d.doing.activity === 'siaga' ? idleAt(d.desk.key, t).spot : null}
               refFn={(el) => (el ? anchors.current.set(d.desk.key, el) : anchors.current.delete(d.desk.key))}
@@ -256,95 +291,126 @@ export default function App() {
         </div>
       )}
 
-      {!p.lapse && !p.rec && (
-        <aside className="ko-anomali" aria-label="Temuan Anomali PDAM">
-          <div className="ko-anomali-head">
-            <div className="ko-anomali-title">
-              <span className="ko-anomali-dot" />
-              <h2>Temuan Anomali</h2>
-              <span className="ko-anomali-total">{sim.anomalies.reduce((n, a) => n + a.count, 0)} kasus</span>
-            </div>
-            <button
-              type="button"
-              className="ko-anomali-toggle"
-              aria-expanded={anomaliOpen}
-              onClick={() => setAnomaliOpen((v) => !v)}
-            >
-              {anomaliOpen ? 'Tutup' : 'Lihat'}
-            </button>
-          </div>
-          {anomaliOpen && (
-            <div className="ko-anomali-body">
-              {sim.anomalies.length > 0 ? (
-                sim.anomalies.map((an) => {
-                  const route = getAnomalyRoomTarget(an.pdam, an.appKey);
-                  const isFocused = !!(route && roomFocus && roomFocus.pdam === route.pdam && roomFocus.appKey === route.appKey);
-                  return (
-                    <div
-                      key={an.id}
-                      className={`ko-anomali-batch${route ? ' clickable' : ''}${isFocused ? ' active' : ''}`}
-                      role={route ? 'button' : undefined}
-                      tabIndex={route ? 0 : undefined}
-                      onClick={route ? () => setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route)) : undefined}
-                      onKeyDown={
-                        route
-                          ? (e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route));
-                              }
-                            }
-                          : undefined
-                      }
-                    >
-                      <div className="ko-anomali-batch-head">
-                        <b>
-                          {an.id} · {an.pdam}
-                        </b>
-                        <span>
-                          {findApp(an.appKey).nama} · {an.reportedAt} → PM ({an.count})
-                        </span>
-                        {route ? (
-                          <small className="ko-anomali-route">
-                            {isFocused ? `✓ Sedang fokus di ${route.roomLabel} (klik untuk kembali)` : `📍 Klik menuju ${route.roomLabel}`}
-                          </small>
-                        ) : (
-                          <small className="ko-anomali-route muted">
-                            Rute ruangan baru aktif untuk PDAM Tirta Sukapura · Aplikasi Inventori
-                          </small>
-                        )}
-                      </div>
-                      <ul>
-                        {an.details.map((d, i) => (
-                          <li key={i} data-lvl={d.tingkat}>
-                            <div className="ko-anomali-row">
-                              <strong>{d.judul}</strong>
-                              <span className="ko-anomali-cnt">{d.jumlah} kasus</span>
-                            </div>
-                            <p>{d.rincian}</p>
-                            <small>Tabel: {d.tabel}</small>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  );
-                })
-              ) : (
-                <div className="ko-anomali-empty">
-                  <p>
-                    Belum ada laporan audit. Jadwal harian berjalan pukul 09:00 via <code>sp_simentor_anomali</code> &amp;{' '}
-                    <code>sp_simentor_anomali_detail</code>.
-                  </p>
-                  {syncNotice && <p className="ko-anomali-note">{syncNotice}</p>}
-                  <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={handleAuditAnomali}>
-                    {auditBusy ? '⏳ Menjalankan sp_simentor_anomali...' : '🔍 Audit SP Anomali 09:00'}
+      {!p.lapse && !p.rec && (() => {
+        const anomalyTotal = sim.anomalies.reduce((n, a) => n + a.count, 0);
+        const hasAuditBatch = sim.anomalies.length > 0;
+        const isCleanAudit = hasAuditBatch && anomalyTotal === 0;
+        return (
+          <aside className="ko-anomali" data-clean={isCleanAudit || undefined} aria-label="Temuan Anomali PDAM">
+            <div className="ko-anomali-head">
+              <div className="ko-anomali-title">
+                <span className="ko-anomali-dot" />
+                <h2>Temuan Anomali</h2>
+                <span className="ko-anomali-total">
+                  {isCleanAudit ? '✓ Aman · 0 kasus' : `${anomalyTotal} kasus`}
+                </span>
+              </div>
+              <div className="ko-anomali-actions">
+                {hasAuditBatch && (
+                  <button
+                    type="button"
+                    className="ko-anomali-clear"
+                    disabled={auditBusy}
+                    onClick={handleClearAnomali}
+                    title="Bersihkan daftar & storage hasil anomali"
+                  >
+                    Clear
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  className="ko-anomali-toggle"
+                  aria-expanded={anomaliOpen}
+                  onClick={() => setAnomaliOpen((v) => !v)}
+                >
+                  {anomaliOpen ? 'Tutup' : 'Lihat'}
+                </button>
+              </div>
             </div>
-          )}
-        </aside>
-      )}
+            {anomaliOpen && (
+              <div className="ko-anomali-body">
+                {hasAuditBatch ? (
+                  <>
+                    {sim.anomalies.map((an) => {
+                      const route = getAnomalyRoomTarget(an.pdam, an.appKey);
+                      const isFocused = !!(route && roomFocus && roomFocus.pdam === route.pdam && roomFocus.appKey === route.appKey);
+                      return (
+                        <div
+                          key={an.id}
+                          className={`ko-anomali-batch${route ? ' clickable' : ''}${isFocused ? ' active' : ''}`}
+                          role={route ? 'button' : undefined}
+                          tabIndex={route ? 0 : undefined}
+                          onClick={route ? () => setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route)) : undefined}
+                          onKeyDown={
+                            route
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route));
+                                  }
+                                }
+                              : undefined
+                          }
+                        >
+                          <div className="ko-anomali-batch-head">
+                            <b>
+                              {an.pdam} · {findApp(an.appKey).nama}
+                            </b>
+                            <span>
+                              Audit {an.reportedAt} WIB · Dilaporkan ke PM ·{' '}
+                              {an.count === 0 ? 'Semua 15 cek normal' : `${an.count} temuan perlu dicek`}
+                            </span>
+                            {route ? (
+                              <small className="ko-anomali-route">
+                                {isFocused ? `✓ Fokus di ${route.roomLabel} (klik untuk kembali)` : `📍 Klik kartu untuk sorot ${route.roomLabel}`}
+                              </small>
+                            ) : (
+                              <small className="ko-anomali-route muted">
+                                Rute ruangan baru aktif untuk PDAM Tirta Sukapura · Aplikasi Inventori
+                              </small>
+                            )}
+                          </div>
+                          <ul>
+                            {an.details.map((d, i) => (
+                              <li key={i} data-lvl={d.jumlah === 0 ? 'aman' : d.tingkat}>
+                                <div className="ko-anomali-row">
+                                  <strong>{d.judul}</strong>
+                                  <span className="ko-anomali-cnt">{d.jumlah === 0 ? 'Aman' : `${d.jumlah} data`}</span>
+                                </div>
+                                <p>{d.rincian}</p>
+                                <small>Bagian: {d.tabel}</small>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })}
+                    <div className="ko-anomali-footer">
+                      <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={handleAuditAnomali}>
+                        {auditBusy ? '⏳ Memeriksa...' : '↻ Audit Ulang'}
+                      </button>
+                      <button type="button" className="ko-anomali-clear-btn" disabled={auditBusy} onClick={handleClearAnomali}>
+                        🗑 Clear Data
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="ko-anomali-empty">
+                    <p>
+                      Belum ada laporan audit. Pengecekan otomatis berjalan setiap pukul <b>09:00 WIB</b> (15 aturan transaksi &amp; stok
+                      Inventori).
+                    </p>
+                    {syncNotice && <p className="ko-anomali-note">{syncNotice}</p>}
+                    <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={handleAuditAnomali}>
+                      {auditBusy ? '⏳ Memeriksa database...' : '🔍 Cek Anomali Sekarang'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+        );
+      })()}
 
       <aside className="ko-mini">
         <div className="ko-mini-head">
@@ -392,7 +458,7 @@ export default function App() {
             </div>
           ) : (
             <ul>
-              <li>Belum ada tiket task. Tambahkan lewat Simulasi Maintenance.</li>
+              <li>Belum ada tiket task. Tambahkan lewat panel Maintenance PDAM.</li>
             </ul>
           )
         ) : board.items.length > 0 ? (
@@ -405,7 +471,7 @@ export default function App() {
           </ul>
         ) : (
           <ul>
-            <li>Semua agen sedang santai. Buka Simulasi Maintenance untuk menjalankan task.</li>
+            <li>Semua agen sedang santai. Buka Maintenance PDAM untuk menjalankan task.</li>
           </ul>
         )}
         {board.metrics.length > 0 && (
@@ -420,125 +486,223 @@ export default function App() {
         )}
       </aside>
 
-      {!p.rec && (
-        <SimPanel
-          open={simOpen}
-          onToggleOpen={() => setSimOpen((o) => !o)}
-          state={sim}
-          autoPlay={autoPlay}
-          workerOnline={workerOnline}
-          integrations={integrations}
-          knowledgeDocs={knowledgeDocs}
-          syncNotice={syncNotice}
-          onSyncAmora={() => {
-            if (!workerOnline) {
-              setSyncNotice('Jalankan "npm run worker" atau "npm start" untuk koneksi Amora & MCP DB.');
-              return;
-            }
-            callWorker('/api/amora/sync', {})
-              .then((d) => {
-                if (d?.state) setSim(d.state);
-                setSyncNotice(d?.ok ? `Sync Amora selesai (${d.imported ?? 0} task baru).` : d?.reason ?? 'Sync Amora selesai.');
-              })
-              .catch((e) => setSyncNotice(`Sync Amora gagal: ${e instanceof Error ? e.message : 'Error'}`));
-          }}
-          onToggleAuto={() => {
-            if (workerOnline && (!sim.enabled || !sim.started)) {
-              callWorker('/api/advance', {})
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => {
-                const cur = s.tickets.find((x) => x.id === s.activeTicketId);
-                if (s.enabled && s.started) return s;
-                const next = { ...s, enabled: true, started: true };
-                return cur && !s.started ? advanceSimulation(next, { time: hm(now) }) : next;
-              });
-            }
-            setAutoPlay((a) => !a);
-          }}
-          onToggleEnabled={() => {
-            setAutoPlay(false);
-            if (workerOnline) {
-              callWorker('/api/toggle-enabled', { enabled: !sim.enabled })
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => setWorkerOnline(false));
-            } else {
-              setSim((s) => ({ ...s, enabled: !s.enabled, started: s.enabled ? false : s.started }));
-            }
-          }}
-          onSelectTicket={(id) => {
-            if (workerOnline) {
-              callWorker('/api/tickets/select', { id })
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => ({ ...s, enabled: true, activeTicketId: id }));
-            }
-          }}
-          onCreateTicket={(inp) => {
-            setAutoPlay(false);
-            if (workerOnline) {
-              callWorker('/api/tickets', inp)
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => createTicket(s, { ...inp, time: hm(now) }));
-            }
-          }}
-          onAdvance={(opts) => {
-            const payload = opts ?? {};
-            if (workerOnline) {
-              callWorker('/api/advance', payload)
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => advanceSimulation({ ...s, enabled: true }, { ...payload, time: hm(now) }));
-            }
-          }}
-          onConfirmDb={() => {
-            if (workerOnline) {
-              callWorker('/api/tickets/db-adjusted', {})
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => confirmDbAdjusted(s, undefined, hm(now)));
-            }
-          }}
-          onMergeBranch={(branch) => {
-            if (workerOnline) {
-              callWorker('/api/tickets/merge', { branch })
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => mergeTicketBranch(s, branch, hm(now)));
-            }
-          }}
-          onToggleNextBug={() => {
-            if (workerOnline) {
-              callWorker('/api/toggle-bug', {})
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim((s) => {
-                const cur = s.tickets.find((x) => x.id === s.activeTicketId);
-                return markNextQaFail({ ...s, enabled: true }, !(cur?.forceQaFail));
-              });
-            }
-          }}
-          onTriggerAnomali={handleAuditAnomali}
-          onReset={() => {
-            setAutoPlay(false);
-            if (workerOnline) {
-              callWorker('/api/reset', {})
-                .then((d) => d?.state && setSim(d.state))
-                .catch(() => undefined);
-            } else {
-              setSim({ ...createInitialSimState(), enabled: sim.enabled, started: false });
-            }
-          }}
-        />
-      )}
+      {!p.rec && (() => {
+        const openCount = sim.tickets.filter((tk) => tk.stage !== 'done').length;
+        const hasWork = openCount > 0 || sim.anomalies.some((a) => a.count > 0);
+        const curTicket = sim.tickets.find((tk) => tk.id === sim.activeTicketId) ?? sim.tickets[0] ?? null;
+        const curModelObj = aiModels.find((m) => m.id === aiSettings?.model);
+        const shortModel = curModelObj ? curModelObj.name : aiSettings?.model || 'Default AI';
+        const isClaude = (aiSettings?.model || '').toLowerCase().includes('claude');
+        const activeQuotaRow =
+          aiSettings?.quota?.find(
+            (q) =>
+              (isClaude ? q.group.toLowerCase().includes('claude') : q.group.toLowerCase().includes('gemini')) &&
+              q.window.toLowerCase().includes('five'),
+          ) ?? aiSettings?.quota?.[0];
+        const liveExtraTok = execution?.status === 'running' ? (execution.liveUsage?.total_tokens ?? 0) : 0;
+        const usedTok = (aiSettings?.daily?.totalTokens ?? 0) + liveExtraTok;
+        const pillQuota = activeQuotaRow
+          ? `${activeQuotaRow.remainingPct}%`
+          : `${Math.max(0, (aiSettings?.tokenBudget ?? 1_000_000) - usedTok).toLocaleString('id-ID')} sisa`;
+
+        const refreshAiQuota = () => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          fetch('/api/ai/settings?refresh=1')
+            .then((r) => r.json())
+            .then((a) => {
+              if (a?.ai) setAiSettings(a.ai);
+              if (Array.isArray(a?.models)) setAiModels(a.models);
+              setAiNotice('Daftar model & kuota live berhasil diperbarui.');
+            })
+            .catch(() => setAiNotice('Gagal memuat kuota AI dari backend.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const saveAiSettings = (patch: { model?: string; tokenBudget?: number; resetUsage?: boolean }) => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          callWorker('/api/ai/settings', patch)
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              setAiNotice(
+                patch.resetUsage
+                  ? 'Hitungan pengeluaran token di-reset.'
+                  : patch.model !== undefined
+                    ? `Model diubah ke ${patch.model || 'Default CLI'}.`
+                    : 'Limit token harian diperbarui.',
+              );
+            })
+            .catch(() => setAiNotice('Gagal menyimpan pengaturan AI.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        return (
+          <div className="ko-right-dock">
+            <div className="ko-right-pills">
+              <button
+                type="button"
+                className={`ko-sim-toggle ko-ai-toggle${aiOpen ? ' is-open' : ''}`}
+                aria-expanded={aiOpen}
+                onClick={() => {
+                  const next = !aiOpen;
+                  setAiOpen(next);
+                  if (next) setSimOpen(false);
+                }}
+              >
+                <span>🤖</span>
+                Setting AI
+                <small>
+                  {shortModel} · {pillQuota} · {usedTok.toLocaleString('id-ID')} tok
+                </small>
+              </button>
+
+              <button
+                type="button"
+                className={`ko-sim-toggle${simOpen ? ' is-open' : ''}`}
+                aria-expanded={simOpen}
+                onClick={() => {
+                  const next = !simOpen;
+                  setSimOpen(next);
+                  if (next) setAiOpen(false);
+                }}
+              >
+                <span className={`ko-sim-led${hasWork ? ' on' : ''}`} />
+                Maintenance PDAM
+                {curTicket && curTicket.stage !== 'done' && <small>{curTicket.id} · {STAGE_INFO[curTicket.stage].title}</small>}
+              </button>
+            </div>
+
+            <AiSettingCard
+              open={aiOpen}
+              ai={aiSettings}
+              models={aiModels}
+              liveTicketId={execution?.status === 'running' ? execution.runningTicketId : null}
+              liveUsage={execution?.status === 'running' ? execution.liveUsage : null}
+              busy={aiBusy}
+              notice={aiNotice}
+              onRefreshQuota={refreshAiQuota}
+              onSaveSettings={saveAiSettings}
+            />
+
+            <SimPanel
+              open={simOpen}
+              hideToggle
+              onToggleOpen={() => setSimOpen((o) => !o)}
+              state={sim}
+              workerOnline={workerOnline}
+              integrations={integrations}
+              execution={execution}
+              knowledgeDocs={knowledgeDocs}
+              syncNotice={syncNotice}
+              onSyncAmora={() => {
+                if (!workerOnline) {
+                  setSyncNotice('Jalankan "npm run dev" atau "npm start" untuk koneksi Amora & MCP DB.');
+                  return;
+                }
+                callWorker('/api/amora/sync', {})
+                  .then((d) => {
+                    if (d?.state) setSim(d.state);
+                    setSyncNotice(d?.ok ? `Sync Amora selesai (${d.imported ?? 0} task baru).` : d?.reason ?? 'Sync Amora selesai.');
+                  })
+                  .catch((e) => setSyncNotice(`Sync Amora gagal: ${e instanceof Error ? e.message : 'Error'}`));
+              }}
+              onSelectTicket={(id) => {
+                if (workerOnline) {
+                  callWorker('/api/tickets/select', { id })
+                    .then((d) => d?.state && setSim(d.state))
+                    .catch(() => undefined);
+                } else {
+                  setSim((s) => ({ ...s, enabled: true, activeTicketId: id }));
+                }
+              }}
+              onCreateTicket={(inp) => {
+                if (workerOnline) {
+                  callWorker('/api/tickets', inp)
+                    .then((d) => d?.state && setSim(d.state))
+                    .catch(() => undefined);
+                } else {
+                  setSim((s) => createTicket(s, { ...inp, time: hm(now) }));
+                }
+              }}
+              onExecuteTicket={(ticketId) => {
+                callWorker('/api/tickets/execute', { ticketId })
+                  .then((d) => {
+                    setWorkerOnline(true);
+                    if (d?.state) setSim(d.state);
+                    if (d?.execution) setExecution(d.execution);
+                  })
+                  .catch(() => {
+                    setWorkerOnline(false);
+                    setExecution({
+                      status: 'error',
+                      runningTicketId: null,
+                      lastTicketId: ticketId,
+                      startedAt: null,
+                      finishedAt: Date.now(),
+                      lastMessage: 'Backend API tidak merespons. Pastikan server aktif ("npm run dev" atau "npm start").',
+                      conversationId: null,
+                      feed: [],
+                      repo: null,
+                    });
+                  });
+              }}
+              onStopExecution={() => {
+                callWorker('/api/tickets/execute/stop', {})
+                  .then((d) => {
+                    if (d?.state) setSim(d.state);
+                    if (d?.execution) setExecution(d.execution);
+                  })
+                  .catch(() => undefined);
+              }}
+              onClarifyTicket={(ticketId, title) => {
+                callWorker('/api/tickets/clarify', { ticketId, title })
+                  .then((d) => {
+                    if (d?.state) setSim(d.state);
+                    return callWorker('/api/tickets/execute', { ticketId });
+                  })
+                  .then((d) => {
+                    if (d?.state) setSim(d.state);
+                    if (d?.execution) setExecution(d.execution);
+                  })
+                  .catch(() => undefined);
+              }}
+              onConfirmDb={() => {
+                if (workerOnline) {
+                  callWorker('/api/tickets/db-adjusted', {})
+                    .then((d) => d?.state && setSim(d.state))
+                    .catch(() => undefined);
+                } else {
+                  setSim((s) => confirmDbAdjusted(s, undefined, hm(now)));
+                }
+              }}
+              onMergeBranch={(branch) => {
+                if (workerOnline) {
+                  callWorker('/api/tickets/merge', { branch })
+                    .then((d) => d?.state && setSim(d.state))
+                    .catch(() => undefined);
+                } else {
+                  setSim((s) => mergeTicketBranch(s, branch, hm(now)));
+                }
+              }}
+              onTriggerAnomali={handleAuditAnomali}
+              onReset={() => {
+                if (workerOnline) {
+                  callWorker('/api/tickets/execute/stop', {})
+                    .then(() => callWorker('/api/reset', {}))
+                    .then((d) => {
+                      if (d?.state) setSim(d.state);
+                      setExecution(null);
+                    })
+                    .catch(() => undefined);
+                } else {
+                  setSim(createInitialSimState());
+                }
+              }}
+            />
+          </div>
+        );
+      })()}
 
       {TAMPIL_PEMILIH_GAYA && !p.rec && (
         <nav className="ko-gaya" aria-label="Gaya 3D">
@@ -562,12 +726,13 @@ export default function App() {
 
       {open && (() => {
         const liveOpen = desks.find((d) => d.desk.key === open.desk.key) ?? open;
-        const activeTicket = !p.lapse && !p.rec && sim.enabled && sim.started
+        const activeTicket = !p.lapse && !p.rec
           ? (sim.tickets.find((t) => t.id === sim.activeTicketId) ?? sim.tickets[0] ?? null)
           : null;
         const showTaskDetail =
           activeTicket &&
-          (STAGE_INFO[activeTicket.stage].owner === liveOpen.desk.key || (liveOpen.desk.key === 'pm' && activeTicket.stage === 'done'));
+          activeTicket.stage !== 'done' &&
+          STAGE_INFO[activeTicket.stage].owner === liveOpen.desk.key;
         return (
           <div className="ko-sheet" role="dialog" aria-label={liveOpen.agen.nama} onClick={() => setOpen(null)}>
             <div className="ko-sheet-in" onClick={(e) => e.stopPropagation()}>

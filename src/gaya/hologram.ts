@@ -68,8 +68,9 @@ export const hologram: PembangunGaya = {
       kabut: ['#03060d', '#03060d'],
       dunia: ({ kantor, K, pasang }) => {
         const Y = -0.65;
-        // Lantai grid cyan di dalam kantor + grid luas redup di luar.
+        // Lantai grid cyan 22m × 17m tepat di dalam kantor + grid luas redup di luar.
         const kisi = new GridHelper(24, 48, CYAN, '#0e4a5e');
+        kisi.scale.set(22 / 24, 1, 17 / 24);
         kisi.position.set(0, 0.03, 0);
         const luas = new GridHelper(140, 70, '#0b3a4a', '#0a2233');
         luas.position.y = Y - 0.02;

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   advanceSimulation,
+  clarifyTicket,
+  clearAnomalies,
   confirmDbAdjusted,
   createInitialSimState,
   createTicket,
@@ -51,8 +53,21 @@ export function createWorkflowStore(rootDir, customStateFile) {
     toggleEnabled: (val) => save({ ...state, enabled: val ?? !state.enabled, started: (val ?? !state.enabled) ? state.started : false }),
     selectTicket: (id) => save({ ...state, enabled: true, activeTicketId: id }),
     addTicket: (input) => save(createTicket(state, { ...input, time: input.time || hmNow() })),
+    clarify: (opts = {}) => save(clarifyTicket(state, { ...opts, time: opts.time || hmNow() })),
     advance: (opts = {}) =>
-      save(advanceSimulation({ ...state, enabled: true }, { failQa: opts.failQa, rejectPm: opts.rejectPm, time: opts.time || hmNow() })),
+      save(
+        advanceSimulation(
+          { ...state, enabled: true },
+          {
+            ticketId: opts.ticketId,
+            failQa: opts.failQa,
+            rejectPm: opts.rejectPm,
+            reason: opts.reason,
+            summary: opts.summary,
+            time: opts.time || hmNow(),
+          },
+        ),
+      ),
     togglePmReject: () => {
       const cur = state.tickets.find((x) => x.id === state.activeTicketId);
       return save(markNextPmReject({ ...state, enabled: true }, !(cur?.forcePmReject)));
@@ -64,6 +79,7 @@ export function createWorkflowStore(rootDir, customStateFile) {
       return save(markNextQaFail({ ...state, enabled: true }, !(cur?.forceQaFail)));
     },
     auditAnomalies: (opts = {}) => save(triggerAnomaliReport(state, opts)),
+    clearAnomalies: () => save(clearAnomalies(state)),
     reset: () => save({ ...createInitialSimState(), enabled: state.enabled, started: false }),
   };
 }

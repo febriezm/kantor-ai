@@ -28,13 +28,13 @@ export const pecellele: PembangunGaya = {
         const P = perabot(s, c, X.kuas, true);
         P.terang('#e8f0ff', '#3a2a30', 1.3);
         tanahJalan(c, P, X.aspal('#30333c'), X.paving(['#6e6a64', '#77736c', '#625f59']), '#2a2a2a', '#f2efe2');
-        // Rangka tenda + spanduk lukis besar di atas dinding belakang.
+        // Rangka tenda + spanduk lukis besar di atas dinding belakang (bebas di atas dinding 3.45m).
         const tp = P.M('#ffffff', { map: X.terpal('#e8742a', '#f4f0e6') });
         for (const x of [-11.4, -3.8, 3.8, 11.4]) {
-          P.T(0.06, 0.06, 5.6, '#c0c4c8', x, Y + 2.8, -8.85);
+          P.T(0.06, 0.06, 6.4, '#c0c4c8', x, Y + 3.2, -8.85);
           P.T(0.06, 0.06, 3.9, '#c0c4c8', x, Y + 1.95 + 0.65, 8.85);
         }
-        P.B(23.2, 0.06, 2.6, tp, 0, 5.0, -9.7).rotation.x = -0.35;
+        P.B(23.2, 0.06, 2.6, tp, 0, 5.55, -9.7).rotation.x = -0.35;
         P.B(23, 0.08, 0.08, '#c0c4c8', 0, 3.35, 8.85);
         const sp = spanduk(
           s,
@@ -47,7 +47,7 @@ export const pecellele: PembangunGaya = {
           1536,
           320,
         );
-        P.P(21.4, 2.6, sp, 0, 4.25, -8.62, 0, false);
+        P.P(21.4, 2.5, sp, 0, 4.82, -8.62, 0, false);
         // Gambar lele & ayam di spanduk sisi kiri (lukisan sederhana).
         P.P(8.2, 2.4, spanduk(s, [{ t: 'LELE', c: '#3a5a2a', f: 'bold 120px Impact' }, { t: 'ayam · bebek · cumi', c: '#a02a1a', f: 'bold 48px Georgia' }], '#fff4dc', '#3a5a2a', 512, 256), -11.25, 1.6, 0, Math.PI / 2, false);
         // Meja panjang & bangku plastik di trotoar depan tenda.

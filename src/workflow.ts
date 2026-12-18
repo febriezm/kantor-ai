@@ -115,9 +115,25 @@ export const APP_CATALOG: readonly AppCatalogItem[] = [
     repoPath: 'c:/laragon/www/dev-inventori-sukapura',
     gitRepo: 'https://git.aurorasystem.co.id/tirta-sukapura/inventori.git',
     mcpDb: 'db_inventori_sukapura',
-    modulUtama: ['Master (Barang, Satker, Paket)', 'Pengadaan (DPB, PO, LPB)', 'Pengeluaran (BPB, BKP Cabang)', 'Opname, Retur & Kartu Barang'],
-    tabelKunci: ['master_barang', 'simentor_stok', 'simentor_opname_detail', 'simentor_bpb_realisasi', 'simentor_lpb_detail'],
-    ringkasanKnowledge: 'PHP 8.4 + Phalcon 5 (Volt). Router app/routes/main.php & anotasi @routeGroup; Model pakai setSource + LoggableModelTrait.',
+    modulUtama: [
+      'Master (Barang, Jenis, Kategori, Keperluan, Paket, Satker, Supplier, Watermeter)',
+      'Pengadaan (DPB, PO/SPK, PO Gantung, LPB, Verifikasi)',
+      'Pengeluaran (BKP Cabang/Kimia/Lainnya, BKB SL, SPK RAB, BPB, BPPB, Verifikasi)',
+      'Transaksi Lain (Opname, Retur, Barang Rusak, Barang Bekas, Verifikasi)',
+      'Laporan (Stok, Kartu Barang, Pengadaan, Pengeluaran, Pemakaian, Belum Dipakai, Rekap Keperluan, Daftar OP)',
+      'Penandatanganan, Setting & Auth (User, Role, Otoritas, TTD Digital, Sync Simpel, Publicuser QR)',
+    ],
+    tabelKunci: [
+      'master_barang, master_paket, master_paket_detail, master_satker, master_rekanan, ref_water_meter',
+      'simentor_stok, simentor_dpb, simentor_po, simentor_po_gantung, simentor_lpb (+ _detail)',
+      'simentor_bkp_cabang, simentor_bkb_sl, simentor_spk_rab, simentor_bpb, simentor_bpb_realisasi (+ _detail)',
+      'simentor_opname, simentor_retur, simentor_barang_rusak, simentor_barang_bekas (+ _detail)',
+      'simentor_ttd, simentor_ttd_log, simentor_setting_ttd, pelanggan_rkp, calon_pelanggan_temporary, survey_temporary',
+      'system_user, system_role, system_menu, system_menu_otorisasi, system_log_akses',
+      'vw_barang_get_data, vw_dpb_detail, vw_po_detail, vw_lpb_detail, vw_datatable_ttd_* (47 View)',
+      'func_stok_barang, sp_generate_nomor_*, sp_rekap_stok_bulanan_kategori, sp_lap_simentor_kartu_barang, sp_simentor_anomali (53 Routine)',
+    ],
+    ringkasanKnowledge: 'SIMENTOR — PHP 8.4 + Phalcon 5 (Volt). Prefix /panel + @routeGroup; BaseController, BaseModel + LoggableModelTrait; 3 koneksi DB (main, kepegawaian, simpel).',
   },
 ];
 
@@ -171,8 +187,8 @@ export const findApp = (appKey: string) => APP_CATALOG.find((a) => a.key === app
 
 export function createInitialSimState(): WorkflowSimState {
   return {
-    enabled: false,
-    started: false,
+    enabled: true,
+    started: true,
     seq: 101,
     activeTicketId: null,
     tickets: [],
@@ -228,7 +244,7 @@ export function createTicket(
   return {
     ...state,
     enabled: true,
-    started: false,
+    started: true,
     seq: state.seq + 1,
     activeTicketId: id,
     tickets: [ticket, ...state.tickets],
@@ -245,6 +261,39 @@ export function createTicket(
       ...state.logs,
     ].slice(0, 30),
     handoff: { from: 'pm', to: 'pm', color: COLOR_MAP.pm!, label: `${id}: Analisis PM`, ts: Date.now() },
+  };
+}
+
+export function clarifyTicket(
+  state: WorkflowSimState,
+  input: { ticketId?: string; title?: string; time?: string },
+): WorkflowSimState {
+  const targetId = input.ticketId ?? state.activeTicketId;
+  const cur = state.tickets.find((t) => t.id === targetId);
+  if (!cur) return state;
+  const nextTitle = input.title?.trim() || cur.title;
+  const time = input.time ?? cur.createdAt;
+  return {
+    ...state,
+    enabled: true,
+    started: true,
+    activeTicketId: cur.id,
+    tickets: state.tickets.map((t) =>
+      t.id === cur.id ? { ...t, title: nextTitle, stage: 'intake_pm', forcePmReject: false } : t,
+    ),
+    logs: [
+      {
+        id: `log-clarify-${Date.now()}-${state.logs.length + 1}`,
+        time,
+        stepNo: '1',
+        from: 'pm',
+        to: 'pm',
+        message: `Task ${cur.id} diperbaiki/diperjelas user ("${nextTitle}") & dikirim ulang ke PM.`,
+        kind: 'info' as const,
+      },
+      ...state.logs,
+    ].slice(0, 30),
+    handoff: { from: 'pm', to: 'pm', color: COLOR_MAP.pm!, label: `${cur.id}: Analisis Ulang PM`, ts: Date.now() },
   };
 }
 
@@ -313,8 +362,12 @@ export function markNextQaFail(state: WorkflowSimState, fail = true): WorkflowSi
   };
 }
 
-export function advanceSimulation(state: WorkflowSimState, opts?: { failQa?: boolean; rejectPm?: boolean; time?: string }): WorkflowSimState {
-  const idx = state.tickets.findIndex((t) => t.id === state.activeTicketId);
+export function advanceSimulation(
+  state: WorkflowSimState,
+  opts?: { ticketId?: string; failQa?: boolean; rejectPm?: boolean; reason?: string; summary?: string; time?: string },
+): WorkflowSimState {
+  const targetId = opts?.ticketId ?? state.activeTicketId;
+  const idx = state.tickets.findIndex((t) => t.id === targetId);
   if (idx < 0) return state;
   const cur = state.tickets[idx]!;
   if (cur.stage === 'done') return state;
@@ -343,13 +396,15 @@ export function advanceSimulation(state: WorkflowSimState, opts?: { failQa?: boo
       nextStage = 'pm_clarify';
       pmClarifyCount += 1;
       forcePmReject = false;
-      const note = `Klarifikasi PM #${pmClarifyCount}: detail kasus & langkah reproduksi di ${app.nama} belum jelas, dikembalikan ke Amora untuk dilengkapi.`;
+      const note =
+        opts?.reason?.trim() ||
+        `Klarifikasi PM #${pmClarifyCount}: detail kasus & langkah reproduksi di ${app.nama} belum cukup jelas, dikembalikan untuk dilengkapi.`;
       pmNotes.push(note);
       stepNo = '1b';
       from = 'pm';
       to = 'pm';
       kind = 'rework';
-      logMsg = `PM belum memahami ${cur.id} dan mengembalikan task ke Amora (${note})`;
+      logMsg = `PM belum memahami ${cur.id} dan mengembalikan task ke user (${note})`;
     } else {
       nextStage = 'mapping_pm';
       stepNo = '2';
@@ -421,7 +476,9 @@ export function advanceSimulation(state: WorkflowSimState, opts?: { failQa?: boo
     }
   } else if (cur.stage === 'tech_doc') {
     nextStage = 'pm_approve';
-    reportSummary = `Laporan Selesai ${cur.id}: Perbaikan ${cur.kind.toUpperCase()} "${cur.title}" (${cur.pdam} - ${app.nama}, branch ${devBranch ?? '-'}) lolos QA (${reworkCount}x revisi) & terdokumentasi di ${app.knowledgeFile}.`;
+    reportSummary =
+      opts?.summary?.trim() ||
+      `Laporan Selesai ${cur.id}: Perbaikan ${cur.kind.toUpperCase()} "${cur.title}" (${cur.pdam} - ${app.nama}, branch ${devBranch ?? '-'}) lolos QA (${reworkCount}x revisi) & terdokumentasi di ${app.knowledgeFile}.`;
     stepNo = '8';
     from = 'techwriter';
     to = 'pm';
@@ -483,9 +540,9 @@ export function triggerAnomaliReport(
       ? opts.details
       : [
           {
-            judul: 'Audit sp_simentor_anomali Normal (0 Anomali)',
-            rincian: `Belum ada temuan anomali dari sp_simentor_anomali (${pdam} · ${app.nama}).`,
-            tabel: 'sp_simentor_anomali',
+            judul: 'Database Aman — Tidak Ada Anomali',
+            rincian: `Seluruh 15 pengecekan transaksi & stok (${pdam} · ${app.nama}) dalam kondisi normal.`,
+            tabel: 'Audit 09:00 · sp_simentor_anomali',
             jumlah: 0,
             tingkat: 'sedang' as const,
           },
@@ -495,8 +552,9 @@ export function triggerAnomaliReport(
   const summary =
     opts?.summary?.trim() ||
     `${rawDetails.map((d) => `${d.jumlah} ${d.judul.toLowerCase()}`).join(' & ')} (${pdam} · ${app.nama}).`;
+  const existingRest = state.anomalies.filter((a) => !(a.pdam === pdam && a.appKey === app.key));
   const finding: AnomalyFinding = {
-    id: `ANM-${String(900 + state.anomalies.length)}`,
+    id: `ANM-${String(900 + existingRest.length)}`,
     pdam,
     appKey: app.key,
     summary,
@@ -508,10 +566,11 @@ export function triggerAnomaliReport(
     ...state,
     enabled: true,
     started: true,
-    anomalies: [finding, ...state.anomalies].slice(0, 12),
+    // Simpan hanya hasil audit terbaru per PDAM + aplikasi agar storage state.json tetap ringan.
+    anomalies: [finding, ...existingRest].slice(0, 6),
     logs: [
       {
-        id: `log-anm-${state.anomalies.length + 1}`,
+        id: `log-anm-${Date.now()}`,
         time: '09:00',
         stepNo: '10',
         from: 'anomali',
@@ -519,140 +578,173 @@ export function triggerAnomaliReport(
         message: `[Audit Harian 09:00] Agen Anomali melaporkan ${count} temuan (${pdam} · ${app.nama}) ke PM.`,
         kind: 'anomali' as const,
       },
-      ...state.logs,
-    ].slice(0, 30),
+      ...state.logs.filter((l) => l.kind !== 'anomali'),
+    ].slice(0, 20),
     handoff: { from: 'anomali', to: 'pm', color: COLOR_MAP.anomali!, label: `Laporan Anomali 09:00 → PM`, ts: Date.now() },
   };
 }
 
-export function applyWorkflowToDesks(baseDesks: readonly DeskState[], state: WorkflowSimState, preserveSchedule = false): DeskState[] {
-  const standbyDesk = (d: DeskState): DeskState => ({
+export function clearAnomalies(state: WorkflowSimState): WorkflowSimState {
+  return {
+    ...state,
+    anomalies: [],
+    logs: state.logs.filter((l) => l.kind !== 'anomali'),
+    handoff: state.handoff?.from === 'anomali' ? null : state.handoff,
+  };
+}
+
+export function applyWorkflowToDesks(
+  baseDesks: readonly DeskState[],
+  state: WorkflowSimState,
+  preserveSchedule = false,
+  nowMs = Date.now(),
+): DeskState[] {
+  if (preserveSchedule) return [...baseDesks];
+
+  const chillDesk = (d: DeskState): DeskState => ({
     ...d,
-    doing: { activity: 'kerja', label: 'siap bertugas' },
+    doing: { activity: 'siaga', label: 'santai' },
     bubble: null,
     waiting: [],
     urgent: [],
   });
-  if (!state.enabled) {
-    if (preserveSchedule) return [...baseDesks];
-    return baseDesks.map((d) => ({
-      ...d,
-      doing: { activity: 'siaga', label: 'santai' },
-      bubble: null,
-      waiting: [],
-      urgent: [],
-    }));
-  }
-  if (!state.started) return baseDesks.map(standbyDesk);
+
   const active = state.tickets.find((t) => t.id === state.activeTicketId) ?? state.tickets[0] ?? null;
-  const latestAnomali = state.anomalies[0] ?? null;
   const openTickets = state.tickets.filter((t) => t.stage !== 'done');
-  const isAnomaliHandoff = state.handoff?.from === 'anomali' && state.handoff?.to === 'pm';
+  const unresolvedAnoms = state.anomalies.filter((a) => a.count > 0);
+  const latestAnomali = state.anomalies[0] ?? null;
+  const isRecentAnomaliHandoff =
+    state.handoff?.from === 'anomali' &&
+    state.handoff?.to === 'pm' &&
+    Math.abs(nowMs - state.handoff.ts) < 6000;
+
+  // Tiap actor otomatis menuju mejanya bila ada task/anomali untuk rolenya, dan bebas (santai) setelah selesai.
+  const ticketForRole = (roleKey: string): MaintenanceTicket | null => {
+    if (active && active.stage !== 'done' && STAGE_INFO[active.stage].owner === roleKey) return active;
+    return openTickets.find((t) => STAGE_INFO[t.stage].owner === roleKey) ?? null;
+  };
 
   return baseDesks.map((d) => {
     const key = d.desk.key;
-    if (isAnomaliHandoff) {
-      if (key === 'anomali' && latestAnomali) {
+
+    if (key === 'anomali') {
+      if (isRecentAnomaliHandoff && latestAnomali) {
         return {
           ...d,
           doing: { activity: 'kerja', label: `lapor ${latestAnomali.count} anomali ke PM` },
           bubble: `Melaporkan ${latestAnomali.count} temuan anomali ${latestAnomali.pdam} (audit 09:00) ke PM.`,
           waiting: [`Sampaikan ${latestAnomali.count} temuan ${latestAnomali.pdam} (${findApp(latestAnomali.appKey).nama}) ke PM`],
-          urgent: latestAnomali.count >= 10 ? [`${latestAnomali.count} anomali butuh atensi PM`] : [],
+          urgent: latestAnomali.count > 0 ? [`${latestAnomali.count} temuan anomali belum selesai`] : [],
         };
       }
-      if (key === 'pm' && latestAnomali) {
+      if (unresolvedAnoms.length > 0) {
+        const totalUnresolved = unresolvedAnoms.reduce((n, a) => n + a.count, 0);
+        const primary = unresolvedAnoms[0]!;
+        const unresolvedItems = primary.details.filter((x) => x.jumlah > 0);
+        const preview = unresolvedItems.map((x) => `${x.judul} (${x.jumlah})`).slice(0, 2).join(', ');
+        return {
+          ...d,
+          doing: { activity: 'kerja', label: `kawal ${totalUnresolved} anomali` },
+          bubble: `Menunggu penyelesaian ${totalUnresolved} temuan anomali ${primary.pdam}: ${preview || primary.summary}.`,
+          waiting: unresolvedItems.length ? unresolvedItems.map((x) => `${x.judul} (${x.jumlah} data)`) : [primary.summary],
+          urgent: [`${totalUnresolved} temuan anomali belum selesai`],
+        };
+      }
+      return chillDesk(d);
+    }
+
+    if (key === 'pm') {
+      if (isRecentAnomaliHandoff && latestAnomali) {
         return {
           ...d,
           doing: { activity: 'laporan', label: `terima audit ${latestAnomali.pdam}` },
           bubble: `Menerima laporan ${latestAnomali.count} anomali ${latestAnomali.pdam} dari agen Anomali.`,
-          waiting: [`Tindak lanjuti ${latestAnomali.count} anomali ${latestAnomali.pdam}`],
+          waiting: latestAnomali.count > 0 ? [`Tindak lanjuti ${latestAnomali.count} anomali ${latestAnomali.pdam}`] : [],
           urgent: [],
         };
       }
-      return standbyDesk(d);
-    }
-    if (!active) return standbyDesk(d);
-    const app = findApp(active.appKey);
-    const info = STAGE_INFO[active.stage];
-    const isOwner = active.stage !== 'done' && info.owner === key;
-
-    if (key === 'pm') {
-      if (!isOwner && active.stage !== 'done') return standbyDesk(d);
-      const waiting =
-        active.stage === 'done'
-          ? []
-          : openTickets.slice(0, 3).map((t) => `${t.id} — ${t.title} (${t.pdam})`);
+      const tk = ticketForRole('pm');
+      if (!tk) return chillDesk(d);
+      const app = findApp(tk.appKey);
+      const info = STAGE_INFO[tk.stage];
+      const pmWaiting = openTickets
+        .filter((t) => STAGE_INFO[t.stage].owner === 'pm')
+        .slice(0, 3)
+        .map((t) => `${t.id} — ${t.title} (${t.pdam})`);
       const pmBubble =
-        active.stage === 'done'
-          ? `Task ${active.id} (${active.pdam} · ${app.nama}) selesai; branch ${active.devBranch ?? 'baru'} siap di-merge oleh kita.`
-          : active.stage === 'pm_clarify'
-            ? `Task ${active.id} belum cukup jelas — dikembalikan ke Amora untuk klarifikasi sebelum dikerjakan.`
-            : active.stage === 'intake_pm'
-              ? `Menganalisis pemahaman task ${active.id} (${active.pdam} · ${app.nama}): "${active.title}".`
-              : active.stage === 'mapping_pm'
-                ? `Sudah paham isi ${active.id} — memetakan & menugaskan ke Developer (${app.gitRepo}).`
-                : `Menyetujui laporan ${active.id} dari Technical Writer & menutup task di Amora.`;
+        tk.stage === 'pm_clarify'
+          ? `Task ${tk.id} belum cukup jelas — dikembalikan ke Amora untuk klarifikasi sebelum dikerjakan.`
+          : tk.stage === 'intake_pm'
+            ? `Menganalisis pemahaman task ${tk.id} (${tk.pdam} · ${app.nama}): "${tk.title}".`
+            : tk.stage === 'mapping_pm'
+              ? `Sudah paham isi ${tk.id} — memetakan & menugaskan ke Developer (${app.gitRepo}).`
+              : `Menyetujui laporan ${tk.id} dari Technical Writer & menutup task di Amora.`;
       return {
         ...d,
-        doing: { activity: active.stage === 'pm_approve' ? 'laporan' : 'kerja', label: `${info.deskLabel} (${active.id})` },
+        doing: { activity: tk.stage === 'pm_approve' ? 'laporan' : 'kerja', label: `${info.deskLabel} (${tk.id})` },
         bubble: pmBubble,
-        waiting,
-        urgent: active.stage === 'pm_clarify' ? [`Butuh klarifikasi Amora pada ${active.id}`] : [],
+        waiting: pmWaiting,
+        urgent: tk.stage === 'pm_clarify' ? [`Butuh klarifikasi Amora pada ${tk.id}`] : [],
       };
     }
 
     if (key === 'developer') {
-      if (!isOwner) return standbyDesk(d);
-      const isRework = active.stage === 'qa_rework';
-      const waitDb = active.requiresDbWrite && !active.dbAdjustedByUser;
+      const tk = ticketForRole('developer');
+      if (!tk) return chillDesk(d);
+      const app = findApp(tk.appKey);
+      const isRework = tk.stage === 'qa_rework';
+      const waitDb = tk.requiresDbWrite && !tk.dbAdjustedByUser;
       return {
         ...d,
         doing: {
           activity: 'kerja',
-          label: waitDb ? `tunggu DB manual (${active.id})` : isRework ? `revisi #${active.reworkCount} (${active.id})` : `branch ${active.devBranch ?? active.id}`,
+          label: waitDb ? `tunggu DB manual (${tk.id})` : isRework ? `revisi #${tk.reworkCount} (${tk.id})` : `branch ${tk.devBranch ?? tk.id}`,
         },
         bubble: waitDb
-          ? `Hanya Read DB (${app.mcpDb}) pada ${active.id} — menunggu kita menyesuaikan perubahan database secara manual.`
+          ? `Hanya Read DB (${app.mcpDb}) pada ${tk.id} — menunggu kita menyesuaikan perubahan database secara manual.`
           : isRework
-            ? `Memperbaiki revisi #${active.reworkCount} di branch ${active.devBranch ?? 'baru'}: ${active.qaNotes[active.qaNotes.length - 1] ?? active.title}.`
-            : `Buka branch ${active.devBranch ?? 'baru'}, baca Git (${app.knowledgeFile}) + Read MCP ${app.mcpDb} untuk "${active.title}".`,
+            ? `Memperbaiki revisi #${tk.reworkCount} di branch ${tk.devBranch ?? 'baru'}: ${tk.qaNotes[tk.qaNotes.length - 1] ?? tk.title}.`
+            : `Buka branch ${tk.devBranch ?? 'baru'}, baca Git (${app.knowledgeFile}) + Read MCP ${app.mcpDb} untuk "${tk.title}".`,
         waiting: [
           waitDb
-            ? `Tunggu kita menyesuaikan DB ${app.mcpDb} untuk ${active.id}`
-            : `Selesaikan perbaikan ${active.id} pada branch ${active.devBranch ?? 'baru'}`,
+            ? `Tunggu kita menyesuaikan DB ${app.mcpDb} untuk ${tk.id}`
+            : `Selesaikan perbaikan ${tk.id} pada branch ${tk.devBranch ?? 'baru'}`,
         ],
         urgent: waitDb
-          ? [`Developer Read-Only DB: ${active.id} butuh penyesuaian DB oleh kita`]
+          ? [`Developer Read-Only DB: ${tk.id} butuh penyesuaian DB oleh kita`]
           : isRework
-            ? [`Revisi bug QA #${active.reworkCount} pada ${active.id}`]
+            ? [`Revisi bug QA #${tk.reworkCount} pada ${tk.id}`]
             : [],
       };
     }
 
     if (key === 'tester') {
-      if (!isOwner) return standbyDesk(d);
+      const tk = ticketForRole('tester');
+      if (!tk) return chillDesk(d);
+      const app = findApp(tk.appKey);
       return {
         ...d,
-        doing: { activity: 'kerja', label: `uji QA (${active.id})` },
-        bubble: `Menguji branch ${active.devBranch ?? 'baru'} (${active.pdam} · ${app.nama}) berbekal Git knowledge & MCP ${app.mcpDb}.`,
-        waiting: [`Verifikasi kelayakan & skenario uji ${active.id}`],
+        doing: { activity: 'kerja', label: `uji QA (${tk.id})` },
+        bubble: `Menguji branch ${tk.devBranch ?? 'baru'} (${tk.pdam} · ${app.nama}) berbekal Git knowledge & MCP ${app.mcpDb}.`,
+        waiting: [`Verifikasi kelayakan & skenario uji ${tk.id}`],
         urgent: [],
       };
     }
 
     if (key === 'techwriter') {
-      if (!isOwner) return standbyDesk(d);
+      const tk = ticketForRole('techwriter');
+      if (!tk) return chillDesk(d);
+      const app = findApp(tk.appKey);
       return {
         ...d,
-        doing: { activity: 'laporan', label: `tulis laporan (${active.id})` },
-        bubble: active.reportSummary ?? `Menyusun dokumentasi Git & laporan penyelesaian ${active.id} (${active.pdam} · ${app.nama}) untuk PM.`,
-        waiting: [`Serahkan laporan selesai ${active.id} ke PM`],
+        doing: { activity: 'laporan', label: `tulis laporan (${tk.id})` },
+        bubble: tk.reportSummary ?? `Menyusun dokumentasi Git & laporan penyelesaian ${tk.id} (${tk.pdam} · ${app.nama}) untuk PM.`,
+        waiting: [`Serahkan laporan selesai ${tk.id} ke PM`],
         urgent: [],
       };
     }
 
-    return standbyDesk(d);
+    return chillDesk(d);
   });
 }
 
@@ -668,16 +760,13 @@ export function simulationBoard(state: WorkflowSimState) {
   const tickets = state.tickets.map((tk) => {
     const info = STAGE_INFO[tk.stage];
     const done = tk.stage === 'done';
-    const running = state.enabled && state.started;
     const statusText = done
       ? tk.mergeStatus === 'merged_prod'
         ? 'Merged: production'
         : tk.mergeStatus === 'merged_dev'
           ? 'Merged: development'
           : 'Selesai · Siap Merge'
-      : running
-        ? info.title
-        : 'Antrean Analisis PM';
+      : info.title;
     const appName = findApp(tk.appKey).nama;
     return {
       id: tk.id,
@@ -689,7 +778,7 @@ export function simulationBoard(state: WorkflowSimState) {
       ownerName: done ? 'Selesai' : (OWNER_LABEL[info.owner] ?? info.owner),
       ownerColor: done ? '#4ade80' : tk.stage === 'pm_clarify' ? '#f87171' : (COLOR_MAP[info.owner] ?? '#93c5fd'),
       statusText,
-      step: done ? 9 : running ? info.step : 0,
+      step: done ? 9 : info.step,
       reworkCount: tk.reworkCount,
       pmClarifyCount: tk.pmClarifyCount,
       devBranch: tk.devBranch,
@@ -722,4 +811,83 @@ export function simulationBoard(state: WorkflowSimState) {
       { label: 'Task selesai', nilai: `${doneCount}`, name: 'PM' },
     ],
   };
+}
+
+export interface ParsedReportFile {
+  path: string;
+  note: string;
+}
+
+export interface ParsedReportSections {
+  ringkasan: string;
+  commitHash: string | null;
+  files: ParsedReportFile[];
+  qaChecks: string[];
+  dbNote: string | null;
+}
+
+/** Ubah teks laporan Technical Writer (baik format paragraf maupun terstruktur) menjadi bagian-bagian rapi. */
+export function parseReportSections(raw: string, ticket?: Pick<MaintenanceTicket, 'id' | 'title'>): ParsedReportSections {
+  const clean = String(raw || '').trim();
+  const commitMatch = clean.match(/\bcommit\s+([0-9a-f]{6,12})\b/i);
+  const commitHash = commitMatch ? commitMatch[1]! : null;
+
+  // Ekstrak daftar file berubah seperti `app/.../Controller.php (keterangan)`
+  const files: ParsedReportFile[] = [];
+  const fileRegex = /(?:app|knowledge|src|server)\/[A-Za-z0-9_./-]+\.(?:php|volt|js|ts|tsx|md|json|css)(?:\s*\([^)]*\))?/g;
+  for (const m of clean.matchAll(fileRegex)) {
+    const token = m[0];
+    const parenIdx = token.indexOf('(');
+    const filePath = (parenIdx > -1 ? token.slice(0, parenIdx) : token).trim();
+    const note = parenIdx > -1 ? token.slice(parenIdx + 1, -1).trim() : '';
+    if (!files.some((f) => f.path === filePath)) {
+      files.push({ path: filePath, note });
+    }
+  }
+
+  let ringkasan = '';
+  const qaChecks: string[] = [];
+  let dbNote: string | null = null;
+
+  if (clean.includes(' | ')) {
+    for (const part of clean.split(' | ').map((s) => s.trim())) {
+      if (/^Ringkasan:/i.test(part)) ringkasan = part.replace(/^Ringkasan:\s*/i, '');
+      else if (/^QA:/i.test(part)) {
+        part
+          .replace(/^QA:\s*/i, '')
+          .split(/,\s*/)
+          .filter(Boolean)
+          .forEach((x) => qaChecks.push(x.replace(/\.$/, '')));
+      } else if (/^DB:/i.test(part)) {
+        dbNote = part.replace(/^DB:\s*/i, '').replace(/\.$/, '');
+      }
+    }
+  }
+
+  if (!ringkasan) {
+    const stripped = clean.replace(/^Laporan Selesai\s+[A-Z0-9-]+:\s*/i, '');
+    const cutIdx = stripped.search(/\b(Branch:|File berubah|Hasil QA:)/i);
+    ringkasan = (cutIdx > 0 ? stripped.slice(0, cutIdx) : stripped).replace(/[.\s]+$/, '') || ticket?.title || clean;
+  }
+
+  if (qaChecks.length === 0) {
+    const qaMatch = clean.match(/Hasil QA:\s*(.+)$/i);
+    if (qaMatch) {
+      qaMatch[1]!
+        .split(/,\s*/)
+        .map((x) => x.replace(/\.$/, '').trim())
+        .filter(Boolean)
+        .forEach((x) => qaChecks.push(x));
+    }
+  }
+
+  if (!dbNote) {
+    const dbMatch = clean.match(/((?:tanpa|perlu|ada)\s+perubahan\s+skema\s+DB[^.]*)/i);
+    if (dbMatch) {
+      const text = dbMatch[1]!.trim();
+      dbNote = text.charAt(0).toUpperCase() + text.slice(1);
+    }
+  }
+
+  return { ringkasan, commitHash, files, qaChecks, dbNote };
 }

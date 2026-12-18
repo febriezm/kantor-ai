@@ -27,14 +27,20 @@ export function auroraApiPlugin() {
     return loaded;
   };
 
+  const clearCached = () => {
+    loaded = null;
+    if (schedulerTimer) {
+      clearInterval(schedulerTimer);
+      schedulerTimer = null;
+    }
+  };
+
   return {
     name: 'aurora-worker-fallback',
     configureServer(server) {
-      server.httpServer?.once('close', () => {
-        if (schedulerTimer) {
-          clearInterval(schedulerTimer);
-          schedulerTimer = null;
-        }
+      server.httpServer?.once('close', clearCached);
+      server.watcher.on('change', (file) => {
+        if (file.includes('server') || file.endsWith('workflow.ts')) clearCached();
       });
 
       server.middlewares.use('/api', async (req, res) => {

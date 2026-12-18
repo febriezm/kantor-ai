@@ -138,6 +138,12 @@ interface Actor {
   label: Vector3;
   phase: number;
   index: number;
+  prevAct: string;
+  prevK: number;
+  prevDest: Vector3;
+  prevPos: Vector3;
+  walkBack: { fromDest: Vector3; fromK: number; startT: number; dur: number } | null;
+  walkOut: { toDest: Vector3; toK: number; startT: number; dur: number } | null;
 }
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
@@ -894,7 +900,33 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       pad.visible = false;
       root.add(pad);
       kantor.add(root);
-      return { key: d.desk.key, root, body, head, armL, armR, legL, legR, pad, screen, deskTop, book, lamp, light, seat, homeRotY, label: new Vector3(), phase: i * 1.7, index: i };
+      return {
+        key: d.desk.key,
+        root,
+        body,
+        head,
+        armL,
+        armR,
+        legL,
+        legR,
+        pad,
+        screen,
+        deskTop,
+        book,
+        lamp,
+        light,
+        seat,
+        homeRotY,
+        label: new Vector3(),
+        phase: i * 1.7,
+        index: i,
+        prevAct: 'siaga',
+        prevK: 0,
+        prevDest: seat.clone(),
+        prevPos: seat.clone(),
+        walkBack: null,
+        walkOut: null,
+      };
     });
 
     // ---------- camera ----------
@@ -1033,6 +1065,23 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           pts.push([from.x, 2.0], [3.55, 2.0]);
           pushBot();
         }
+      } else {
+        // Awal perjalanan dari zona bawah (mushola / sofa / PS5 / dapur) menuju pintu koridor tengah z = 4.9 -> x = 3.55.
+        if (from.x > 4.5 && from.z > 6.3) pts.push([4.6, 7.45], [4.6, 4.9]);
+        else if (from.x >= 1.7 && from.x <= 2.3 && from.z >= 5.9) pts.push([1.35, from.z], [1.35, 4.9]);
+        else if (from.x > -1.5 && from.x < 1.0 && from.z > 5.0 && from.z < 6.4) pts.push([0.95, 6.65], [0.95, 4.9]);
+        else pts.push([from.x, 4.9]);
+        pts.push([3.55, 4.9]);
+        if (zB === 'top') {
+          const toDoorX = to.x < -1.0 ? -3.5 : 4.85;
+          pts.push([3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
+        } else if (zB === 'mid') {
+          pts.push([3.55, 2.0]);
+          if (to.z < 0) pts.push([3.55, -1.65], [to.x, -1.65]);
+          else pts.push([to.x, 2.0]);
+        } else {
+          pushBot();
+        }
       }
       pts.push([to.x, to.z]);
       let total = 0;
@@ -1070,7 +1119,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     };
     let lastHoTs = 0;
     let hoStartT = -99;
-    let lastHo: { from: string; to: string; color: string } | null = null;
+    let lastHo: { from: string; to: string; color: string; fromOrigin: Vector3 | null } | null = null;
     const visitDest = new Vector3();
 
     let lastNight: boolean | null = null;
@@ -1080,7 +1129,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         lastHoTs = ho.ts;
         if (ho.from !== ho.to) {
           hoStartT = t;
-          lastHo = { from: ho.from, to: ho.to, color: ho.color };
+          const fromActor = actors.find((x) => x.key === ho.from);
+          const fromOrigin = fromActor && fromActor.prevPos.distanceTo(fromActor.seat) > 0.35 ? fromActor.prevPos.clone() : null;
+          lastHo = { from: ho.from, to: ho.to, color: ho.color, fromOrigin };
         } else {
           lastHo = null;
         }
@@ -1168,6 +1219,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         let idleCycle = 0;
         let ibadahSub: 'none' | 'wudhu' | 'to_sajadah' | 'sholat' = 'none';
         let sofaRotY = Math.PI / 2;
+        let origin = a.seat;
         const meeting = act === 'meeting';
         const mSeat = MEETING_SEATS[a.index % MEETING_SEATS.length]!;
         const wSlot = WUDHU_SLOTS[a.index % WUDHU_SLOTS.length]!;
@@ -1175,15 +1227,20 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         const sSlot = SOFA_SLOTS[a.index % SOFA_SLOTS.length]!;
         const kSlot = KOPI_SLOTS[a.index % KOPI_SLOTS.length]!;
         if (hoFrom === a && hoTo) {
+          a.walkOut = null;
+          a.walkBack = null;
           visitPos(hoTo, dest);
           if (hoDt < 1.4) {
+            origin = lastHo?.fromOrigin ?? a.seat;
             k = smooth(hoDt / 1.4);
             walking = true;
             going = true;
           } else if (hoDt < 2.8) {
+            origin = lastHo?.fromOrigin ?? a.seat;
             k = 1;
             talking = true;
           } else {
+            origin = a.seat;
             k = 1 - smooth((hoDt - 2.8) / 1.2);
             walking = true;
             going = false;
@@ -1222,13 +1279,80 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           } else dest.copy(a.seat);
         }
 
-        const standing = k > 0;
+        // Hindari actor langsung berpindah/loncat ke meja atau area santai saat mendapat/menyelesaikan task: jalankan animasi berjalan menyusuri lorong.
+        if (!reduce && hoFrom !== a && !meeting) {
+          if (act !== 'siaga' && a.walkOut) {
+            const uOut = smooth(Math.min(1, Math.max(0, (t - a.walkOut.startT) / a.walkOut.dur)));
+            const curK = a.walkOut.toK * uOut;
+            if (curK > 0.03) {
+              a.walkBack = {
+                fromDest: a.walkOut.toDest.clone(),
+                fromK: curK,
+                startT: t,
+                dur: Math.max(0.6, Math.min(2.4, a.walkOut.toDest.distanceTo(a.seat) * 0.28 * curK)),
+              };
+            }
+            a.walkOut = null;
+          }
+          if (k === 0 && a.prevK > 0.03 && !a.walkBack) {
+            a.walkOut = null;
+            a.walkBack = {
+              fromDest: a.prevDest.clone(),
+              fromK: a.prevK,
+              startT: t,
+              dur: Math.max(0.8, Math.min(2.6, a.prevDest.distanceTo(a.seat) * 0.28)),
+            };
+          } else if (act === 'siaga' && a.prevAct !== 'siaga' && k > 0.12 && a.prevK < 0.04 && !a.walkOut && !a.walkBack) {
+            a.walkOut = {
+              toDest: dest.clone(),
+              toK: k,
+              startT: t,
+              dur: Math.max(0.8, Math.min(2.6, dest.distanceTo(a.seat) * 0.28)),
+            };
+          }
+
+          if (a.walkBack) {
+            if (k > 0.05) {
+              a.walkBack = null;
+            } else {
+              const dt = t - a.walkBack.startT;
+              if (dt < a.walkBack.dur) {
+                const u = smooth(dt / a.walkBack.dur);
+                k = a.walkBack.fromK * (1 - u);
+                dest.copy(a.walkBack.fromDest);
+                walking = true;
+                going = false;
+                spot = 'meja';
+                ibadahSub = 'none';
+              } else {
+                a.walkBack = null;
+              }
+            }
+          } else if (a.walkOut) {
+            const dt = t - a.walkOut.startT;
+            if (dt < a.walkOut.dur && k > 0.05) {
+              const u = smooth(dt / a.walkOut.dur);
+              k = k * u;
+              walking = true;
+              going = true;
+              ibadahSub = 'none';
+            } else {
+              a.walkOut = null;
+            }
+          }
+        }
+        a.prevAct = act;
+        a.prevK = k;
+        a.prevDest.copy(dest);
+
+        const standing = k > 0 || origin !== a.seat;
         if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
           const u = smooth((idleCycle - 4.3) / 0.9);
           pos.set(wSlot.x + (mSlot.x - wSlot.x) * u, 0, wSlot.z + (mSlot.z - wSlot.z) * u);
         } else {
-          pathAt(a.seat, dest, k, pos, ahead);
+          pathAt(origin, dest, k, pos, ahead);
         }
+        a.prevPos.copy(pos);
         a.root.position.copy(pos);
 
         const playingPs5 = spot === 'sofa' && k === 1 && !talking;
@@ -1238,7 +1362,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
             a.root.rotation.set(0, Math.atan2(-(mSlot.x - wSlot.x), -(mSlot.z - wSlot.z)), 0);
           } else {
-            pathAt(a.seat, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp);
+            pathAt(origin, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp);
             const dx = ahead.x - pos.x;
             const dz = ahead.z - pos.z;
             if (dx * dx + dz * dz > 1e-8) a.root.rotation.set(0, Math.atan2(-dx, -dz), 0);

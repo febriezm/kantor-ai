@@ -84,6 +84,10 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
   const anmEmptyDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
   assert.equal(anmEmptyDesks.find((d) => d.desk.key === 'anomali').doing.label, 'lapor 0 anomali ke PM');
   assert.equal(anmEmptyDesks.find((d) => d.desk.key === 'pm').doing.activity, 'laporan');
+  // Setelah handoff 0 anomali selesai (>6 detik), Anomali & PM bebas kembali ke santai
+  const anmAfterHandoff = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim, false, sim.handoff.ts + 7000);
+  assert.equal(anmAfterHandoff.find((d) => d.desk.key === 'anomali').doing.activity, 'siaga');
+  assert.equal(anmAfterHandoff.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
 
   sim = W.createInitialSimState();
   const chill = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
@@ -106,27 +110,37 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
     time: '08:20',
   });
   assert.equal(sim.activeTicketId, 'AMR-102');
-  assert.equal(sim.started, false);
-  const onStandbyDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
-  assert.ok(onStandbyDesks.every((d) => d.doing.activity === 'kerja' && d.doing.label === 'siap bertugas' && d.bubble === null));
+  // Tanpa klik ON/OFF: hanya PM (pemilik intake_pm) otomatis ke meja; role lain tetap bebas santai
+  const intakeDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
+  assert.equal(intakeDesks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
+  assert.equal(intakeDesks.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
+  assert.equal(intakeDesks.find((d) => d.desk.key === 'tester').doing.activity, 'siaga');
+  assert.equal(intakeDesks.find((d) => d.desk.key === 'techwriter').doing.activity, 'siaga');
+  assert.equal(intakeDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'siaga');
   assert.equal(sim.tickets[0].stage, 'intake_pm');
-  sim = W.advanceSimulation(sim, { rejectPm: true }); // 1b. PM belum paham -> kembalikan
+  sim = W.advanceSimulation(sim, { rejectPm: true, reason: 'Modul tujuan belum disebutkan' }); // 1b. PM belum paham -> kembalikan
   assert.equal(sim.tickets[0].stage, 'pm_clarify');
   assert.equal(sim.tickets[0].pmClarifyCount, 1);
-  sim = W.advanceSimulation(sim); // diklarifikasi ulang ke PM
+  assert.equal(sim.tickets[0].pmNotes[0], 'Modul tujuan belum disebutkan');
+  sim = W.clarifyTicket(sim, { ticketId: 'AMR-102', title: 'Stok opname gudang selisih pada module Opname' }); // diperjelas user
   assert.equal(sim.tickets[0].stage, 'intake_pm');
+  assert.equal(sim.tickets[0].title, 'Stok opname gudang selisih pada module Opname');
   sim = W.advanceSimulation(sim); // 2. mapping_pm (PM sudah paham)
-  assert.equal(sim.started, true);
   assert.equal(sim.tickets[0].stage, 'mapping_pm');
   const step2Desks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
-  assert.equal(step2Desks.find((d) => d.desk.key === 'developer').doing.activity, 'kerja');
-  assert.equal(step2Desks.find((d) => d.desk.key === 'developer').doing.label, 'siap bertugas');
-  assert.equal(step2Desks.find((d) => d.desk.key === 'developer').bubble, null);
-  sim = W.advanceSimulation(sim); // 3-5. dev_work (buat branch baru)
+  assert.equal(step2Desks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
+  assert.equal(step2Desks.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
+  sim = W.advanceSimulation(sim); // 3-5. dev_work (Developer bertugas, PM tetap di meja karena AMR-101 masih di intake_pm)
   assert.equal(sim.tickets[0].stage, 'dev_work');
   assert.equal(sim.tickets[0].devBranch, 'fix/amr-102-inventori');
-  sim = W.advanceSimulation(sim); // 6. qa_test
+  const multiRoleDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
+  assert.equal(multiRoleDesks.find((d) => d.desk.key === 'developer').doing.activity, 'kerja');
+  assert.equal(multiRoleDesks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
+  sim = W.advanceSimulation(sim); // 6. qa_test (Developer bebas santai, Tester otomatis bertugas)
   assert.equal(sim.tickets[0].stage, 'qa_test');
+  const qaDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
+  assert.equal(qaDesks.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
+  assert.equal(qaDesks.find((d) => d.desk.key === 'tester').doing.activity, 'kerja');
   sim = W.advanceSimulation(sim, { failQa: true }); // 7. qa_rework (Tester -> Dev)
   assert.equal(sim.tickets[0].stage, 'qa_rework');
   assert.equal(sim.tickets[0].reworkCount, 1);
@@ -134,6 +148,9 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
   assert.equal(sim.tickets[0].stage, 'qa_test');
   sim = W.advanceSimulation(sim, { failQa: false }); // 8. tech_doc
   assert.equal(sim.tickets[0].stage, 'tech_doc');
+  const docDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
+  assert.equal(docDesks.find((d) => d.desk.key === 'tester').doing.activity, 'siaga');
+  assert.equal(docDesks.find((d) => d.desk.key === 'techwriter').doing.activity, 'laporan');
   sim = W.advanceSimulation(sim); // pm_approve + laporan
   assert.equal(sim.tickets[0].stage, 'pm_approve');
   assert.ok(sim.tickets[0].reportSummary.includes('PDAM Tirta Sukapura'));
@@ -155,7 +172,11 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
   assert.equal(sim.handoff.to, 'pm');
   const desks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
   assert.equal(desks.find((d) => d.desk.key === 'anomali').urgent.length, 1);
-  assert.equal(desks.find((d) => d.desk.key === 'tester').doing.label, 'siap bertugas');
+  assert.equal(desks.find((d) => d.desk.key === 'tester').doing.activity, 'siaga');
+  // Walau handoff selesai (>6s), karena ada 12 temuan belum selesai maka Anomali TETAP di mejanya
+  const persistentAnom = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim, false, sim.handoff.ts + 7000);
+  assert.equal(persistentAnom.find((d) => d.desk.key === 'anomali').doing.activity, 'kerja');
+  assert.equal(persistentAnom.find((d) => d.desk.key === 'anomali').doing.label, 'kawal 12 anomali');
   assert.ok(sim.anomalies[0].details.length >= 2);
   assert.equal(sim.anomalies[0].details.reduce((s, d) => s + d.jumlah, 0), 12);
   assert.ok(W.getAnomalyRoomTarget('PDAM Tirta Sukapura', 'inventori'));
@@ -182,6 +203,34 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
   assert.equal(sim.tickets[1].dbAdjustedByUser, true);
   sim = W.advanceSimulation(sim); // sekarang boleh lanjut ke qa_test
   assert.equal(sim.tickets[1].stage, 'qa_test');
+  // Saat AMR-101 masuk qa_test dan semua tiket PM sudah tidak ada, PM santai, Tester kerja, Anomali masih kawal 12 temuan
+  const laterDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim, false, sim.handoff.ts + 7000);
+  assert.equal(laterDesks.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
+  assert.equal(laterDesks.find((d) => d.desk.key === 'tester').doing.activity, 'kerja');
+  assert.equal(laterDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'kerja');
+  // Re-audit untuk PDAM + app sama mengganti batch lama agar storage tidak menumpuk
+  sim = W.triggerAnomaliReport(sim, { pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', count: 0 });
+  assert.equal(sim.anomalies.length, 1);
+  assert.equal(sim.anomalies[0].count, 0);
+  // Setelah 0 anomali ditemukan & handoff lewat, Anomali bebas kembali (santai)
+  const cleanDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim, false, sim.handoff.ts + 7000);
+  assert.equal(cleanDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'siaga');
+  // Clear menghapus seluruh anomali & log anomali namun tiket aktif tetap aman
+  sim = W.clearAnomalies(sim);
+  assert.equal(sim.anomalies.length, 0);
+  assert.equal(sim.handoff, null);
+  assert.equal(sim.logs.some((l) => l.kind === 'anomali'), false);
+  assert.equal(sim.tickets.length, 2);
+
+  const parsedRep = W.parseReportSections(
+    'Laporan Selesai AMR-102: Hapus filter data stok minimum pada module Master Barang. Branch: feat/amr-102-inventori (commit 307e816). File berubah: app/Modules/Defaults/Master/Barang/Controller.php (hapus filter stok minimum), app/views/Defaults/Master/Barang/index.volt (hapus blok filter). Tanpa perubahan skema DB. Hasil QA: php -l OK, git diff bersih',
+    { id: 'AMR-102', title: 'Hapus filter' },
+  );
+  assert.ok(parsedRep.ringkasan.includes('Hapus filter data stok minimum'));
+  assert.equal(parsedRep.commitHash, '307e816');
+  assert.equal(parsedRep.files.length, 2);
+  assert.equal(parsedRep.qaChecks.length, 2);
+  assert.ok(parsedRep.dbNote.includes('Tanpa perubahan skema DB'));
 });
 const { parseTabularMcp } = await import('../server/mcp.mjs');
 t('parseTabularMcp mengurai output sp_simentor_anomali', () => {
@@ -201,11 +250,76 @@ t('parseTabularMcp mengurai output sp_simentor_anomali', () => {
   assert.equal(parsed[1].keterangan, 'Jumlah stok yang minus');
   assert.equal(parsed[1].jumlah, '3');
 });
+const { parseAgyStreamLine, createTicketExecutor } = await import('../server/executor.mjs');
+t('parseAgyStreamLine mengurai event stream-json agy', () => {
+  const initEv = parseAgyStreamLine(JSON.stringify({ event: 'init', conversation_id: 'abc12345-6789' }));
+  assert.equal(initEv.kind, 'init');
+  assert.equal(initEv.conversationId, 'abc12345-6789');
+
+  const toolEv = parseAgyStreamLine(
+    JSON.stringify({ event: 'tool_use', tool_name: 'replace_file_content', input: { TargetFile: 'c:/laragon/www/dev-inventori-sukapura/app/Controller.php' } }),
+  );
+  assert.equal(toolEv.kind, 'tool');
+  assert.ok(toolEv.detail.includes('Controller.php'));
+
+  const resEv = parseAgyStreamLine(JSON.stringify({ event: 'result', result: { status: 'OK', num_turns: 3, duration_seconds: 12 } }));
+  assert.equal(resEv.kind, 'result_ok');
+
+  const ex = createTicketExecutor(root);
+  ex.notifyStageProgress({ id: 'AMR-102', appKey: 'inventori', stage: 'dev_work', devBranch: 'fix/amr-102-inventori', reworkCount: 0 }, 'advance');
+  const st = ex.getStatus();
+  assert.equal(st.feed.length, 1);
+  assert.ok(st.currentAction.includes('AMR-102'));
+});
+const fs = await import('node:fs');
+const { parseAgyModels, parseAgyUsage, createAiSettingsStore } = await import('../server/ai-settings.mjs');
+t('Setting AI: parse models, quota, dan pelacakan token harian serta per task', () => {
+  const models = parseAgyModels('gemini-4-neon-medium\tGemini 4 Neon (Medium)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)');
+  assert.equal(models.length, 2);
+  assert.equal(models[0].id, 'gemini-4-neon-medium');
+
+  const quota = parseAgyUsage('Gemini Models\tWeekly Limit Remaining\t20%\t2026-12-20T02:05:26Z\nClaude and GPT models\tFive Hour Limit Remaining\t98%\t2026-12-18T07:10:03Z');
+  assert.equal(quota.length, 2);
+  assert.equal(quota[0].remainingPct, 20);
+
+  const tmpAi = path.join(os.tmpdir(), `aurora-ai-${Date.now()}.json`);
+  try {
+    const aiStore = createAiSettingsStore(root, tmpAi);
+    aiStore.updateSettings({ model: 'gemini-4-neon-medium', tokenBudget: 50000 });
+    aiStore.recordUsage({
+      ticketId: 'AMR-101',
+      title: 'Filter stok minimum',
+      model: 'gemini-4-neon-medium',
+      usage: { input_tokens: 1200, output_tokens: 350, thinking_tokens: 200, cache_read_tokens: 500, total_tokens: 1750 },
+    });
+    const st = aiStore.get();
+    assert.equal(st.model, 'gemini-4-neon-medium');
+    assert.equal(st.daily.totalTokens, 1750);
+    assert.equal(st.remainingTokens, 50000 - 1750);
+    assert.equal(st.tasks.length, 1);
+    assert.equal(st.tasks[0].ticketId, 'AMR-101');
+  } finally {
+    if (fs.existsSync(tmpAi)) fs.unlinkSync(tmpAi);
+  }
+});
 const { readKnowledgeDocs } = await import('../server/knowledge.mjs');
 const { createWorkerServer } = await import('../server/index.mjs');
-const fs = await import('node:fs');
 const tmpState = path.join(os.tmpdir(), `aurora-state-${Date.now()}.json`);
-const srv = createWorkerServer({ stateFile: tmpState });
+const tmpAiSrv = path.join(os.tmpdir(), `aurora-ai-srv-${Date.now()}.json`);
+const srvAiStore = createAiSettingsStore(root, tmpAiSrv);
+let execStartedFor = null;
+const mockExecutor = {
+  getStatus: () => ({ status: execStartedFor ? 'running' : 'idle', runningTicketId: execStartedFor, lastTicketId: execStartedFor, startedAt: null, finishedAt: null, lastMessage: null, conversationId: null }),
+  startExecution: (tk) => {
+    execStartedFor = tk?.id ?? null;
+    return { ok: Boolean(tk), execution: mockExecutor.getStatus() };
+  },
+  stopExecution: () => {
+    execStartedFor = null;
+    return mockExecutor.getStatus();
+  },
+};
+const srv = createWorkerServer({ stateFile: tmpState, aiStore: srvAiStore, executor: mockExecutor });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 try {
   const port = srv.address().port;
@@ -234,9 +348,40 @@ try {
 
   const adv = await (await fetch(`${base}/api/advance`, { method: 'POST', body: '{}' })).json();
   assert.equal(adv.state.tickets[0].stage, 'mapping_pm');
+
+  const execRes = await (
+    await fetch(`${base}/api/tickets/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketId: hook.state.tickets[0].id }),
+    })
+  ).json();
+  assert.equal(execRes.ok, true);
+  assert.equal(execRes.execution.status, 'running');
+  assert.equal(execRes.execution.runningTicketId, hook.state.tickets[0].id);
+
+  const stopRes = await (await fetch(`${base}/api/tickets/execute/stop`, { method: 'POST', body: '{}' })).json();
+  assert.equal(stopRes.ok, true);
+  assert.equal(stopRes.execution.status, 'idle');
+
+  const clr = await (await fetch(`${base}/api/anomalies/clear`, { method: 'POST', body: '{}' })).json();
+  assert.equal(clr.ok, true);
+  assert.equal(clr.state.anomalies.length, 0);
+
+  const aiSave = await (
+    await fetch(`${base}/api/ai/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-sonnet-5-5-medium', tokenBudget: 250000 }),
+    })
+  ).json();
+  assert.equal(aiSave.ok, true);
+  assert.equal(aiSave.ai.model, 'claude-sonnet-5-5-medium');
+  assert.equal(aiSave.ai.tokenBudget, 250000);
   n++;
 } finally {
   await new Promise((r) => srv.close(r));
   if (fs.existsSync(tmpState)) fs.unlinkSync(tmpState);
+  if (fs.existsSync(tmpAiSrv)) fs.unlinkSync(tmpAiSrv);
 }
 console.log(`${n} tes lulus`);

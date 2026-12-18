@@ -25,7 +25,15 @@ export function bagianClay(s: Pelacak): BagianKit {
   });
   return {
     warna: (c) => campur(c, '#fff2e0', 0.08),
-    bahan: (c) => new MeshStandardMaterial({ color: c, roughness: 0.92, bumpMap: jari, bumpScale: 1.2 }),
+    bahan: (c, p) =>
+      new MeshStandardMaterial({
+        color: c,
+        roughness: p === 'kaca' ? 0.12 : p === 'layar' || p === 'lampu' ? 0.35 : 0.92,
+        bumpMap: p === 'kaca' || p === 'layar' || p === 'lampu' ? null : jari,
+        bumpScale: 1.2,
+        transparent: p === 'kaca',
+        opacity: p === 'kaca' ? 0.48 : 1,
+      }),
     kotak: (w, h, d) => kotakBulat(w, h, d, Math.min(w, h, d) * 0.42),
     tabung: (rt, rb, h) => tabungBulat(rt, rb, h, Math.min(rt, rb, h) * 0.4),
     bola: (rad, _p, kubah) => (kubah ? new SphereGeometry(rad, 22, 16, 0, Math.PI * 2, 0, Math.PI / 1.8) : new SphereGeometry(rad, 22, 16)),

@@ -23,7 +23,16 @@ export const felt: PembangunGaya = {
     const jahit = new Map<string, LineDashedMaterial>();
     return buatKit(s, {
       warna: (c) => campur(c, '#d8c8b8', 0.28),
-      bahan: (c) => new MeshStandardMaterial({ color: c, map: serat, bumpMap: serat, bumpScale: 2, roughness: 1 }),
+      bahan: (c, p) =>
+        new MeshStandardMaterial({
+          color: c,
+          map: p === 'kaca' || p === 'layar' || p === 'lampu' ? null : serat,
+          bumpMap: p === 'kaca' || p === 'layar' || p === 'lampu' ? null : serat,
+          bumpScale: 2,
+          roughness: p === 'kaca' ? 0.2 : 1,
+          transparent: p === 'kaca',
+          opacity: p === 'kaca' ? 0.45 : 1,
+        }),
       kotak: (w, h, d) => kotakBulat(w, h, d, Math.min(w, h, d) * 0.28),
       tabung: (rt, rb, h) => tabungBulat(rt, rb, h, Math.min(rt, rb, h) * 0.25),
       hias: (m, p) => {

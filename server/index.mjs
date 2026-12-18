@@ -5,6 +5,8 @@ import { loadEnv } from './env.mjs';
 import { readKnowledgeDocs } from './knowledge.mjs';
 import { getMcpConfigStatus, runRealMcpAudit } from './mcp.mjs';
 import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks } from './amora.mjs';
+import { createAiSettingsStore } from './ai-settings.mjs';
+import { createTicketExecutor } from './executor.mjs';
 import { createWorkflowStore } from './store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -14,6 +16,10 @@ loadEnv(rootDir);
 
 const PORT = Number(process.env.WORKER_PORT || 3001);
 const defaultStore = createWorkflowStore(rootDir);
+const defaultAiStore = createAiSettingsStore(rootDir);
+const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore);
+defaultAiStore.getModels(false).catch(() => undefined);
+defaultAiStore.getQuota(false).catch(() => undefined);
 
 const json = (res, status, data) => {
   res.writeHead(status, {
@@ -70,6 +76,8 @@ async function executeAudit(targetStore) {
 
 export function createApiHandler(opts = {}) {
   const store = opts.stateFile ? createWorkflowStore(rootDir, opts.stateFile) : defaultStore;
+  const aiStore = opts.aiStore ?? defaultAiStore;
+  const executor = opts.executor ?? defaultExecutor;
   return async (req, res) => {
     if (req.method === 'OPTIONS') return json(res, 204, {});
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
@@ -88,10 +96,26 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'GET' && p === '/api/state') {
+        const execStatus = executor.getStatus();
+        if (execStatus.status === 'running') executor.refreshRepo?.().catch(() => undefined);
+        aiStore.getQuota(false).catch(() => undefined);
         return json(res, 200, {
           state: store.get(),
           integrations: { amora: getAmoraStatus(process.env), mcp: getMcpConfigStatus(process.env) },
+          execution: execStatus,
+          ai: aiStore.get(),
         });
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/settings') {
+        const refresh = url.searchParams.get('refresh') === '1';
+        const [models] = await Promise.all([aiStore.getModels(refresh), aiStore.getQuota(refresh)]);
+        return json(res, 200, { ok: true, ai: aiStore.get(), models });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/settings') {
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, ai: aiStore.updateSettings(body) });
       }
 
       if (req.method === 'GET' && p === '/api/knowledge') {
@@ -116,7 +140,43 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/advance') {
         const body = await readBody(req);
-        return json(res, 200, { state: store.advance({ failQa: body.failQa, rejectPm: body.rejectPm }) });
+        const nextState = store.advance({
+          ticketId: body.ticketId,
+          failQa: body.failQa,
+          rejectPm: body.rejectPm,
+          reason: body.reason,
+          summary: body.summary,
+        });
+        const targetId = body.ticketId || nextState.activeTicketId;
+        const tk = nextState.tickets.find((t) => t.id === targetId);
+        executor.notifyStageProgress?.(tk, 'advance');
+        executor.refreshRepo?.(tk?.appKey).catch(() => undefined);
+        return json(res, 200, { state: nextState });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/clarify') {
+        const body = await readBody(req);
+        const nextState = store.clarify({ ticketId: body.ticketId, title: body.title });
+        const targetId = body.ticketId || nextState.activeTicketId;
+        const tk = nextState.tickets.find((t) => t.id === targetId);
+        executor.notifyStageProgress?.(tk, 'clarify');
+        return json(res, 200, { ok: true, state: nextState });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/execute') {
+        const body = await readBody(req);
+        const curState = store.get();
+        const targetId = String(body.ticketId || curState.activeTicketId || '');
+        const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
+        if (ticket) store.selectTicket(ticket.id);
+        const baseUrl = `http://${req.headers.host || `127.0.0.1:${PORT}`}`;
+        const out = executor.startExecution(ticket, baseUrl, store);
+        return json(res, out.ok ? 200 : 400, { ...out, state: store.get() });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/execute/stop') {
+        await readBody(req);
+        return json(res, 200, { ok: true, execution: executor.stopExecution(), state: store.get() });
       }
 
       if (req.method === 'POST' && p === '/api/toggle-pm-reject') {
@@ -141,6 +201,11 @@ export function createApiHandler(opts = {}) {
         await readBody(req);
         const out = await executeAudit(store);
         return json(res, 200, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/anomalies/clear') {
+        await readBody(req);
+        return json(res, 200, { ok: true, state: store.clearAnomalies() });
       }
 
       if (req.method === 'POST' && p === '/api/amora/webhook') {

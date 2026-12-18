@@ -7,7 +7,13 @@ export const taman: PembangunGaya = {
   buat: () => {
     const s = pelacak();
     return buatKit(s, {
-      bahan: (c) => new MeshLambertMaterial({ color: c, flatShading: true }),
+      bahan: (c, p) =>
+        new MeshLambertMaterial({
+          color: c,
+          flatShading: true,
+          transparent: p === 'kaca',
+          opacity: p === 'kaca' ? 0.48 : 1,
+        }),
       bola: (r, _p, kubah) => (kubah ? new SphereGeometry(r, 7, 4, 0, Math.PI * 2, 0, Math.PI / 1.8) : new SphereGeometry(r, 7, 5)),
       tabung: (rt, rb, h) => new CylinderGeometry(rt, rb, h, 6),
       kerucut: (r, h, _p, t) => new ConeGeometry(r, h, 6, 1, !!t),
@@ -21,11 +27,11 @@ export const taman: PembangunGaya = {
         tanah.rotateX(-Math.PI / 2);
         pasang(s.simpan(tanah), K.bahan('#9cc96b', 'tanah'), 0, Y, 0);
         pasang(s.simpan(new CylinderGeometry(24, 21, 2.5, 9)), K.bahan('#b98a5a', 'tanah'), 0, Y - 1.26, 0);
-        pasang(s.simpan(new CylinderGeometry(3.4, 3.4, 0.12, 7)), K.bahan('#5fb6d6', 'air'), 14.2, Y + 0.03, -8.5);
-        pasang(s.simpan(new CylinderGeometry(3.7, 3.7, 0.08, 7)), K.bahan('#c9b78a', 'batu'), 14.2, Y, -8.5);
+        pasang(s.simpan(new CylinderGeometry(3.4, 3.4, 0.12, 7)), K.bahan('#5fb6d6', 'air'), 15.2, Y + 0.03, -8.8);
+        pasang(s.simpan(new CylinderGeometry(3.7, 3.7, 0.08, 7)), K.bahan('#c9b78a', 'batu'), 15.2, Y, -8.8);
         for (let k = 0; k < 6; k++) {
           const t = (k - 2.5) / 2.5;
-          pasang(K.kotak(1.4, 0.15, 0.7, 'kayu'), K.bahan('#b0704a', 'kayu'), 14.4, Y + 0.3 + (1 - t * t) * 0.6, -11.1 + k * 0.85);
+          pasang(K.kotak(1.4, 0.15, 0.7, 'kayu'), K.bahan('#b0704a', 'kayu'), 15.4, Y + 0.3 + (1 - t * t) * 0.6, -11.4 + k * 0.85);
         }
         // pilar & pergola paviliun
         const kayu = K.bahan('#9a6a44', 'kayu');

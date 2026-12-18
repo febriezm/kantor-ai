@@ -25,7 +25,13 @@ export const toko: PembangunGaya = {
       }
     }, { warna: true });
     return buatKit(s, {
-      bahan: (c) => new MeshLambertMaterial({ color: c, map: kuas }),
+      bahan: (c, p) =>
+        new MeshLambertMaterial({
+          color: c,
+          map: p === 'kaca' || p === 'layar' || p === 'lampu' ? null : kuas,
+          transparent: p === 'kaca',
+          opacity: p === 'kaca' ? 0.5 : 1,
+        }),
       cahaya: { langit: '#fff0d8', bumi: '#c09060', kuat: 1.4, matahari: '#ffcf96', mKuat: 1.8 },
       kabut: ['#f3e2c0', '#1a1430'],
       dunia: ({ K, pasang, kantor }) => {
