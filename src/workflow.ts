@@ -27,11 +27,13 @@ export type MergeStatus = 'none' | 'branch_created' | 'ready_for_merge' | 'merge
 
 export interface AppCatalogItem {
   key: string;
+  floor: 1 | 2;
   nama: string;
   knowledgeFile: string;
   repoPath: string;
   gitRepo: string;
   mcpDb: string;
+  ready?: boolean;
   modulUtama: string[];
   tabelKunci: string[];
   ringkasanKnowledge: string;
@@ -110,11 +112,13 @@ export const FOCUS_SCOPE = {
 export const APP_CATALOG: readonly AppCatalogItem[] = [
   {
     key: 'inventori',
+    floor: 1,
     nama: 'Aplikasi Inventori',
     knowledgeFile: 'knowledge/inventori.md',
     repoPath: 'c:/laragon/www/dev-inventori-sukapura',
     gitRepo: 'https://git.aurorasystem.co.id/tirta-sukapura/inventori.git',
     mcpDb: 'db_inventori_sukapura',
+    ready: true,
     modulUtama: [
       'Master (Barang, Jenis, Kategori, Keperluan, Paket, Satker, Supplier, Watermeter)',
       'Pengadaan (DPB, PO/SPK, PO Gantung, LPB, Verifikasi)',
@@ -133,13 +137,34 @@ export const APP_CATALOG: readonly AppCatalogItem[] = [
       'vw_barang_get_data, vw_dpb_detail, vw_po_detail, vw_lpb_detail, vw_datatable_ttd_* (47 View)',
       'func_stok_barang, sp_generate_nomor_*, sp_rekap_stok_bulanan_kategori, sp_lap_simentor_kartu_barang, sp_simentor_anomali (53 Routine)',
     ],
-    ringkasanKnowledge: 'SIMENTOR — PHP 8.4 + Phalcon 5 (Volt). Prefix /panel + @routeGroup; BaseController, BaseModel + LoggableModelTrait; 3 koneksi DB (main, kepegawaian, simpel).',
+    ringkasanKnowledge: 'Lantai 1 · SIMENTOR — PHP 8.4 + Phalcon 5 (Volt). Prefix /panel + @routeGroup; BaseController, BaseModel + LoggableModelTrait; 3 koneksi DB (main, kepegawaian, simpel).',
+  },
+  {
+    key: 'akuntansi',
+    floor: 2,
+    nama: 'Aplikasi Akuntansi',
+    knowledgeFile: 'knowledge/akuntansi.md',
+    repoPath: 'c:/laragon/www/dev-akuntansi-sukapura',
+    gitRepo: 'https://git.aurorasystem.co.id/tirta-sukapura/akuntansi.git',
+    mcpDb: 'db_akuntansi_sukapura',
+    ready: false,
+    modulUtama: [
+      'Master (COA / Perkiraan, Kelompok Akun, Saldo Awal, Setting Periode & TTD)',
+      'Transaksi Jurnal (Jurnal Kas/Bank, Jurnal Umum, Posting Inventori & Rekening)',
+      'Buku Besar & Neraca Saldo',
+      'Laporan Keuangan (Laba Rugi, Neraca, Arus Kas, Perubahan Ekuitas)',
+    ],
+    tabelKunci: [
+      'Kerangka siap · menunggu clone repo Akuntansi Sukapura & konfigurasi MCP_AKUNTANSI_* (.env)',
+    ],
+    ringkasanKnowledge: 'Lantai 2 · Kerangka Aplikasi Akuntansi PDAM Tirta Sukapura (PHP 8.4 + Phalcon 5). Siap dihubungkan saat codebase & MCP DB Akuntansi tersedia.',
   },
 ];
 
 export interface AnomalyRoomTarget {
   pdam: string;
   appKey: string;
+  floor: 1 | 2;
   roomKey: 'pm' | 'kerja' | 'meeting' | 'santai';
   roomLabel: string;
   x: number;
@@ -147,18 +172,34 @@ export interface AnomalyRoomTarget {
   zoom: number;
 }
 
-/** Pemetaan ruangan saat klik Card Temuan Anomali (sementara baru aktif 1 PDAM & 1 aplikasi). */
+/** Pemetaan ruangan saat klik Card Temuan Anomali (Lt. 1 Inventori & Lt. 2 Akuntansi). */
 export const ANOMALY_ROOM_ROUTES: readonly AnomalyRoomTarget[] = [
   {
     pdam: 'PDAM Tirta Sukapura',
     appKey: 'inventori',
+    floor: 1,
     roomKey: 'kerja',
-    roomLabel: 'Ruang Kerja (Aplikasi Inventori · PDAM Tirta Sukapura)',
+    roomLabel: 'Lt. 1 · Ruang Kerja (Aplikasi Inventori · PDAM Tirta Sukapura)',
+    x: -2.0,
+    z: 0.3,
+    zoom: 1.5,
+  },
+  {
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'akuntansi',
+    floor: 2,
+    roomKey: 'kerja',
+    roomLabel: 'Lt. 2 · Ruang Kerja (Aplikasi Akuntansi · PDAM Tirta Sukapura)',
     x: -2.0,
     z: 0.3,
     zoom: 1.5,
   },
 ];
+
+export const roleKeyForApp = (baseRole: string, appKey: string) =>
+  appKey === 'akuntansi' ? `${baseRole}_ak` : baseRole;
+
+export const baseRoleKey = (roleKey: string) => roleKey.replace(/_ak$/, '');
 
 export const getAnomalyRoomTarget = (pdam: string, appKey: string): AnomalyRoomTarget | null =>
   ANOMALY_ROOM_ROUTES.find((r) => r.pdam === pdam && r.appKey === appKey) ?? null;
@@ -181,6 +222,11 @@ const COLOR_MAP: Record<string, string> = {
   tester: '#2a9d8f',
   anomali: '#8e6bd8',
   techwriter: '#f2b134',
+  pm_ak: '#fb7185',
+  developer_ak: '#38bdf8',
+  tester_ak: '#4ade80',
+  anomali_ak: '#c084fc',
+  techwriter_ak: '#fbbf24',
 };
 
 export const findApp = (appKey: string) => APP_CATALOG.find((a) => a.key === appKey) ?? APP_CATALOG[0]!;
@@ -241,6 +287,7 @@ export function createTicket(
     reportSummary: null,
     createdAt: time,
   };
+  const pmActor = roleKeyForApp('pm', app.key);
   return {
     ...state,
     enabled: true,
@@ -253,14 +300,14 @@ export function createTicket(
         id: `log-${Date.now()}-${state.seq}`,
         time,
         stepNo: '1',
-        from: 'pm',
-        to: 'pm',
+        from: pmActor,
+        to: pmActor,
         message: `${id} masuk ke daftar tiket Amora (${input.pdam} · ${app.nama}) untuk dianalisis PM: "${title}".`,
         kind: 'info' as const,
       },
       ...state.logs,
     ].slice(0, 30),
-    handoff: { from: 'pm', to: 'pm', color: COLOR_MAP.pm!, label: `${id}: Analisis PM`, ts: Date.now() },
+    handoff: { from: pmActor, to: pmActor, color: COLOR_MAP[pmActor] ?? COLOR_MAP.pm!, label: `${id}: Analisis PM`, ts: Date.now() },
   };
 }
 
@@ -273,6 +320,7 @@ export function clarifyTicket(
   if (!cur) return state;
   const nextTitle = input.title?.trim() || cur.title;
   const time = input.time ?? cur.createdAt;
+  const pmActor = roleKeyForApp('pm', cur.appKey);
   return {
     ...state,
     enabled: true,
@@ -286,14 +334,14 @@ export function clarifyTicket(
         id: `log-clarify-${Date.now()}-${state.logs.length + 1}`,
         time,
         stepNo: '1',
-        from: 'pm',
-        to: 'pm',
+        from: pmActor,
+        to: pmActor,
         message: `Task ${cur.id} diperbaiki/diperjelas user ("${nextTitle}") & dikirim ulang ke PM.`,
         kind: 'info' as const,
       },
       ...state.logs,
     ].slice(0, 30),
-    handoff: { from: 'pm', to: 'pm', color: COLOR_MAP.pm!, label: `${cur.id}: Analisis Ulang PM`, ts: Date.now() },
+    handoff: { from: pmActor, to: pmActor, color: COLOR_MAP[pmActor] ?? COLOR_MAP.pm!, label: `${cur.id}: Analisis Ulang PM`, ts: Date.now() },
   };
 }
 
@@ -322,8 +370,8 @@ export function confirmDbAdjusted(state: WorkflowSimState, note?: string, time =
         id: `log-db-${state.logs.length + 1}`,
         time,
         stepNo: '5b',
-        from: 'pm',
-        to: 'developer',
+        from: roleKeyForApp('pm', cur.appKey),
+        to: roleKeyForApp('developer', cur.appKey),
         message: msg,
         kind: 'success' as const,
       },
@@ -344,8 +392,8 @@ export function mergeTicketBranch(state: WorkflowSimState, branch: 'development'
         id: `log-merge-${state.logs.length + 1}`,
         time,
         stepNo: 'Git',
-        from: 'developer',
-        to: 'pm',
+        from: roleKeyForApp('developer', cur.appKey),
+        to: roleKeyForApp('pm', cur.appKey),
         message: `Kita melakukan merge branch ${cur.devBranch} ke branch ${branch} untuk ${cur.id}.`,
         kind: 'success' as const,
       },
@@ -508,6 +556,8 @@ export function advanceSimulation(
     reportSummary,
   };
   const tickets = state.tickets.map((t, i) => (i === idx ? updated : t));
+  const mappedFrom = roleKeyForApp(from, cur.appKey);
+  const mappedTo = roleKeyForApp(to, cur.appKey);
   return {
     ...state,
     enabled: true,
@@ -518,14 +568,14 @@ export function advanceSimulation(
         id: `log-${state.logs.length + 1}-${nextStage}`,
         time,
         stepNo,
-        from,
-        to,
+        from: mappedFrom,
+        to: mappedTo,
         message: logMsg,
         kind,
       },
       ...state.logs,
     ].slice(0, 30),
-    handoff: { from, to, color: COLOR_MAP[from] ?? '#3a86ff', label: `${cur.id} · Step ${stepNo}`, ts: Date.now() },
+    handoff: { from: mappedFrom, to: mappedTo, color: COLOR_MAP[mappedFrom] ?? '#3a86ff', label: `${cur.id} · Step ${stepNo}`, ts: Date.now() },
   };
 }
 
@@ -554,7 +604,7 @@ export function triggerAnomaliReport(
     `${rawDetails.map((d) => `${d.jumlah} ${d.judul.toLowerCase()}`).join(' & ')} (${pdam} · ${app.nama}).`;
   const existingRest = state.anomalies.filter((a) => !(a.pdam === pdam && a.appKey === app.key));
   const finding: AnomalyFinding = {
-    id: `ANM-${String(900 + existingRest.length)}`,
+    id: `ANM-${app.key === 'akuntansi' ? '901' : '900'}`,
     pdam,
     appKey: app.key,
     summary,
@@ -562,6 +612,8 @@ export function triggerAnomaliReport(
     reportedAt: '09:00',
     details: rawDetails,
   };
+  const anmActor = roleKeyForApp('anomali', app.key);
+  const pmActor = roleKeyForApp('pm', app.key);
   return {
     ...state,
     enabled: true,
@@ -573,23 +625,33 @@ export function triggerAnomaliReport(
         id: `log-anm-${Date.now()}`,
         time: '09:00',
         stepNo: '10',
-        from: 'anomali',
-        to: 'pm',
+        from: anmActor,
+        to: pmActor,
         message: `[Audit Harian 09:00] Agen Anomali melaporkan ${count} temuan (${pdam} · ${app.nama}) ke PM.`,
         kind: 'anomali' as const,
       },
-      ...state.logs.filter((l) => l.kind !== 'anomali'),
+      ...state.logs.filter((l) => !(l.kind === 'anomali' && l.from === anmActor)),
     ].slice(0, 20),
-    handoff: { from: 'anomali', to: 'pm', color: COLOR_MAP.anomali!, label: `Laporan Anomali 09:00 → PM`, ts: Date.now() },
+    handoff: { from: anmActor, to: pmActor, color: COLOR_MAP[anmActor] ?? COLOR_MAP.anomali!, label: `Laporan Anomali 09:00 → PM`, ts: Date.now() },
   };
 }
 
-export function clearAnomalies(state: WorkflowSimState): WorkflowSimState {
+export function clearAnomalies(state: WorkflowSimState, appKey?: string): WorkflowSimState {
+  const key = appKey ? findApp(appKey).key : null;
+  if (!key) {
+    return {
+      ...state,
+      anomalies: [],
+      logs: state.logs.filter((l) => l.kind !== 'anomali'),
+      handoff: state.handoff && baseRoleKey(state.handoff.from) === 'anomali' ? null : state.handoff,
+    };
+  }
+  const targetActor = roleKeyForApp('anomali', key);
   return {
     ...state,
-    anomalies: [],
-    logs: state.logs.filter((l) => l.kind !== 'anomali'),
-    handoff: state.handoff?.from === 'anomali' ? null : state.handoff,
+    anomalies: state.anomalies.filter((a) => findApp(a.appKey).key !== key),
+    logs: state.logs.filter((l) => !(l.kind === 'anomali' && l.from === targetActor)),
+    handoff: state.handoff && state.handoff.from === targetActor ? null : state.handoff,
   };
 }
 
@@ -610,22 +672,26 @@ export function applyWorkflowToDesks(
   });
 
   const active = state.tickets.find((t) => t.id === state.activeTicketId) ?? state.tickets[0] ?? null;
-  const openTickets = state.tickets.filter((t) => t.stage !== 'done');
-  const unresolvedAnoms = state.anomalies.filter((a) => a.count > 0);
-  const latestAnomali = state.anomalies[0] ?? null;
-  const isRecentAnomaliHandoff =
-    state.handoff?.from === 'anomali' &&
-    state.handoff?.to === 'pm' &&
-    Math.abs(nowMs - state.handoff.ts) < 6000;
 
-  // Tiap actor otomatis menuju mejanya bila ada task/anomali untuk rolenya, dan bebas (santai) setelah selesai.
-  const ticketForRole = (roleKey: string): MaintenanceTicket | null => {
-    if (active && active.stage !== 'done' && STAGE_INFO[active.stage].owner === roleKey) return active;
-    return openTickets.find((t) => STAGE_INFO[t.stage].owner === roleKey) ?? null;
-  };
-
+  // Tiap actor di Lt. 1 (Inventori) & Lt. 2 (Akuntansi) otomatis menuju mejanya bila ada task/anomali aplikasinya, dan santai setelah selesai.
   return baseDesks.map((d) => {
-    const key = d.desk.key;
+    const actorApp = d.desk.appKey;
+    const key = baseRoleKey(d.desk.key);
+    const appTickets = state.tickets.filter((t) => findApp(t.appKey).key === actorApp);
+    const openTickets = appTickets.filter((t) => t.stage !== 'done');
+    const activeForApp = active && findApp(active.appKey).key === actorApp ? active : null;
+    const appAnoms = state.anomalies.filter((a) => findApp(a.appKey).key === actorApp);
+    const unresolvedAnoms = appAnoms.filter((a) => a.count > 0);
+    const latestAnomali = appAnoms[0] ?? null;
+    const isRecentAnomaliHandoff =
+      state.handoff?.from === roleKeyForApp('anomali', actorApp) &&
+      state.handoff?.to === roleKeyForApp('pm', actorApp) &&
+      Math.abs(nowMs - state.handoff.ts) < 6000;
+
+    const ticketForRole = (roleKey: string): MaintenanceTicket | null => {
+      if (activeForApp && activeForApp.stage !== 'done' && STAGE_INFO[activeForApp.stage].owner === roleKey) return activeForApp;
+      return openTickets.find((t) => STAGE_INFO[t.stage].owner === roleKey) ?? null;
+    };
 
     if (key === 'anomali') {
       if (isRecentAnomaliHandoff && latestAnomali) {
@@ -753,11 +819,16 @@ const OWNER_LABEL: Record<string, string> = {
   developer: 'Developer',
   tester: 'Tester',
   techwriter: 'Technical Writer',
+  pm_ak: 'PM Akuntansi',
+  developer_ak: 'Dev Akuntansi',
+  tester_ak: 'Tester Akuntansi',
+  techwriter_ak: 'Tech Writer Akuntansi',
 };
 
-/** Ringkasan Mission Board & metrik task langsung dari state Simulasi Maintenance PDAM. */
-export function simulationBoard(state: WorkflowSimState) {
-  const tickets = state.tickets.map((tk) => {
+/** Ringkasan Mission Board & metrik task langsung dari state Maintenance PDAM (dapat difilter per lantai). */
+export function simulationBoard(state: WorkflowSimState, floorFilter: 1 | 2 | 'all' = 'all') {
+  const scoped = floorFilter === 'all' ? state.tickets : state.tickets.filter((tk) => findApp(tk.appKey).floor === floorFilter);
+  const tickets = scoped.map((tk) => {
     const info = STAGE_INFO[tk.stage];
     const done = tk.stage === 'done';
     const statusText = done
@@ -767,16 +838,19 @@ export function simulationBoard(state: WorkflowSimState) {
           ? 'Merged: development'
           : 'Selesai · Siap Merge'
       : info.title;
-    const appName = findApp(tk.appKey).nama;
+    const app = findApp(tk.appKey);
+    const ownerActorKey = roleKeyForApp(info.owner, app.key);
     return {
       id: tk.id,
       kind: tk.kind,
       title: tk.title,
       pdam: tk.pdam,
-      appName,
-      ownerKey: info.owner,
-      ownerName: done ? 'Selesai' : (OWNER_LABEL[info.owner] ?? info.owner),
-      ownerColor: done ? '#4ade80' : tk.stage === 'pm_clarify' ? '#f87171' : (COLOR_MAP[info.owner] ?? '#93c5fd'),
+      appKey: app.key,
+      appName: app.nama,
+      floor: app.floor,
+      ownerKey: ownerActorKey,
+      ownerName: done ? 'Selesai' : (OWNER_LABEL[ownerActorKey] ?? ownerActorKey),
+      ownerColor: done ? '#4ade80' : tk.stage === 'pm_clarify' ? '#f87171' : (COLOR_MAP[ownerActorKey] ?? '#93c5fd'),
       statusText,
       step: done ? 9 : info.step,
       reworkCount: tk.reworkCount,
@@ -797,15 +871,15 @@ export function simulationBoard(state: WorkflowSimState) {
     text: `${t.title} — ${t.pdam} · ${t.appName} (${t.statusText})`,
   }));
 
-  const activeCount = state.tickets.filter((x) => x.stage !== 'done').length;
-  const totalRework = state.tickets.reduce((n, x) => n + x.reworkCount, 0);
-  const doneCount = state.tickets.filter((x) => x.stage === 'done').length;
+  const activeCount = scoped.filter((x) => x.stage !== 'done').length;
+  const totalRework = scoped.reduce((n, x) => n + x.reworkCount, 0);
+  const doneCount = scoped.filter((x) => x.stage === 'done').length;
 
   return {
     items,
     tickets,
     metrics: [
-      { label: 'Total task', nilai: `${state.tickets.length}`, name: 'PM' },
+      { label: 'Total task', nilai: `${scoped.length}`, name: 'PM' },
       { label: 'Task aktif', nilai: `${activeCount}`, name: 'PM' },
       { label: 'Revisi QA', nilai: `${totalRework}x`, name: 'Tester' },
       { label: 'Task selesai', nilai: `${doneCount}`, name: 'PM' },

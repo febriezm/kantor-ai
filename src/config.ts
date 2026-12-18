@@ -42,6 +42,10 @@ export interface Agen {
   /** Tugasnya, satu baris. */
   tugas: string;
   ruang: RoomKey;
+  /** Lantai penempatan (1 = Inventori, 2 = Akuntansi). */
+  lantai?: 1 | 2;
+  /** Aplikasi yang ditangani oleh actor. */
+  appKey?: string;
   /** Warna baju. */
   warna: string;
   /** Posisi meja (x kiri–kanan −11…11, z belakang–depan −8.5…8.5). */
@@ -49,13 +53,20 @@ export interface Agen {
   z: number;
 }
 
-/** Lima agen PDAM Specialist: PM & Anomali di Ruang PM atas, 3 tim di Ruang Kerja tengah kantor. */
+/** Sepuluh agen PDAM Specialist: 5 agen Aplikasi Inventori di Lantai 1 & 5 agen Aplikasi Akuntansi di Lantai 2. */
 export const AGEN: Agen[] = [
-  { key: 'pm', nama: 'PM', tugas: 'Manajemen proyek PDAM Tirta Sukapura', ruang: 'pm', warna: '#e4572e', x: -4.95, z: -6.2 },
-  { key: 'anomali', nama: 'Anomali', tugas: 'Audit anomali Aplikasi Inventori', ruang: 'pm', warna: '#8e6bd8', x: -2.1, z: -6.2 },
-  { key: 'developer', nama: 'Developer', tugas: 'Pengembangan Aplikasi Inventori', ruang: 'kerja', warna: '#3a86ff', x: -3.8, z: 0.3 },
-  { key: 'tester', nama: 'Tester', tugas: 'QA mutasi & stok Inventori', ruang: 'kerja', warna: '#2a9d8f', x: -0.4, z: 0.3 },
-  { key: 'techwriter', nama: 'Technical Writer', tugas: 'SDD, SOP & laporan Inventori', ruang: 'kerja', warna: '#f2b134', x: 6.6, z: 0.3 },
+  // Lantai 1 — Aplikasi Inventori
+  { key: 'pm', nama: 'PM', tugas: 'Manajemen proyek Aplikasi Inventori', ruang: 'pm', lantai: 1, appKey: 'inventori', warna: '#e4572e', x: -4.95, z: -6.2 },
+  { key: 'anomali', nama: 'Anomali', tugas: 'Audit anomali Aplikasi Inventori', ruang: 'pm', lantai: 1, appKey: 'inventori', warna: '#8e6bd8', x: -2.1, z: -6.2 },
+  { key: 'developer', nama: 'Developer', tugas: 'Pengembangan Aplikasi Inventori', ruang: 'kerja', lantai: 1, appKey: 'inventori', warna: '#3a86ff', x: -3.8, z: 0.3 },
+  { key: 'tester', nama: 'Tester', tugas: 'QA mutasi & stok Inventori', ruang: 'kerja', lantai: 1, appKey: 'inventori', warna: '#2a9d8f', x: -0.4, z: 0.3 },
+  { key: 'techwriter', nama: 'Technical Writer', tugas: 'SDD, SOP & laporan Inventori', ruang: 'kerja', lantai: 1, appKey: 'inventori', warna: '#f2b134', x: 6.6, z: 0.3 },
+  // Lantai 2 — Aplikasi Akuntansi
+  { key: 'pm_ak', nama: 'PM Akuntansi', tugas: 'Manajemen proyek Aplikasi Akuntansi', ruang: 'pm', lantai: 2, appKey: 'akuntansi', warna: '#fb7185', x: -4.95, z: -6.2 },
+  { key: 'anomali_ak', nama: 'Anomali Akuntansi', tugas: 'Audit jurnal & neraca Akuntansi', ruang: 'pm', lantai: 2, appKey: 'akuntansi', warna: '#c084fc', x: -2.1, z: -6.2 },
+  { key: 'developer_ak', nama: 'Dev Akuntansi', tugas: 'Pengembangan Aplikasi Akuntansi', ruang: 'kerja', lantai: 2, appKey: 'akuntansi', warna: '#38bdf8', x: -3.8, z: 0.3 },
+  { key: 'tester_ak', nama: 'Tester Akuntansi', tugas: 'QA jurnal & laporan Akuntansi', ruang: 'kerja', lantai: 2, appKey: 'akuntansi', warna: '#4ade80', x: -0.4, z: 0.3 },
+  { key: 'techwriter_ak', nama: 'Tech Writer Akuntansi', tugas: 'Dokumentasi & laporan Akuntansi', ruang: 'kerja', lantai: 2, appKey: 'akuntansi', warna: '#fbbf24', x: 6.6, z: 0.3 },
 ];
 
 export type Aktivitas = 'kerja' | 'laporan' | 'belajar' | 'meeting';

@@ -52,5 +52,23 @@
         "nilai": "12 kasus"
       }
     ]
+  },
+  "pm_ak": {
+    "ringkasan": "Koordinasi Lantai 2 Aplikasi Akuntansi PDAM Tirta Sukapura siap menerima task.",
+    "menunggu": [
+      "Persiapan repo & MCP DB Aplikasi Akuntansi Sukapura"
+    ]
+  },
+  "anomali_ak": {
+    "ringkasan": "Audit jurnal, buku besar & neraca saldo Akuntansi siap dijalankan pukul 09:00."
+  },
+  "developer_ak": {
+    "ringkasan": "Siap mengerjakan modul jurnal, buku besar & laporan keuangan Akuntansi."
+  },
+  "tester_ak": {
+    "ringkasan": "Siap menguji validitas debit/kredit jurnal dan laporan neraca Akuntansi."
+  },
+  "techwriter_ak": {
+    "ringkasan": "Siap menyusun laporan perubahan & dokumentasi Aplikasi Akuntansi."
   }
 }

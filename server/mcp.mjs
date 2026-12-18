@@ -86,12 +86,23 @@ const getHttpMcpEnv = (env = process.env) => {
   return { url, token, database };
 };
 
+const getAkuntansiMcpEnv = (env = process.env) => {
+  const url = (env.MCP_AKUNTANSI_URL || '').trim();
+  const token = (env.MCP_AKUNTANSI_TOKEN || '').trim();
+  const database = (env.MCP_AKUNTANSI_DATABASE || 'db_akuntansi_sukapura').trim();
+  const anomaliSp = (env.MCP_AKUNTANSI_ANOMALI_SP || '').trim();
+  return { url, token, database, anomaliSp };
+};
+
 export function getMcpConfigStatus(env = process.env) {
-  const { url, token, database } = getHttpMcpEnv(env);
-  const configured = Boolean(url && token);
+  const inv = getHttpMcpEnv(env);
+  const ak = getAkuntansiMcpEnv(env);
+  const invConfigured = Boolean(inv.url && inv.token);
+  const akConfigured = Boolean(ak.url && ak.token);
   return {
-    http: { name: 'MCP HTTP', database, configured },
-    anyConfigured: configured,
+    http: { name: 'MCP HTTP', database: inv.database, configured: invConfigured },
+    akuntansi: { name: 'MCP HTTP Akuntansi', database: ak.database, configured: akConfigured },
+    anyConfigured: invConfigured || akConfigured,
   };
 }
 
@@ -390,8 +401,85 @@ function normNomor(raw) {
   return Number.isFinite(n) ? n.toFixed(1) : String(raw || '').trim();
 }
 
-/** Jalankan audit anomali read-only sp_simentor_anomali & sp_simentor_anomali_detail melalui HTTP MCP Server. */
-export async function runRealMcpAudit(env = process.env) {
+/** Jalankan audit anomali read-only per aplikasi ('inventori' | 'akuntansi') melalui HTTP MCP Server. */
+export async function runRealMcpAudit(env = process.env, appKey = 'inventori') {
+  if (appKey === 'akuntansi') {
+    const ak = getAkuntansiMcpEnv(env);
+    if (!ak.url || !ak.token) {
+      return {
+        ok: false,
+        liveSources: [],
+        errors: ['Konfigurasi MCP_AKUNTANSI_URL / MCP_AKUNTANSI_TOKEN di .env belum diisi.'],
+        reason: 'Konfigurasi MCP Akuntansi (.env MCP_AKUNTANSI_URL / MCP_AKUNTANSI_TOKEN) belum diisi.',
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'akuntansi',
+        details: [],
+        totalCount: 0,
+      };
+    }
+    const queryTool = (env.MCP_AKUNTANSI_QUERY_TOOL || `query_${ak.database}`).trim();
+    if (!ak.anomaliSp) {
+      return {
+        ok: false,
+        liveSources: [],
+        errors: ['SP / query audit anomali Akuntansi (MCP_AKUNTANSI_ANOMALI_SP) belum disetel di .env.'],
+        reason: 'SP audit anomali Akuntansi belum disetel (MCP_AKUNTANSI_ANOMALI_SP).',
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'akuntansi',
+        details: [],
+        totalCount: 0,
+      };
+    }
+    try {
+      const sql = ak.anomaliSp.toUpperCase().startsWith('SELECT') ? ak.anomaliSp : `CALL ${ak.anomaliSp}()`;
+      const raw = await callHttpMcp(ak.url, ak.token, queryTool, { query: sql, mask_pii: true });
+      const rows = parseTabularMcp(raw);
+      const positive = rows.filter((r) => Number(r.jumlah ?? r.count ?? 0) > 0);
+      const totalCount = positive.reduce((s, r) => s + Number(r.jumlah ?? r.count ?? 0), 0);
+      const details =
+        positive.length === 0
+          ? [{
+              judul: 'Database Akuntansi Aman — Tidak Ada Anomali',
+              rincian: `Audit ${ak.anomaliSp} (${ak.database}) dalam kondisi normal.`,
+              tabel: `Audit 09:00 · ${ak.database}`,
+              jumlah: 0,
+              tingkat: 'sedang',
+            }]
+          : positive.map((r) => {
+              const jml = Number(r.jumlah ?? r.count ?? 0);
+              return {
+                judul: String(r.judul || r.keterangan || 'Temuan Anomali Akuntansi'),
+                rincian: String(r.rincian || r.keterangan || `Ditemukan ${jml} data perlu diperiksa.`),
+                tabel: String(r.tabel || ak.anomaliSp),
+                jumlah: jml,
+                tingkat: jml >= 5 ? 'tinggi' : 'sedang',
+              };
+            });
+      return {
+        ok: true,
+        liveSources: [`${ak.anomaliSp}@${ak.database}`],
+        errors: [],
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'akuntansi',
+        totalCount,
+        details,
+        reason: null,
+      };
+    } catch (e) {
+      const msg = `HTTP MCP Akuntansi: ${e instanceof Error ? e.message : String(e)}`;
+      return {
+        ok: false,
+        liveSources: [],
+        errors: [msg],
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'akuntansi',
+        totalCount: 0,
+        details: [],
+        reason: msg,
+      };
+    }
+  }
+
   const { url, token, database } = getHttpMcpEnv(env);
   if (!url || !token) {
     return {

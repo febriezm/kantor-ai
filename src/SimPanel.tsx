@@ -15,7 +15,11 @@ import {
 
 export interface IntegrationStatus {
   amora: { configured: boolean; baseUrl: string; hasAuth?: boolean; webhookEnabled?: boolean };
-  mcp: { http: { name: string; database: string; configured: boolean }; anyConfigured: boolean };
+  mcp: {
+    http: { name: string; database: string; configured: boolean };
+    akuntansi?: { name: string; database: string; configured: boolean };
+    anyConfigured: boolean;
+  };
 }
 
 export interface KnowledgeDoc {
@@ -72,8 +76,9 @@ interface Props {
   onClarifyTicket: (ticketId: string, title: string) => void;
   onConfirmDb: () => void;
   onMergeBranch: (branch: 'development' | 'production') => void;
-  onTriggerAnomali: () => void;
+  onTriggerAnomali: (appKey?: string) => void;
   onReset: () => void;
+  activeFloor?: 1 | 2 | 'all';
 }
 
 const PIPELINE: { stage: WorkflowStage; role: string; title: string; desc: string; isLoop?: boolean }[] = [
@@ -106,21 +111,34 @@ export default function SimPanel({
   onMergeBranch,
   onTriggerAnomali,
   onReset,
+  activeFloor = 1,
 }: Props) {
   const [source, setSource] = useState<TicketSource>('whatsapp_amora');
   const [pdam, setPdam] = useState<string>(PDAM_CLIENTS[0]);
-  const [appKey, setAppKey] = useState<string>('inventori');
+  const [appKey, setAppKey] = useState<string>(activeFloor === 2 ? 'akuntansi' : 'inventori');
   const [kind, setKind] = useState<TicketKind>('bug');
   const [title, setTitle] = useState('');
   const [clarifyTitle, setClarifyTitle] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [tab, setTab] = useState<'flow' | 'intake' | 'knowledge'>('flow');
 
-  const active = state.activeTicketId ? (state.tickets.find((t) => t.id === state.activeTicketId) ?? null) : null;
+  const floorApps = activeFloor === 'all' ? APP_CATALOG : APP_CATALOG.filter((a) => a.floor === activeFloor);
+  const floorTitle = activeFloor === 2 ? 'Lt. 2 · Akuntansi' : activeFloor === 1 ? 'Lt. 1 · Inventori' : 'Semua Lantai';
+  const scopedTickets = activeFloor === 'all' ? state.tickets : state.tickets.filter((t) => findApp(t.appKey).floor === activeFloor);
+  const scopedAnomalies = activeFloor === 'all' ? state.anomalies : state.anomalies.filter((a) => findApp(a.appKey).floor === activeFloor);
+  const scopedLogs = activeFloor === 'all'
+    ? state.logs
+    : state.logs.filter((l) => (activeFloor === 2 ? l.from.endsWith('_ak') || l.to.endsWith('_ak') : !l.from.endsWith('_ak') && !l.to.endsWith('_ak')));
+  const active = state.activeTicketId ? (scopedTickets.find((t) => t.id === state.activeTicketId) ?? null) : null;
   const activeApp = findApp(active?.appKey ?? appKey);
   const activeIdx = active ? PIPELINE.findIndex((x) => x.stage === active.stage) : -1;
-  const openCount = state.tickets.filter((t) => t.stage !== 'done').length;
-  const anomCount = state.anomalies.reduce((n, a) => n + a.count, 0);
+  const openCount = scopedTickets.filter((t) => t.stage !== 'done').length;
+  const anomCount = scopedAnomalies.reduce((n, a) => n + a.count, 0);
+
+  useEffect(() => {
+    if (activeFloor === 2) setAppKey('akuntansi');
+    else if (activeFloor === 1) setAppKey('inventori');
+  }, [activeFloor]);
 
   useEffect(() => {
     if (active) setClarifyTitle(active.title);
@@ -166,7 +184,7 @@ export default function SimPanel({
     <section className="ko-sim" aria-label="Panel Maintenance PDAM">
           <div className="ko-sim-head">
             <div>
-              <b>Maintenance PDAM</b>
+              <b>Maintenance PDAM · {floorTitle}</b>
               <small>
                 {workerOnline ? '🟢 Backend Worker & MCP Aktif' : '⚪ Mode Offline'} · Actor bergerak otomatis
               </small>
@@ -229,21 +247,26 @@ export default function SimPanel({
                 <label>
                   Aplikasi
                   <select value={appKey} onChange={(e) => setAppKey(e.target.value)}>
-                    {APP_CATALOG.filter((a) => a.key === FOCUS_SCOPE.appKey).map((a) => (
+                    {floorApps.map((a) => (
                       <option key={a.key} value={a.key}>
-                        {a.nama}
+                        Lt. {a.floor} · {a.nama}{a.ready === false ? ' (Kerangka)' : ''}
                       </option>
                     ))}
                   </select>
                 </label>
               </div>
+              {findApp(appKey).ready === false && (
+                <small className="ko-sim-notice">
+                  Lantai 2 (Akuntansi) saat ini berstatus kerangka — repo &amp; MCP Akuntansi dapat dihubungkan di .env kapan saja.
+                </small>
+              )}
               <label>
                 Judul / Deskripsi Task
                 <input
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Contoh: Penambahan fitur master stok..."
+                  placeholder={appKey === 'akuntansi' ? 'Contoh: Penambahan filter jurnal penutup...' : 'Contoh: Penambahan fitur master stok...'}
                 />
               </label>
               <button type="submit" className="ko-sim-primary">
@@ -260,7 +283,7 @@ export default function SimPanel({
                     <div className="ko-sim-card-top">
                       <b>{active.id} · {active.pdam}</b>
                       <span className={`ko-sim-badge ${active.stage === 'qa_rework' ? 'warn' : active.stage === 'done' ? 'ok' : ''}`}>
-                        {active.kind.toUpperCase()}
+                        Lt. {activeApp.floor} · {active.kind.toUpperCase()}
                         {active.reworkCount > 0 ? ` · ${active.reworkCount}x QA` : ''}
                       </span>
                     </div>
@@ -444,7 +467,7 @@ export default function SimPanel({
                             : '▶ Eksekusi'}
                       </button>
                     )}
-                    <button type="button" className="anm" onClick={onTriggerAnomali}>
+                    <button type="button" className="anm" onClick={() => onTriggerAnomali(active.appKey)}>
                       🔍 Cek Anomali 09:00
                     </button>
                   </div>
@@ -507,19 +530,19 @@ export default function SimPanel({
                   })()}
                   <div className="ko-sim-logs">
                     <div className="ko-sim-logs-head">
-                      <b>Log Aktivitas</b>
-                      <span>{state.logs.length} catatan</span>
+                      <b>Log Aktivitas ({floorTitle})</b>
+                      <span>{scopedLogs.length} catatan</span>
                     </div>
                     <ul>
-                      {state.logs.length > 0 ? (
-                        state.logs.slice(0, 8).map((l) => (
+                      {scopedLogs.length > 0 ? (
+                        scopedLogs.slice(0, 8).map((l) => (
                           <li key={l.id} className={l.kind}>
                             <small>[{l.time} · Tahap {l.stepNo}]</small> {l.message}
                           </li>
                         ))
                       ) : (
                         <li className="info">
-                          <small>[Siaga]</small> Belum ada aktivitas untuk task ini.
+                          <small>[Siaga]</small> Belum ada aktivitas untuk {floorTitle}.
                         </li>
                       )}
                     </ul>
@@ -528,19 +551,19 @@ export default function SimPanel({
               ) : (
                 <div className="ko-sim-card">
                   <div className="ko-sim-card-top">
-                    <b>Belum Ada Task Dipilih</b>
+                    <b>Belum Ada Task Dipilih ({floorTitle})</b>
                     <span className="ko-sim-badge ok">Bersih</span>
                   </div>
                   <p>
-                    {state.tickets.length > 0
-                      ? 'Klik salah satu task di card Mission Board untuk menampilkan detail & alur kerjanya, atau klik lagi task terpilih untuk menutup.'
-                      : 'Tambahkan task baru lewat tab + Buat Task, atau jalankan audit SP Anomali 09:00.'}
+                    {scopedTickets.length > 0
+                      ? `Klik salah satu task ${floorTitle} di card Mission Board untuk menampilkan detail & alur kerjanya.`
+                      : `Tambahkan task baru ${floorTitle} lewat tab + Buat Task, atau jalankan audit anomali 09:00.`}
                   </p>
                   <div className="ko-sim-ctrls">
                     <button type="button" className="ko-sim-primary" onClick={() => setTab('intake')}>
                       + Buat Task Baru
                     </button>
-                    <button type="button" className="anm" onClick={onTriggerAnomali}>
+                    <button type="button" className="anm" onClick={() => onTriggerAnomali(activeFloor === 2 ? 'akuntansi' : 'inventori')}>
                       🔍 Cek Anomali 09:00
                     </button>
                   </div>
@@ -557,7 +580,12 @@ export default function SimPanel({
                   <span className={`ko-sim-badge ${workerOnline ? 'ok' : ''}`}>{workerOnline ? 'Online' : 'Offline'}</span>
                 </div>
                 <div className="ko-sim-int-list">
-                  <span>MCP HTTP: <b>{integrations?.mcp.http.configured ? `Aktif (${integrations.mcp.http.database})` : 'Belum disetel (.env)'}</b></span>
+                  {activeFloor !== 2 && (
+                    <span>MCP Inventori (Lt. 1): <b>{integrations?.mcp.http.configured ? `Aktif (${integrations.mcp.http.database})` : 'Belum disetel (.env)'}</b></span>
+                  )}
+                  {activeFloor !== 1 && (
+                    <span>MCP Akuntansi (Lt. 2): <b>{integrations?.mcp.akuntansi?.configured ? `Aktif (${integrations.mcp.akuntansi.database})` : 'Menunggu konfigurasi (.env)'}</b></span>
+                  )}
                   <span>Amora API: <b>{integrations?.amora.configured ? 'Terhubung' : 'Belum diisi (pakai + Buat Task)'}</b></span>
                 </div>
                 {onSyncAmora && (
@@ -568,44 +596,49 @@ export default function SimPanel({
                 {syncNotice && <small className="ko-sim-notice">{syncNotice}</small>}
               </div>
 
-              <div className="ko-sim-card">
-                <div className="ko-sim-card-top">
-                  <b>{activeApp.nama}</b>
-                  <span className="ko-sim-badge ok">Git + Read-Only DB</span>
-                </div>
-                <p>{activeApp.ringkasanKnowledge}</p>
-                <div className="ko-sim-meta-row">
-                  <code>{activeApp.knowledgeFile}</code>
-                  <code>{activeApp.mcpDb}</code>
-                </div>
-                <div className="ko-sim-kb-grid">
-                  <div>
-                    <b>Modul Utama</b>
-                    <ul>
-                      {activeApp.modulUtama.map((m) => (
-                        <li key={m}>{m}</li>
-                      ))}
-                    </ul>
+              {floorApps.map((app) => {
+                const liveDoc = knowledgeDocs.find((d) => d.appKey === app.key);
+                const mcpOk = app.key === 'akuntansi' ? integrations?.mcp.akuntansi?.configured : integrations?.mcp.http.configured;
+                return (
+                  <div key={app.key} className="ko-sim-card">
+                    <div className="ko-sim-card-top">
+                      <b>Lt. {app.floor} · {app.nama}</b>
+                      <span className={`ko-sim-badge ${app.ready === false && !mcpOk ? 'warn' : 'ok'}`}>
+                        {app.ready === false && !mcpOk ? 'Kerangka Siap' : 'Git + Read-Only DB'}
+                      </span>
+                    </div>
+                    <p>{app.ringkasanKnowledge}</p>
+                    <div className="ko-sim-meta-row">
+                      <code>{app.knowledgeFile}</code>
+                      <code>{app.mcpDb}</code>
+                    </div>
+                    <div className="ko-sim-kb-grid">
+                      <div>
+                        <b>Modul Utama</b>
+                        <ul>
+                          {app.modulUtama.map((m) => (
+                            <li key={m}>{m}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <b>Tabel Kunci (Read-Only)</b>
+                        <ul>
+                          {app.tabelKunci.map((tb) => (
+                            <li key={tb}><code>{tb}</code></li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                    {liveDoc && (
+                      <details className="ko-sim-details">
+                        <summary>Lihat dokumen lengkap {liveDoc.file}</summary>
+                        <pre className="ko-sim-md">{liveDoc.content}</pre>
+                      </details>
+                    )}
                   </div>
-                  <div>
-                    <b>Tabel Kunci (Read-Only)</b>
-                    <ul>
-                      {activeApp.tabelKunci.map((tb) => (
-                        <li key={tb}><code>{tb}</code></li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-                {(() => {
-                  const liveDoc = knowledgeDocs.find((d) => d.appKey === activeApp.key);
-                  return liveDoc ? (
-                    <details className="ko-sim-details">
-                      <summary>Lihat dokumen lengkap {liveDoc.file}</summary>
-                      <pre className="ko-sim-md">{liveDoc.content}</pre>
-                    </details>
-                  ) : null;
-                })()}
-              </div>
+                );
+              })}
             </div>
           )}
         </section>

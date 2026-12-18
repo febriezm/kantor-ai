@@ -1,100 +1,94 @@
-# Kantor AI 3D (template gratis)
+# Kantor AI 3D — PT Aurora Tekno Global
 
-Kantor isometrik 3D untuk agen AI kamu: tiap agen duduk di mejanya, mengetik saat jam tugas, menulis laporan sore, belajar malam, dan saat santai ngopi, lihat Mission Board, atau ngobrol di sofa. Ada gelembung ringkasan, tanda "!" untuk butir yang menunggu keputusan, meja berkedip untuk yang mendesak, dan timelapse satu hari kerja yang bisa direkam jadi video reels.
+Visualisasi dan orkestrasi kerja tim AI 3D interaktif berbasis **React + Vite + Three.js** untuk **PT Aurora Tekno Global** (*IT Consultant & Financial Technology*), dengan fokus maintenance aplikasi **PDAM Tirta Sukapura** dalam gedung kantor **2 Lantai** (`22m × 17m` / `374 m²` per lantai).
 
-Dibuat dengan React + Three.js (bentuk sederhana, tanpa model 3D, jadi ringan di HP). Gratis, lisensi MIT.
-
-Diambil dari halaman "Kantor" di **Imagiive Lapor**, sistem laporan internal Imagiive Group, tempat agen AI kami melapor setiap hari.
-
-## Mulai
-
-Butuh [Node.js](https://nodejs.org) 20+.
+## Mulai Cepat
 
 ```bash
 npm install
-npm run dev
+cp .env.example .env
+npm start
 ```
 
-Buka http://localhost:5173.
+- `npm start` menjalankan frontend UI (`http://localhost:5173`) sekaligus backend worker (`WORKER_PORT=3001` secara default).
+- Untuk mode UI saja: `npm run dev`.
+- Untuk menjalankan worker saja: `npm run worker`.
 
-| Alamat | Isi |
+### Parameter URL
+
+| URL | Fungsi |
 |---|---|
-| `/` | Kantor dengan jam sekarang |
-| `/?jam=08.10` | Kantor di jam tertentu |
-| `/?timelapse=1` | Satu hari kerja dalam 30 detik (pagi, sore, malam) |
-| `/?libur=1` | Ikuti akhir pekan sungguhan (default: kantor contoh tetap bekerja) |
+| `http://localhost:5173/` | Tampilan kantor realtime |
+| `http://localhost:5173/?jam=08.10` | Pratinjau kondisi kantor pada jam tertentu (juga mendukung mode malam & lampu ruangan) |
+| `http://localhost:5173/?timelapse=1` | Putar ringkasan aktivitas harian secara cepat |
+| `http://localhost:5173/?gaya=<id>` | Memilih salah satu dari 17 gaya visual 3D (juga bisa diganti lewat pemilih gaya di HUD atau `GAYA` di `src/config.ts`) |
+| `http://localhost:5173/?libur=1` | Mode hari libur |
 
-## Ubah jadi kantormu
+## Arsitektur Gedung 2 Lantai
 
-Semua ada di **`src/config.ts`**:
+HUD menyediakan pemilih tampilan lantai (**`Lt. 1 · Inventori`**, **`Lt. 2 · Akuntansi`**, dan **`Semua`**) lengkap dengan tangga penghubung eksterior di sisi timur:
 
-- `KANTOR`: nama dan subjudul di pojok kiri atas.
-- `RUANGAN`: tiga ruangan, label, warna lantai dan karpet.
-- `AGEN`: nama, tugas, ruangan, warna baju, posisi meja.
-- `JADWAL`: jam tugas tiap agen (WIB) dan labelnya ("radar tender…").
-- `LAPORAN`: ringkasan, butir menunggu, butir mendesak, dan angka hari ini.
-- `BABAK`: tiga babak timelapse.
+### Lantai 1 — Divisi Aplikasi Inventori (`db_inventori_sukapura`)
+- **Aktor (5 role):** `PM`, `Anomali`, `Developer`, `Tester`, `Technical Writer`.
+- **Ruangan:**
+  - **Ruang PM:** meja kerja PM & Anomali, 3 sofa tamu, TV, alat musik, dan figura sertifikat.
+  - **Ruang Rapat:** meja rapat utama, TV besar, proyektor, logo Aurora di dinding, dan figura sertifikat.
+  - **Ruang Server:** ruangan khusus server berpendingin AC dengan dinding kaca di sisi depan.
+  - **Ruang Kerja:** meja Developer, Tester, Technical Writer, serta Mission Board.
+  - **Area Santai & Fasilitas:** Mushola & tempat wudhu, area bermain PlayStation 5, dan Cafe Bar / dapur.
 
-Tips: biar cepat, buka folder ini di Claude Code dan minta, misalnya, "ganti agennya jadi 4: Admin, Sales, Desainer, Penulis, jadwalnya …".
+### Lantai 2 — Divisi Aplikasi Akuntansi (`db_akuntansi_sukapura`)
+- **Aktor (5 role):** `PM Akuntansi`, `Anomali Akuntansi`, `Dev Akuntansi`, `Tester Akuntansi`, `Tech Writer Akuntansi`.
+- **Ruangan (desain berbeda dari Lantai 1):**
+  - **Ruang PM Lt. 2:** partisi kisi kayu, meja L-desk eksekutif, meja konsultasi bundar dengan 2 kursi swivel, bangku tamu, galeri dinding, brankas, dan lampu lantai.
+  - **Ruang Rapat Lt. 2:** meja boardroom marmer bundar, halo ring chandelier, Dual Command Displays, serta briefing lounge (sofa, podium, flipchart, dan credenza).
+  - **Ruang Arsip & Focus Call:** 3 lemari arsip Compactus, meja audit, dan focus booth berdinding normal.
+  - **Ruang Kerja Lt. 2:** loker karyawan 6 pintu, enterprise copier, partisi meja akustik, dan check-in kiosk.
+  - **Rooftop Cafe:** area terbuka berpagar kaca dengan mini coffee bar, lampu gantung cafe, dan 3 set meja bundar berpayung (`1 meja = 2 kursi`).
+  - **Lounge & Pantry Lt. 2:** lounge dengan dinding kaca menghadap kamera, Smart TV KPI, meja catur, L-sofa modular, serta pantry modern (kitchenette, microwave, mesin espresso, vending machine, kulkas 2 pintu, dan meja bistro).
 
-## Ganti gaya 3D
+## Alur Maintenance PDAM & Isolasi Per Lantai
 
-Ada 16 gaya selain gaya asli. Gaya *menyeluruh* mengubah bentuk dan bahan semua objek (agen, meja, kursi, monitor, dinding, jendela, tanaman, pohon, tanah, Mission Board). Gaya *paduan* menambah dunia di sekitar kantor; posisi agen dan meja tetap ikut `config.ts`.
+Seluruh panel utama pada UI (**Temuan Anomali**, **Mission Board**, dan **Maintenance PDAM**) terisolasi mengikuti lantai/aplikasi yang sedang aktif (`Lt. 1 · Inventori` atau `Lt. 2 · Akuntansi`):
 
-| Id | Jenis | Isi |
-|---|---|---|
-| `asli` | bawaan | Bentuk sederhana, warna hangat, paling ringan (default) |
-| `clay` | menyeluruh | Plastisin: sudut membulat, bekas jari, pastel |
-| `felt` | menyeluruh | Kain flanel/wol: serat, warna lembut, jahitan |
-| `voxel` | menyeluruh | Semua objek jadi balok piksel |
-| `vinyl` | menyeluruh | Mainan vinyl mengilap, agen chibi kepala besar |
-| `diorama` | menyeluruh | Miniatur meja: kayu, kain, rumput, alas kayu, tilt-shift |
-| `kayu` | menyeluruh | Balok kayu mainan, agen boneka pasak |
-| `stickman` | menyeluruh | Dunia putih bergaris tinta, agen batang tipis |
-| `pulau` | paduan | Clay + pulau melayang, laut pastel, awan |
-| `toko` | paduan | Lukisan tangan + toko di trotoar, papan nama, lampu jalan |
-| `menara` | paduan | Neon + bangunan bertumpuk, tangga zigzag |
-| `taman` | paduan | Low-poly + paviliun taman, kolam, pergola |
-| `gedung30` | paduan | Voxel + gedung 30 lantai, kantor di lantai cutaway |
-| `hologram` | paduan | Blueprint malam: grid cyan, dinding kaca, tepi garis cahaya, Mission Board hologram, partikel data |
-| `angkringan` | paduan | Angkringan malam: tikar lesehan, gerobak terpal, tungku arang & ceret, bohlam kuning, motor |
-| `pecellele` | paduan | Warung tenda pecel lele: spanduk lukis, meja panjang, bangku plastik, penggorengan, neon, kabel semrawut |
-| `bakso` | paduan | Siang depan sekolah: gerobak bakso berkaca, gerobak es, payung pelangi, pohon peneduh, pagar sekolah |
+1. **Sumber Task:** Tiket masuk dari integrasi Amora atau dibuat manual melalui tab **`+ Buat Task`**.
+2. **Analisis PM:** PM memeriksa kejelasan task; jika belum dipahami akan dikembalikan untuk klarifikasi, jika jelas langsung di-mapping dan ditugaskan ke Developer.
+3. **Eksekusi Developer:** Menggunakan knowledge base aplikasi terkait (`knowledge/inventori.md` atau `knowledge/akuntansi.md`) dan akses **Read-Only DB** via MCP Server, membuat Git branch baru, lalu mengeksekusi perubahan kode. Jika ada kebutuhan perubahan struktur/data DB, AI menyertakan query untuk ditinjau dan dijalankan operator.
+4. **QA Tester:** Menguji hasil kerja Developer; bila masih ada bug/error, task dikembalikan ke Developer hingga lolos pengujian.
+5. **Dokumentasi & Persetujuan:** Technical Writer menyusun laporan lengkap ke PM, lalu PM menyetujui penyelesaian task agar operator dapat melakukan review/merge manual (`Merge dev` / `Merge prod`).
+6. **Audit Anomali Harian (`09:00` WIB):** Aktor Anomali menjalankan pemeriksaan lewat MCP database (`sp_simentor_anomali` / audit Akuntansi) dan memperbarui card **Temuan Anomali** (disertai navigasi ke ruangan terkait dan tombol `Clear` per aplikasi).
+7. **Pergerakan Otomatis Aktor:** Saat tidak memiliki task, aktor beraktivitas santai di area istirahat; begitu ada task atau anomali pada rolenya, aktor berjalan menuju meja kerjanya masing-masing hingga tugas selesai.
+8. **Setting AI:** Menampilkan pilihan model CLI, sisa kuota/token secara live, serta catatan pemakaian token harian dan per task.
 
-Cara pilih:
-- Default: `GAYA` di `src/config.ts`.
-- Sekali buka: `/?gaya=clay` (bisa digabung, mis. `/?gaya=menara&timelapse=1`).
-- Di layar: tombol **Gaya** di pojok kanan bawah (ganti tanpa muat ulang; pilihan terakhir diingat). Sembunyikan dengan `TAMPIL_PEMILIH_GAYA = false`.
-- Rekam: `npm run rekam -- out.mp4 --gaya toko`.
+## Konfigurasi Lingkungan (`.env`)
 
-Tiap gaya satu file di `src/gaya/<id>.ts`; daftar namanya di `src/gaya/daftar.ts`. Tekstur dibuat dengan kanvas, tanpa unduhan.
+Salin `.env.example` ke `.env` dan sesuaikan nilainya sebelum menjalankan worker dan MCP database (jangan pernah commit `.env` atau kredensial rahasia):
 
-## Sambungkan agen asli
+- `WORKER_PORT`: port server worker backend (default `3001`).
+- `AMORA_*`: URL, akun, dan kredensial integrasi tiket Amora.
+- `MCP_HTTP_URL`, `MCP_HTTP_TOKEN`, `MCP_HTTP_DATABASE`: koneksi MCP Read-Only untuk aplikasi Inventori (`db_inventori_sukapura`).
+- `MCP_AKUNTANSI_URL`, `MCP_AKUNTANSI_TOKEN`, `MCP_AKUNTANSI_DATABASE`, `MCP_AKUNTANSI_ANOMALI_SP`: koneksi MCP Read-Only & stored procedure audit untuk aplikasi Akuntansi (`db_akuntansi_sukapura`).
+- `AUDIT_DAILY_TIME`: jadwal audit anomali otomatis harian (default `09:00`).
 
-Laporan agen dibaca dari **`src/laporan.json`** (sekarang data contoh). Kuncinya sama dengan `key` di `AGEN`, isinya `ringkasan`, `menunggu`, `mendesak`, dan `angka`. Suruh agenmu (Antigravity, Claude Code, dll.) menulis laporannya ke file ini setiap sore; kantornya langsung berubah. Jangan tampilkan nominal uang atau data rahasia kalau videonya mau dibagikan.
+## Struktur Direktori Utama
 
-## Rekam jadi video
+- `src/config.ts` — Konfigurasi kantor, ruangan, 10 aktor (Lt. 1 & Lt. 2), jadwal, katalog aplikasi, dan gaya aktif (`GAYA`).
+- `src/office.ts` & `src/workflow.ts` — Logika status kantor, jadwal, pergerakan aktor, serta state machine & papan simulasi Maintenance PDAM.
+- `src/OfficeScene.tsx` — Scene 3D Three.js untuk Gedung Lantai 1, Lantai 2, tangga eksterior, pencahayaan siang/malam, dan animasi aktor.
+- `src/App.tsx` & `src/SimPanel.tsx` — HUD, kontrol lantai, Mission Board, Temuan Anomali, Maintenance PDAM, dan Setting AI.
+- `src/gaya/` — `alat.ts`, `daftar.ts`, `kakilima.ts`, dan builder untuk **17 gaya visual 3D** (`asli` + 16 variasi gaya yang semuanya mendukung mode 2 lantai).
+- `src/laporan.json` — Data laporan ringkas harian di UI (hindari menampilkan nominal uang atau data rahasia bila video akan dibagikan).
+- `server/` (`index.mjs`, `mcp.mjs`, `store.mjs`, `executor.mjs`) — Backend worker, jembatan MCP database, penyimpanan state, dan eksekutor AI.
+- `knowledge/` (`inventori.md`, `akuntansi.md`, dan panduan kerja) — Basis pengetahuan standar kode & tabel database per aplikasi.
+- `scripts/` (`start-all.mjs`, `test.mjs`, `rekam.mjs`) — Launcher aplikasi penuh, unit test, dan perekam video timelapse.
 
-Butuh Google Chrome dan [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg` di Mac). Biarkan `npm run dev` jalan, lalu di terminal lain:
+## Perintah Pengembangan & Pengujian
 
 ```bash
-npm run rekam -- kantor-ai.mp4
+npm test                 # Menjalankan unit test logika kantor & workflow (scripts/test.mjs)
+npm run build            # TypeScript check (tsc -b) + build produksi Vite
+npm run rekam -- out.mp4 # Merekam timelapse kantor menjadi file MP4
 ```
-
-Hasilnya MP4 vertikal 1080×1920, 30 fps, 30 detik, direkam frame demi frame (bukan rekam layar), jadi mulus. Opsi: `--w 1920 --h 1080` untuk landscape, `--detik 15`, `--fps 60`. Lokasi Chrome/ffmpeg lain: `CHROME=/path FFMPEG=/path npm run rekam -- out.mp4`.
-
-## Perintah lain
-
-- `npm test`: tes logika jadwal, timelapse, dan agen santai.
-- `npm run build`: versi siap unggah di folder `dist/` (bisa ditaruh di Netlify, Vercel, atau GitHub Pages).
-
-## Lisensi
-
-MIT. Bebas dipakai, diubah, dan dibagikan.
-
-## Skill: kantor 3 agen
-Unduh `skill/kantor-ai-3-agen.zip`, taruh foldernya di `~/.claude/skills/` (Claude Code) atau minta Codex/Antigravity membaca `SKILL.md`, lalu ketik: "buat kantor AI 3 agen untuk bisnisku".
-
 
 ---
 <!-- kredit-maliki -->

@@ -1,5 +1,5 @@
 /** Paduan: hand-painted + toko di trotoar (jalan, trotoar, lampu jalan, pot, papan nama, atap, bangunan tetangga). */
-import { MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, PointLight } from 'three';
+import { Group, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, PointLight } from 'three';
 import { KANTOR } from '../config';
 import { acak, buatKit, kanvas, papanNama, pelacak } from './alat';
 import type { PembangunGaya } from './tipe';
@@ -43,14 +43,18 @@ export const toko: PembangunGaya = {
         for (let k = -11; k < 12; k++) pasang(K.kotak(1.6, 0.02, 0.18, 'jalan'), marka, k * 3.4, Y + 0.08, 14.2);
         bx(80, 0.3, 2.6, '#d9c09a', 0, Y + 0.1, 10.7);
         for (let k = -14; k < 15; k++) bx(0.05, 0.31, 2.6, '#b89a74', k * 2.6, Y + 0.11, 10.7);
-        // atap miring di belakang + papan nama
-        const atap = bx(23.4, 0.25, 3.2, '#b4523a', 0, 3.95, -9.6, 'kayu');
+        // atap miring di belakang + papan nama (naik ke atas atap Lantai 2 saat Lantai 2 aktif)
+        const atapGrup = new Group();
+        kantor.add(atapGrup);
+        const bxAtap = (w: number, h: number, d: number, c: string, x: number, y: number, z: number, p: Parameters<typeof K.bahan>[1] = 'jalan') =>
+          pasang(K.kotak(w, h, d, p), K.bahan(c, p), x, y, z, atapGrup);
+        const atap = bxAtap(23.4, 0.25, 3.2, '#b4523a', 0, 3.95, -9.6, 'kayu');
         atap.rotation.x = -0.5;
-        bx(22.6, 0.9, 0.3, '#f2dcb8', 0, 3.6, -8.75, 'dinding');
-        bx(5.6, 1.4, 0.14, '#6b4a32', 0.1, 4.8, -8.95, 'kayu');
-        const nama = pasang(s.simpan(new PlaneGeometry(5.3, 1.15)), s.simpan(new MeshBasicMaterial({ map: papanNama(s, KANTOR.nama, '#3d5a4a', '#ffe7b0') })), 0.1, 4.8, -8.87);
+        bxAtap(22.6, 0.9, 0.3, '#f2dcb8', 0, 3.6, -8.75, 'dinding');
+        bxAtap(5.6, 1.4, 0.14, '#6b4a32', 0.1, 4.8, -8.95, 'kayu');
+        const nama = pasang(s.simpan(new PlaneGeometry(5.3, 1.15)), s.simpan(new MeshBasicMaterial({ map: papanNama(s, KANTOR.nama, '#3d5a4a', '#ffe7b0') })), 0.1, 4.8, -8.87, atapGrup);
         nama.renderOrder = 1;
-        for (const x of [-2.3, 2.5]) bx(0.15, 1.6, 0.15, '#6b4a32', x, 3.8, -9.0, 'kayu');
+        for (const x of [-2.3, 2.5]) bxAtap(0.15, 1.6, 0.15, '#6b4a32', x, 3.8, -9.0, 'kayu');
         // kanopi bergaris di atas dinding belakang (bebas di atas jendela, AC, dan plakat logo).
         for (let k = 0; k < 12; k++) bx(1.82, 0.06, 0.8, k % 2 ? '#f4e6c8' : '#d9734e', -10.0 + k * 1.82, 3.35, -8.2, 'karpet').rotation.x = 0.4;
         // lampu jalan, pot, bangku
@@ -79,6 +83,9 @@ export const toko: PembangunGaya = {
           lebar: 1.2,
           zoomJauh: 0.85,
           malam: (m) => lampu.forEach((l) => (l.intensity = m ? 3 : 0)),
+          lantai2: (aktif) => {
+            atapGrup.position.y = aktif ? 3.65 : 0;
+          },
         };
       },
     });

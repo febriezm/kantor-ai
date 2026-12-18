@@ -57,21 +57,44 @@ export const angkringan: PembangunGaya = {
           P.gelas(x - 0.6, Y + 0.61, 10.4);
           P.gelas(x + 0.5, Y + 0.61, 10.4, '#7a3a1a');
         }
-        // Untaian bohlam kuning di atas kantor.
+        // Untaian bohlam kuning di atas kantor (naik ke atap Lantai 2 saat Lantai 2 aktif).
         const a = new Vector3(-11.4, 3.8, -8.8), b = new Vector3(11.4, 3.8, -8.8);
         for (const x of [-11.4, 11.4]) for (const z of [-8.8, 8.9]) P.T(0.07, 0.07, 4.5, '#5a3518', x, Y + 2.25 + 0.1, z);
-        P.kabel(a, b, 0.25);
-        P.kabel(new Vector3(-11.4, 3.8, 8.9), new Vector3(11.4, 3.8, 8.9), 0.25);
-        for (let i = 0; i < 7; i++) {
-          P.bohlam(-9 + i * 3, 3.2, -8.3, '#ffcf6a', 4, 8);
-          P.bohlam(-9 + i * 3, 3.2, 8.7, '#ffcf6a', 4, 8);
+        const kBel = P.kabel(a, b, 0.25);
+        const kDep = P.kabel(new Vector3(-11.4, 3.8, 8.9), new Vector3(11.4, 3.8, 8.9), 0.25);
+        const ext = P.grup(0, 0, 0, () => {
+          for (const x of [-11.4, 11.4]) for (const z of [-8.8, 8.9]) P.T(0.07, 0.07, 3.65, '#5a3518', x, 3.8 + 1.825, z);
+        }, 0);
+        ext.visible = false;
+        const atas = P.grup(0, 0, 0, () => {
+          for (let i = 0; i < 7; i++) {
+            for (const bz of [-8.3, 8.7]) {
+              P.T(0.01, 0.01, 0.6, '#111', -9 + i * 3, 3.5, bz);
+              P.S(0.14, '#ffcf6a', -9 + i * 3, 3.2, bz, { basic: true });
+            }
+          }
+        }, 0);
+        for (let i = 0; i < 7; i += 2) {
+          P.cahaya(-9 + i * 3, 3.05, -8.3, '#ffcf6a', 4, 8);
+          P.cahaya(-9 + i * 3, 3.05, 8.7, '#ffcf6a', 4, 8);
         }
         // Motor parkir, pohon gelap di belakang.
         P.motor(-13.4, 2.5, 0.3, '#b42a2a');
         P.motor(-13.8, 0.2, 0.2, '#2a4ab4');
         P.motor(16.4, 9.6, -0.2, '#2a2a2a');
         for (const [x, z] of [[-14, -10.8], [-3, -11.6], [5, -11.4], [15, -9.8]] as const) P.pohon(x, z, 1.1, r);
-        return { gantiLuar: true, lebar: 1.15, zoomJauh: 0.85 };
+        return {
+          gantiLuar: true,
+          lebar: 1.15,
+          zoomJauh: 0.85,
+          lantai2: (aktif) => {
+            const dy = aktif ? 3.65 : 0;
+            atas.position.y = dy;
+            kBel.position.y = dy;
+            kDep.position.y = dy;
+            ext.visible = aktif;
+          },
+        };
       },
     });
   },

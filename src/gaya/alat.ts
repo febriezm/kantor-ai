@@ -55,6 +55,7 @@ export interface Dunia {
   /** true = rumput, pohon, dan jalan setapak bawaan tidak dibangun. */
   gantiLuar?: boolean;
   malam?(malam: boolean): void;
+  lantai2?(aktif: boolean): void;
 }
 export interface KonteksDunia {
   scene: Scene;

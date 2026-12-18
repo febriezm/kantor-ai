@@ -34,7 +34,7 @@ export const pulau: PembangunGaya = {
           pasang(K.bola(0.55 * sk, 'daun'), daun[c]!, x + 0.45 * sk, y + 1.25 * sk, z + 0.3 * sk);
         };
         for (const [x, z, sk, c] of [[-13.0, -4.5, 1.3, 0], [-8, -11.4, 1.1, 2], [2.5, -11.8, 1.4, 1], [12.8, -7.2, 1.2, 0], [-13.2, 5.2, 1, 1]] as const) pohon(x, z, sk, c);
-        for (const [x, z, c] of [[-5, 9.8, '#ff8fb1'], [-3.2, 10.1, '#fde74c'], [12.6, 2.5, '#b28dff']] as const) pasang(K.bola(0.26, 'daun'), K.bahan(c, 'daun'), x, Y + 0.25, z);
+        for (const [x, z, c] of [[-5, 9.8, '#ff8fb1'], [-3.2, 10.1, '#fde74c'], [13.4, 4.2, '#b28dff']] as const) pasang(K.bola(0.26, 'daun'), K.bahan(c, 'daun'), x, Y + 0.25, z);
         const awan = s.simpan(new MeshStandardMaterial({ color: '#ffffff', roughness: 1, emissive: '#ffe6f0', emissiveIntensity: 0.3 }));
         for (const [x, y, z] of [[-16, 3, -10], [9, 5, -17], [-4, 7, -22], [17, -4, -4], [-18, -6, 6]]) for (let j = 0; j < 5; j++) pasang(s.simpan(new SphereGeometry(1 + r() * 0.9, 18, 12)), awan, x! + j * 1.2, y! + r() * 0.8, z! + r());
         for (const [x, y, z, sk] of [[-16, -4, -8, 2], [14, -7, -11, 1.5]]) {

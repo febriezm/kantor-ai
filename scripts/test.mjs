@@ -36,10 +36,14 @@ t('agen santai pergi dan kembali', () => {
   const seen = new Set();
   for (let x = 0; x < 64; x += 0.5) seen.add(O.idleAt('pm', x).spot);
   assert.ok(seen.has('meja') && seen.has('ibadah') && seen.size === 5);
+
+  const seenF2 = new Set();
+  for (let x = 0; x < 64; x += 0.5) seenF2.add(O.idleAt('pm_ak', x).spot);
+  assert.ok(seenF2.has('meja') && seenF2.has('rooftop') && seenF2.has('lounge') && seenF2.has('pantry') && !seenF2.has('ibadah') && seenF2.size === 5);
 });
 t('meja dan Mission Board', () => {
   const desks = O.officeDesks(1, '10:00');
-  assert.equal(desks.length, 5);
+  assert.equal(desks.length, 10);
   assert.ok(desks.every((d) => d.bubble));
   assert.ok(O.missionBoard(desks).items.length >= 4);
 });
@@ -324,14 +328,48 @@ await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 try {
   const port = srv.address().port;
   const base = `http://127.0.0.1:${port}`;
+  // Lantai 2: Aplikasi Akuntansi routing independen ke actor *_ak tanpa mengganggu actor Lantai 1
+  let akSim = W.createInitialSimState();
+  akSim = W.createTicket(akSim, {
+    source: 'amora',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'akuntansi',
+    kind: 'request',
+    title: 'Tambah filter periode neraca saldo',
+    time: '10:00',
+  });
+  const akDesks1 = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), akSim);
+  assert.equal(akDesks1.find((d) => d.desk.key === 'pm_ak').doing.activity, 'kerja');
+  assert.equal(akDesks1.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
+  akSim = W.advanceSimulation(akSim, { time: '10:01' }); // intake -> mapping_pm
+  akSim = W.advanceSimulation(akSim, { time: '10:02' }); // mapping -> dev_work
+  assert.equal(akSim.tickets[0].devBranch, 'feat/amr-101-akuntansi');
+  assert.equal(akSim.handoff.from, 'pm_ak');
+  assert.equal(akSim.handoff.to, 'developer_ak');
+  const akDesks2 = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), akSim);
+  assert.equal(akDesks2.find((d) => d.desk.key === 'developer_ak').doing.activity, 'kerja');
+  assert.equal(akDesks2.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
+  assert.equal(W.getAnomalyRoomTarget('PDAM Tirta Sukapura', 'akuntansi')?.floor, 2);
+  assert.equal(W.simulationBoard(akSim, 1).tickets.length, 0);
+  assert.equal(W.simulationBoard(akSim, 2).tickets.length, 1);
+
+  let mixAnom = W.triggerAnomaliReport(akSim, { appKey: 'inventori', count: 2, details: [{ judul: 'A', rincian: 'r', tabel: 't', jumlah: 2, tingkat: 'tinggi' }] });
+  mixAnom = W.triggerAnomaliReport(mixAnom, { appKey: 'akuntansi', count: 1, details: [{ judul: 'B', rincian: 'r', tabel: 't', jumlah: 1, tingkat: 'sedang' }] });
+  assert.equal(mixAnom.anomalies.length, 2);
+  const onlyInv = W.clearAnomalies(mixAnom, 'akuntansi');
+  assert.equal(onlyInv.anomalies.length, 1);
+  assert.equal(onlyInv.anomalies[0].appKey, 'inventori');
+
   const docs = readKnowledgeDocs(root);
-  assert.equal(docs.length, 3);
+  assert.equal(docs.length, 4);
   assert.ok(docs.some((d) => d.appKey === 'inventori' && d.content.includes('Phalcon 5')));
+  assert.ok(docs.some((d) => d.appKey === 'akuntansi'));
 
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
-  assert.equal(health.knowledgeCount, 3);
+  assert.equal(health.knowledgeCount, 4);
   assert.equal(health.mcp.http.name, 'MCP HTTP');
+  assert.equal(health.mcp.akuntansi.database, 'db_akuntansi_sukapura');
   assert.equal('kpi' in health.mcp, false);
 
   const hook = await (

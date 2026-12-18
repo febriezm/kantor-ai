@@ -554,8 +554,40 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   animation: ko-pulse 1.4s ease-in-out infinite;
 }
 .ko-clock {
-  margin-left: auto;
   text-align: right;
+  flex-shrink: 0;
+}
+.ko-floor-switch {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  background: rgb(27 19 48 / 0.84);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgb(15 10 30 / 0.24);
+}
+.ko-floor-switch button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(255 255 255 / 0.78);
+  font: 700 0.74rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ko-floor-switch button:hover {
+  color: #fff;
+  background: rgb(255 255 255 / 0.08);
+}
+.ko-floor-switch button[aria-pressed='true'] {
+  background: linear-gradient(135deg, #2563eb, #0d9488);
+  color: #fff;
+  box-shadow: 0 2px 10px rgb(37 99 235 / 0.35);
 }
 .ko-clock b {
   display: block;
@@ -2050,7 +2082,7 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-focus-pill {
   position: absolute;
   left: 50%;
-  top: 20px;
+  top: 72px;
   translate: -50% 0;
   z-index: 4;
   display: flex;
@@ -2194,6 +2226,17 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   color: #fda4af;
 }
 @media (max-width: 767px) {
+  .ko-floor-switch {
+    position: fixed;
+    left: 50%;
+    top: 78px;
+    translate: -50% 0;
+    z-index: 3;
+  }
+  .ko-floor-switch button {
+    padding: 5px 9px;
+    font-size: 0.68rem;
+  }
   .ko-left-stack {
     left: 16px;
     right: 16px;

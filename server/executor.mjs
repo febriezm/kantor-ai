@@ -288,6 +288,13 @@ export function createTicketExecutor(rootDir, aiStore = null) {
     }
 
     const app = findApp(ticket.appKey);
+    if (!app.repoPath || !fs.existsSync(app.repoPath)) {
+      return {
+        ok: false,
+        error: `Folder codebase ${app.nama} belum tersedia di "${app.repoPath}". Siapkan/clone repositori terlebih dahulu sebelum eksekusi AI.`,
+        execution: getStatus(),
+      };
+    }
     const agyBin = resolveAgyBin();
     const prompt = buildExecutionPrompt(ticket, baseUrl, rootDir);
     const selectedModel = (aiStore?.get().model || process.env.AGY_MODEL || '').trim();

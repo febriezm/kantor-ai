@@ -61,6 +61,7 @@ export default function App() {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
+  const [floorView, setFloorView] = useState<1 | 2 | 'all'>(1);
 
   const callWorker = async (path: string, body?: unknown) => {
     const res = await fetch(path, body === undefined ? undefined : {
@@ -72,11 +73,12 @@ export default function App() {
     return res.json();
   };
 
-  const handleAuditAnomali = () => {
+  const handleAuditAnomali = (targetAppKey?: string) => {
     if (auditBusy) return;
+    const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
     setAuditBusy(true);
-    setSyncNotice('Memeriksa database via sp_simentor_anomali...');
-    callWorker('/api/anomalies/audit', {})
+    setSyncNotice(`Memeriksa database via ${key === 'akuntansi' ? 'MCP Akuntansi' : 'sp_simentor_anomali'}...`);
+    callWorker('/api/anomalies/audit', { appKey: key })
       .then((d) => {
         setWorkerOnline(true);
         if (d?.state) setSim(d.state);
@@ -96,16 +98,21 @@ export default function App() {
 
   const handleClearAnomali = () => {
     if (auditBusy) return;
+    const clearAppKey = floorView === 2 ? 'akuntansi' : floorView === 1 ? 'inventori' : undefined;
     setAuditBusy(true);
-    callWorker('/api/anomalies/clear', {})
+    callWorker('/api/anomalies/clear', { appKey: clearAppKey })
       .then((d) => {
         setWorkerOnline(true);
         if (d?.state) setSim(d.state);
         setRoomFocus(null);
-        setSyncNotice('Data temuan anomali dibersihkan dari tampilan & storage.');
+        setSyncNotice(
+          clearAppKey
+            ? `Data temuan anomali ${findApp(clearAppKey).nama} dibersihkan.`
+            : 'Seluruh data temuan anomali dibersihkan dari tampilan & storage.',
+        );
       })
       .catch(() => {
-        setSim((prev) => clearAnomalies(prev));
+        setSim((prev) => clearAnomalies(prev, clearAppKey));
         setRoomFocus(null);
         setSyncNotice('Data temuan anomali dibersihkan.');
       })
@@ -207,15 +214,26 @@ export default function App() {
   const lapse = p.lapse ? lapseAt(t) : null;
   const time = lapse?.time ?? p.time ?? hm(now);
   const desks = applyWorkflowToDesks(officeDesks(isoDay(now), time, p.alwaysWork), sim, p.lapse || p.rec, now.getTime());
-  const simBoard = !p.lapse && !p.rec ? simulationBoard(sim) : null;
+  const floorApp = floorView === 2 ? findApp('akuntansi') : floorView === 1 ? findApp('inventori') : null;
+  const floorScopeShort = floorApp ? `Lt. ${floorApp.floor} · ${floorApp.key === 'akuntansi' ? 'Akuntansi' : 'Inventori'}` : 'Semua Lantai';
+  const simBoard = !p.lapse && !p.rec ? simulationBoard(sim, floorView) : null;
+  const scopedAnomalies = floorView === 'all' ? sim.anomalies : sim.anomalies.filter((a) => findApp(a.appKey).floor === floorView);
   const board = simBoard ?? missionBoard(desks);
   const night = isNight(time);
-  const withBubble = desks.filter((d) => d.bubble);
+  const withBubble = desks.filter((d) => d.bubble && (floorView === 'all' || d.desk.floor === floorView));
   const spotKey = withBubble.length ? withBubble[Math.floor(t / 2.5) % withBubble.length]!.desk.key : null;
-  const workingDesks = desks.filter((d) => ['kerja', 'laporan', 'belajar', 'meeting'].includes(d.doing.activity));
-  const idleDesks = desks.filter((d) => d.doing.activity === 'siaga');
+  const visibleDesks = floorView === 'all' ? desks : desks.filter((d) => d.desk.floor === floorView);
+  const workingDesks = visibleDesks.filter((d) => ['kerja', 'laporan', 'belajar', 'meeting'].includes(d.doing.activity));
+  const idleDesks = visibleDesks.filter((d) => d.doing.activity === 'siaga');
   const handleSelectTicket = (id: string) => {
     const nextId = sim.activeTicketId === id ? null : id;
+    if (nextId) {
+      const tk = sim.tickets.find((x) => x.id === nextId);
+      if (tk) {
+        const fl = findApp(tk.appKey).floor;
+        setFloorView((prev) => (prev === 'all' ? 'all' : fl));
+      }
+    }
     setSim((s) => ({ ...s, enabled: true, activeTicketId: nextId }));
     if (workerOnline) {
       callWorker('/api/tickets/select', { id: nextId ?? '' })
@@ -224,6 +242,8 @@ export default function App() {
     }
   };
   const latar = g.latar && (night ? g.latar.malam : g.latar.siang);
+  const boardCountF1 = simBoard ? Math.min(simBoard.tickets.filter((tk) => tk.floor === 1).length, 8) : Math.min(board.items.length, 8);
+  const boardCountF2 = simBoard ? Math.min(simBoard.tickets.filter((tk) => tk.floor === 2).length, 8) : Math.min(board.items.length, 8);
 
   return (
     <div className="ko" data-night={night || !!g.malam || undefined} data-gaya={gaya} style={latar ? { background: latar } : undefined}>
@@ -232,7 +252,8 @@ export default function App() {
           <OfficeScene
             desks={desks}
             night={night}
-            boardCount={Math.min(board.items.length, 8)}
+            boardCount={boardCountF1}
+            boardCount2={boardCountF2}
             anchors={anchors}
             boardAnchor={boardAnchor}
             cinematic
@@ -243,6 +264,7 @@ export default function App() {
             gaya={gaya}
             handoff={!p.lapse && !p.rec ? sim.handoff : null}
             cameraFocus={roomFocus ? { x: roomFocus.x, z: roomFocus.z, zoom: roomFocus.zoom } : null}
+            floorView={floorView}
           />
         </Suspense>
         {g.tiltShift && <div className="ko-tilt" aria-hidden="true" />}
@@ -275,6 +297,19 @@ export default function App() {
             <small>{KANTOR.subjudul}</small>
           </div>
         </div>
+        {!p.rec && (
+          <div className="ko-floor-switch" role="group" aria-label="Pilih Lantai Kantor">
+            <button type="button" aria-pressed={floorView === 1} onClick={() => { setFloorView(1); if (roomFocus && roomFocus.floor !== 1) setRoomFocus(null); }}>
+              Lt. 1 · Inventori
+            </button>
+            <button type="button" aria-pressed={floorView === 2} onClick={() => { setFloorView(2); if (roomFocus && roomFocus.floor !== 2) setRoomFocus(null); }}>
+              Lt. 2 · Akuntansi
+            </button>
+            <button type="button" aria-pressed={floorView === 'all'} onClick={() => setFloorView('all')}>
+              Semua
+            </button>
+          </div>
+        )}
         <div className="ko-clock">
           <b>{time.replace(':', '.')}</b>
           <small>
@@ -301,8 +336,8 @@ export default function App() {
       )}
 
       {!p.rec && (() => {
-        const anomalyTotal = sim.anomalies.reduce((n, a) => n + a.count, 0);
-        const hasAuditBatch = sim.anomalies.length > 0;
+        const anomalyTotal = scopedAnomalies.reduce((n, a) => n + a.count, 0);
+        const hasAuditBatch = scopedAnomalies.length > 0;
         const isCleanAudit = hasAuditBatch && anomalyTotal === 0;
         return (
           <div className="ko-left-stack">
@@ -354,8 +389,10 @@ export default function App() {
                 </div>
               </div>
               <div className="ko-actor-legend" aria-label="Identitas Warna Pakaian Actor">
-                <span className="ko-actor-legend-lbl">Warna Pakaian:</span>
-                {desks.map((d) => (
+                <span className="ko-actor-legend-lbl">
+                  Warna Pakaian{floorView === 'all' ? ' (Lt. 1 & Lt. 2)' : ` (Lt. ${floorView})`}:
+                </span>
+                {visibleDesks.map((d) => (
                   <button
                     key={d.desk.key}
                     type="button"
@@ -378,7 +415,7 @@ export default function App() {
                 <span className="ko-anomali-dot" />
                 <h2>Temuan Anomali</h2>
                 <span className="ko-anomali-total">
-                  {isCleanAudit ? '✓ Aman · 0 kasus' : `${anomalyTotal} kasus`}
+                  {floorScopeShort} · {isCleanAudit ? '✓ Aman · 0 kasus' : `${anomalyTotal} kasus`}
                 </span>
               </div>
               <div className="ko-anomali-actions">
@@ -407,7 +444,7 @@ export default function App() {
               <div className="ko-anomali-body">
                 {hasAuditBatch ? (
                   <>
-                    {sim.anomalies.map((an) => {
+                    {scopedAnomalies.map((an) => {
                       const route = getAnomalyRoomTarget(an.pdam, an.appKey);
                       const isFocused = !!(route && roomFocus && roomFocus.pdam === route.pdam && roomFocus.appKey === route.appKey);
                       return (
@@ -416,12 +453,20 @@ export default function App() {
                           className={`ko-anomali-batch${route ? ' clickable' : ''}${isFocused ? ' active' : ''}`}
                           role={route ? 'button' : undefined}
                           tabIndex={route ? 0 : undefined}
-                          onClick={route ? () => setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route)) : undefined}
+                          onClick={
+                            route
+                              ? () => {
+                                  if (!isFocused) setFloorView(route.floor);
+                                  setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route));
+                                }
+                              : undefined
+                          }
                           onKeyDown={
                             route
                               ? (e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault();
+                                    if (!isFocused) setFloorView(route.floor);
                                     setRoomFocus((prev) => (prev?.pdam === route.pdam && prev?.appKey === route.appKey ? null : route));
                                   }
                                 }
@@ -442,7 +487,7 @@ export default function App() {
                               </small>
                             ) : (
                               <small className="ko-anomali-route muted">
-                                Rute ruangan baru aktif untuk PDAM Tirta Sukapura · Aplikasi Inventori
+                                Rute ruangan aktif untuk PDAM Tirta Sukapura · Inventori (Lt. 1) &amp; Akuntansi (Lt. 2)
                               </small>
                             )}
                           </div>
@@ -462,7 +507,7 @@ export default function App() {
                       );
                     })}
                     <div className="ko-anomali-footer">
-                      <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={handleAuditAnomali}>
+                      <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={() => handleAuditAnomali()}>
                         {auditBusy ? '⏳ Memeriksa...' : '↻ Audit Ulang'}
                       </button>
                       <button type="button" className="ko-anomali-clear-btn" disabled={auditBusy} onClick={handleClearAnomali}>
@@ -473,11 +518,10 @@ export default function App() {
                 ) : (
                   <div className="ko-anomali-empty">
                     <p>
-                      Belum ada laporan audit. Pengecekan otomatis berjalan setiap pukul <b>09:00 WIB</b> (15 aturan transaksi &amp; stok
-                      Inventori).
+                      Belum ada laporan audit untuk <b>{floorApp ? `${floorApp.nama} (Lt. ${floorApp.floor})` : 'PDAM Tirta Sukapura'}</b>. Pengecekan otomatis berjalan setiap pukul <b>09:00 WIB</b>.
                     </p>
                     {syncNotice && <p className="ko-anomali-note">{syncNotice}</p>}
-                    <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={handleAuditAnomali}>
+                    <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={() => handleAuditAnomali()}>
                       {auditBusy ? '⏳ Memeriksa database...' : '🔍 Cek Anomali Sekarang'}
                     </button>
                   </div>
@@ -494,7 +538,7 @@ export default function App() {
         <div className="ko-mini-head">
           <div className="ko-mini-title">
             <h2>Mission Board</h2>
-            {simBoard && <span className="ko-mini-badge">{simBoard.tickets.length} tiket</span>}
+            {simBoard && <span className="ko-mini-badge">{floorScopeShort} · {simBoard.tickets.length} tiket</span>}
           </div>
           <button
             type="button"
@@ -548,7 +592,7 @@ export default function App() {
             </div>
           ) : (
             <ul>
-              <li>Belum ada tiket task. Tambahkan lewat panel Maintenance PDAM.</li>
+              <li>Belum ada tiket task untuk {floorScopeShort}. Tambahkan lewat panel Maintenance PDAM.</li>
             </ul>
           )
         ) : board.items.length > 0 ? (
@@ -579,9 +623,10 @@ export default function App() {
       </aside>
 
       {!p.rec && (() => {
-        const openCount = sim.tickets.filter((tk) => tk.stage !== 'done').length;
-        const hasWork = openCount > 0 || sim.anomalies.some((a) => a.count > 0);
-        const curTicket = sim.activeTicketId ? (sim.tickets.find((tk) => tk.id === sim.activeTicketId) ?? null) : null;
+        const scopedTickets = floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView);
+        const openCount = scopedTickets.filter((tk) => tk.stage !== 'done').length;
+        const hasWork = openCount > 0 || scopedAnomalies.some((a) => a.count > 0);
+        const curTicket = sim.activeTicketId ? (scopedTickets.find((tk) => tk.id === sim.activeTicketId) ?? null) : null;
         const curModelObj = aiModels.find((m) => m.id === aiSettings?.model);
         const shortModel = curModelObj ? curModelObj.name : aiSettings?.model || 'Default AI';
         const isClaude = (aiSettings?.model || '').toLowerCase().includes('claude');
@@ -661,7 +706,11 @@ export default function App() {
               >
                 <span className={`ko-sim-led${hasWork ? ' on' : ''}`} />
                 Maintenance PDAM
-                {curTicket && curTicket.stage !== 'done' && <small>{curTicket.id} · {STAGE_INFO[curTicket.stage].title}</small>}
+                {curTicket && curTicket.stage !== 'done' ? (
+                  <small>{curTicket.id} · {STAGE_INFO[curTicket.stage].title}</small>
+                ) : (
+                  <small>{floorScopeShort}</small>
+                )}
               </button>
             </div>
 
@@ -769,6 +818,7 @@ export default function App() {
                 }
               }}
               onTriggerAnomali={handleAuditAnomali}
+              activeFloor={floorView}
               onReset={() => {
                 if (workerOnline) {
                   callWorker('/api/tickets/execute/stop', {})
@@ -810,6 +860,8 @@ export default function App() {
       {open && (() => {
         const liveOpen = desks.find((d) => d.desk.key === open.desk.key) ?? open;
         const roleKey = liveOpen.desk.key;
+        const baseRole = roleKey.replace(/_ak$/, '');
+        const actorAppKey = liveOpen.desk.appKey;
         const isWorkingNow = ['kerja', 'laporan', 'belajar', 'meeting'].includes(liveOpen.doing.activity);
         const currentIdleSpot = liveOpen.doing.activity === 'siaga' ? idleAt(roleKey, t).spot : null;
         const statusSummary =
@@ -819,38 +871,39 @@ export default function App() {
 
         const roleTickets = !p.lapse && !p.rec
           ? sim.tickets.filter((tk) => {
-              if (tk.stage !== 'done' && STAGE_INFO[tk.stage].owner === roleKey) return true;
-              if (roleKey === 'pm') return true;
-              if (roleKey === 'developer') return ['dev_work', 'qa_test', 'qa_rework', 'tech_doc', 'pm_approve', 'done'].includes(tk.stage) || !!tk.devBranch;
-              if (roleKey === 'tester') return ['qa_test', 'qa_rework', 'tech_doc', 'pm_approve', 'done'].includes(tk.stage) || tk.reworkCount > 0 || tk.qaNotes.length > 0;
-              if (roleKey === 'techwriter') return ['tech_doc', 'pm_approve', 'done'].includes(tk.stage) || !!tk.reportSummary;
+              if (tk.appKey !== actorAppKey) return false;
+              if (tk.stage !== 'done' && STAGE_INFO[tk.stage].owner === baseRole) return true;
+              if (baseRole === 'pm') return true;
+              if (baseRole === 'developer') return ['dev_work', 'qa_test', 'qa_rework', 'tech_doc', 'pm_approve', 'done'].includes(tk.stage) || !!tk.devBranch;
+              if (baseRole === 'tester') return ['qa_test', 'qa_rework', 'tech_doc', 'pm_approve', 'done'].includes(tk.stage) || tk.reworkCount > 0 || tk.qaNotes.length > 0;
+              if (baseRole === 'techwriter') return ['tech_doc', 'pm_approve', 'done'].includes(tk.stage) || !!tk.reportSummary;
               return false;
             })
           : [];
 
         const currentRoleTicket =
-          roleTickets.find((tk) => tk.stage !== 'done' && STAGE_INFO[tk.stage].owner === roleKey) ?? null;
+          roleTickets.find((tk) => tk.stage !== 'done' && STAGE_INFO[tk.stage].owner === baseRole) ?? null;
 
         const ticketLogsForRole = (ticketId: string) =>
-          sim.logs.filter((l) => l.message.includes(ticketId) && (l.from === roleKey || l.to === roleKey));
+          sim.logs.filter((l) => l.message.includes(ticketId) && (l.from === roleKey || l.to === roleKey || l.from === baseRole || l.to === baseRole));
 
         const roleTicketStatus = (tk: (typeof sim.tickets)[number]): { text: string; tone: 'ok' | 'warn' | 'run' | 'wait' } => {
-          if (tk.stage !== 'done' && STAGE_INFO[tk.stage].owner === roleKey) {
+          if (tk.stage !== 'done' && STAGE_INFO[tk.stage].owner === baseRole) {
             if (tk.stage === 'pm_clarify' || tk.stage === 'qa_rework') {
               return { text: 'Perlu Perbaikan', tone: 'warn' };
             }
             return { text: 'Sedang Dikerjakan', tone: 'run' };
           }
           if (tk.stage === 'done') {
-            if (roleKey === 'tester') return { text: 'Lolos Uji QA', tone: 'ok' };
-            if (roleKey === 'techwriter') return { text: 'Laporan Selesai', tone: 'ok' };
-            if (roleKey === 'developer') return { text: 'Selesai Coding', tone: 'ok' };
+            if (baseRole === 'tester') return { text: 'Lolos Uji QA', tone: 'ok' };
+            if (baseRole === 'techwriter') return { text: 'Laporan Selesai', tone: 'ok' };
+            if (baseRole === 'developer') return { text: 'Selesai Coding', tone: 'ok' };
             return { text: 'Disetujui & Selesai', tone: 'ok' };
           }
-          if (roleKey === 'pm') return { text: 'Dipantau PM', tone: 'wait' };
-          if (roleKey === 'developer') return { text: 'Sudah Diserahkan ke QA', tone: 'ok' };
-          if (roleKey === 'tester') return { text: 'Lolos Uji QA', tone: 'ok' };
-          if (roleKey === 'techwriter') return { text: 'Menunggu Persetujuan PM', tone: 'ok' };
+          if (baseRole === 'pm') return { text: 'Dipantau PM', tone: 'wait' };
+          if (baseRole === 'developer') return { text: 'Sudah Diserahkan ke QA', tone: 'ok' };
+          if (baseRole === 'tester') return { text: 'Lolos Uji QA', tone: 'ok' };
+          if (baseRole === 'techwriter') return { text: 'Menunggu Persetujuan PM', tone: 'ok' };
           return { text: STAGE_INFO[tk.stage].title, tone: 'wait' };
         };
 
@@ -859,10 +912,11 @@ export default function App() {
           const tLogs = ticketLogsForRole(tk.id);
           const times = [...new Set(tLogs.map((l) => l.time))];
           const timeText = times.length > 0 ? `Waktu aktivitas: ${times.slice().reverse().join(' → ')} WIB` : `Masuk pukul ${tk.createdAt} WIB`;
+          const appName = findApp(tk.appKey).nama;
 
-          if (roleKey === 'pm') {
+          if (baseRole === 'pm') {
             const steps: string[] = [];
-            steps.push(tk.pmClarifyCount > 0 ? `Pernah minta klarifikasi (${tk.pmClarifyCount}x), lalu dipahami.` : 'Task dipahami & dipetakan ke Aplikasi Inventori.');
+            steps.push(tk.pmClarifyCount > 0 ? `Pernah minta klarifikasi (${tk.pmClarifyCount}x), lalu dipahami.` : `Task dipahami & dipetakan ke ${appName}.`);
             if (tk.devBranch) steps.push(`Menugaskan Developer di branch ${tk.devBranch}.`);
             if (tk.stage === 'done') {
               steps.push(
@@ -880,7 +934,7 @@ export default function App() {
             return { bullets: steps, files: [], chips: [], note: timeText };
           }
 
-          if (roleKey === 'developer') {
+          if (baseRole === 'developer') {
             const bullets: string[] = [];
             if (parsed?.ringkasan) bullets.push(`Yang dikerjakan: ${parsed.ringkasan}`);
             else bullets.push(`Mengerjakan: ${tk.title}`);
@@ -895,7 +949,7 @@ export default function App() {
             return { bullets, files: parsed?.files ?? [], chips, note: timeText };
           }
 
-          if (roleKey === 'tester') {
+          if (baseRole === 'tester') {
             const bullets: string[] = [];
             if (tk.qaNotes.length > 0) {
               bullets.push(`Catatan QA: ${tk.qaNotes[tk.qaNotes.length - 1]}`);
@@ -912,7 +966,7 @@ export default function App() {
             };
           }
 
-          if (roleKey === 'techwriter') {
+          if (baseRole === 'techwriter') {
             const bullets: string[] = [];
             if (parsed?.ringkasan) bullets.push(`Isi laporan: ${parsed.ringkasan}`);
             else bullets.push('Menyusun dokumen laporan penyelesaian & hasil QA untuk PM.');
@@ -928,8 +982,8 @@ export default function App() {
           return { bullets: [STAGE_INFO[tk.stage].title], files: [], chips: [], note: timeText };
         };
 
-        const anomaliLogs = !p.lapse && !p.rec && roleKey === 'anomali'
-          ? sim.logs.filter((l) => l.from === 'anomali' || l.to === 'anomali').slice(0, 4)
+        const anomaliLogs = !p.lapse && !p.rec && baseRole === 'anomali'
+          ? sim.logs.filter((l) => l.from === roleKey || l.to === roleKey).slice(0, 4)
           : [];
         const liveExecAction =
           execution?.status === 'running' && currentRoleTicket && execution.runningTicketId === currentRoleTicket.id
@@ -945,7 +999,9 @@ export default function App() {
                     <span className="ko-sheet-swatch" style={{ background: liveOpen.desk.color }} />
                     {liveOpen.agen.nama}
                   </h3>
-                  <small className="ko-sheet-sub">{liveOpen.agen.tugas}</small>
+                  <small className="ko-sheet-sub">
+                    Lantai {liveOpen.desk.floor} · {findApp(actorAppKey).nama} · {liveOpen.agen.tugas}
+                  </small>
                 </div>
                 <span className={`ko-sheet-badge ${isWorkingNow ? 'work' : 'idle'}`}>
                   {isWorkingNow ? 'Sedang Bekerja' : liveOpen.doing.activity === 'pulang' ? 'Di Luar Jam Kerja' : 'Sedang Santai'}
@@ -970,12 +1026,14 @@ export default function App() {
                 </div>
               )}
 
-              {!p.lapse && !p.rec && roleKey === 'anomali' && (
+              {!p.lapse && !p.rec && baseRole === 'anomali' && (() => {
+                const roleAnomalies = sim.anomalies.filter((a) => a.appKey === actorAppKey);
+                return (
                 <div className="ko-sheet-section">
                   <h4>Laporan Pemeriksaan Anomali (09:00 WIB)</h4>
-                  {sim.anomalies.length > 0 ? (
+                  {roleAnomalies.length > 0 ? (
                     <ul className="ko-sheet-list">
-                      {sim.anomalies.map((an) => (
+                      {roleAnomalies.map((an) => (
                         <li key={an.id}>
                           <div className="ko-sheet-list-top">
                             <b>{an.pdam} · {findApp(an.appKey).nama}</b>
@@ -1005,13 +1063,14 @@ export default function App() {
                     </ul>
                   ) : (
                     <p className="ko-sheet-empty">
-                      Belum ada hasil audit hari ini. Pemeriksaan rutin 15 aturan database Inventori berjalan otomatis pukul 09:00 WIB atau lewat tombol Cek Anomali.
+                      Belum ada hasil audit hari ini untuk {findApp(actorAppKey).nama}. Pemeriksaan berjalan pukul 09:00 WIB atau lewat tombol Cek Anomali.
                     </p>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
-              {!p.lapse && !p.rec && roleKey !== 'anomali' && (
+              {!p.lapse && !p.rec && baseRole !== 'anomali' && (
                 <div className="ko-sheet-section">
                   <h4>Riwayat Pekerjaan {liveOpen.agen.nama} ({roleTickets.length} task)</h4>
                   {roleTickets.length > 0 ? (
@@ -1108,15 +1167,17 @@ function Tag({
           ? '📖'
           : a === 'meeting'
             ? '👥'
-            : idle === 'kopi'
+            : idle === 'kopi' || idle === 'pantry'
               ? '☕'
               : idle === 'papan'
                 ? '📌'
-                : idle === 'sofa'
+                : idle === 'sofa' || idle === 'lounge'
                   ? '💬'
                   : idle === 'ibadah'
                     ? '🕌'
-                    : null;
+                    : idle === 'rooftop'
+                      ? '🌿'
+                      : null;
   return (
     <div className="ko-tag" ref={refFn} data-act={a} style={{ ['--agent' as string]: d.desk.color }}>
       <div className="ko-tag-in">

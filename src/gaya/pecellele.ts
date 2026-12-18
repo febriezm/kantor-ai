@@ -28,14 +28,19 @@ export const pecellele: PembangunGaya = {
         const P = perabot(s, c, X.kuas, true);
         P.terang('#e8f0ff', '#3a2a30', 1.3);
         tanahJalan(c, P, X.aspal('#30333c'), X.paving(['#6e6a64', '#77736c', '#625f59']), '#2a2a2a', '#f2efe2');
-        // Rangka tenda + spanduk lukis besar di atas dinding belakang (bebas di atas dinding 3.45m).
+        // Rangka tenda + spanduk lukis besar di atas dinding belakang (naik di atas atap Lantai 2 saat aktif).
         const tp = P.M('#ffffff', { map: X.terpal('#e8742a', '#f4f0e6') });
         for (const x of [-11.4, -3.8, 3.8, 11.4]) {
           P.T(0.06, 0.06, 6.4, '#c0c4c8', x, Y + 3.2, -8.85);
           P.T(0.06, 0.06, 3.9, '#c0c4c8', x, Y + 1.95 + 0.65, 8.85);
         }
-        P.B(23.2, 0.06, 2.6, tp, 0, 5.55, -9.7).rotation.x = -0.35;
-        P.B(23, 0.08, 0.08, '#c0c4c8', 0, 3.35, 8.85);
+        const ext = P.grup(0, 0, 0, () => {
+          for (const x of [-11.4, -3.8, 3.8, 11.4]) {
+            P.T(0.06, 0.06, 3.65, '#c0c4c8', x, Y + 6.4 + 1.825, -8.85);
+            P.T(0.06, 0.06, 3.65, '#c0c4c8', x, 3.35 + 1.825, 8.85);
+          }
+        }, 0);
+        ext.visible = false;
         const sp = spanduk(
           s,
           [
@@ -47,7 +52,15 @@ export const pecellele: PembangunGaya = {
           1536,
           320,
         );
-        P.P(21.4, 2.5, sp, 0, 4.82, -8.62, 0, false);
+        const atas = P.grup(0, 0, 0, () => {
+          P.B(23.2, 0.06, 2.6, tp, 0, 5.55, -9.7).rotation.x = -0.35;
+          P.B(23, 0.08, 0.08, '#c0c4c8', 0, 3.35, 8.85);
+          P.P(21.4, 2.5, sp, 0, 4.82, -8.62, 0, false);
+          for (const x of [-7, 0, 7]) {
+            P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.25, 8.7, { basic: true });
+            P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.4, -8.3, { basic: true });
+          }
+        }, 0);
         // Gambar lele & ayam di spanduk sisi kiri (lukisan sederhana).
         P.P(8.2, 2.4, spanduk(s, [{ t: 'LELE', c: '#3a5a2a', f: 'bold 120px Impact' }, { t: 'ayam · bebek · cumi', c: '#a02a1a', f: 'bold 48px Georgia' }], '#fff4dc', '#3a5a2a', 512, 256), -11.25, 1.6, 0, Math.PI / 2, false);
         // Meja panjang & bangku plastik di trotoar depan tenda.
@@ -77,11 +90,9 @@ export const pecellele: PembangunGaya = {
           P.T(0.62, 0.62, 0.04, '#c88a2a', -2.4, 0.92, 0, { em: '#6a3a0a' });
           P.cahaya(-2.4, 1.3, 0, '#ff8a3a', 3, 4);
         });
-        // Lampu neon tabung putih di rangka tenda.
+        // Cahaya neon tabung putih di rangka tenda (tabung fisiknya ikut grup atas).
         for (const x of [-7, 0, 7]) {
-          P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.25, 8.7, { basic: true });
           P.cahaya(x, 3.5, 8.0, '#eaf6ff', 6, 10);
-          P.B(1.4, 0.08, 0.08, '#f4fbff', x, 3.4, -8.3, { basic: true });
           P.cahaya(x, 3.2, -7.8, '#eaf6ff', 5, 9);
         }
         // Tiang listrik + kabel semrawut.
@@ -95,7 +106,15 @@ export const pecellele: PembangunGaya = {
         P.motor(-13.6, 2.6, 0.4, '#2a2a2a');
         P.motor(-13.2, 0.4, 0.3, '#c8a02a');
         P.motor(16.4, 1, -0.3, '#b42a2a');
-        return { gantiLuar: true, lebar: 1.15, zoomJauh: 0.85 };
+        return {
+          gantiLuar: true,
+          lebar: 1.15,
+          zoomJauh: 0.85,
+          lantai2: (aktif) => {
+            atas.position.y = aktif ? 3.65 : 0;
+            ext.visible = aktif;
+          },
+        };
       },
     });
   },

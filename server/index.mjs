@@ -58,8 +58,8 @@ const readBody = (req) => {
   });
 };
 
-async function executeAudit(targetStore) {
-  const mcpResult = await runRealMcpAudit(process.env);
+async function executeAudit(targetStore, appKey = 'inventori') {
+  const mcpResult = await runRealMcpAudit(process.env, appKey);
   if (mcpResult.ok) {
     const count = mcpResult.totalCount ?? mcpResult.details.reduce((s, d) => s + d.jumlah, 0);
     const next = targetStore.auditAnomalies({
@@ -198,14 +198,16 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/anomalies/audit') {
-        await readBody(req);
-        const out = await executeAudit(store);
+        const body = await readBody(req);
+        const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
+        const out = await executeAudit(store, appKey);
         return json(res, 200, out);
       }
 
       if (req.method === 'POST' && p === '/api/anomalies/clear') {
-        await readBody(req);
-        return json(res, 200, { ok: true, state: store.clearAnomalies() });
+        const body = await readBody(req);
+        const appKey = body.appKey === 'inventori' || body.appKey === 'akuntansi' ? body.appKey : undefined;
+        return json(res, 200, { ok: true, state: store.clearAnomalies(appKey) });
       }
 
       if (req.method === 'POST' && p === '/api/amora/webhook') {

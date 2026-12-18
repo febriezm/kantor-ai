@@ -68,20 +68,24 @@ export const hologram: PembangunGaya = {
       kabut: ['#03060d', '#03060d'],
       dunia: ({ kantor, K, pasang }) => {
         const Y = -0.65;
-        // Lantai grid cyan 22m × 17m tepat di dalam kantor + grid luas redup di luar.
+        // Lantai grid cyan 22m × 17m tepat di dalam kantor (Lt. 1 + Lt. 2 saat aktif) + grid luas redup di luar.
         const kisi = new GridHelper(24, 48, CYAN, '#0e4a5e');
         kisi.scale.set(22 / 24, 1, 17 / 24);
         kisi.position.set(0, 0.03, 0);
+        const kisi2 = new GridHelper(24, 48, CYAN, '#0e4a5e');
+        kisi2.scale.set(22 / 24, 1, 17 / 24);
+        kisi2.position.set(0, 3.68, 0);
+        kisi2.visible = false;
         const luas = new GridHelper(140, 70, '#0b3a4a', '#0a2233');
         luas.position.y = Y - 0.02;
-        kantor.add(kisi, luas);
-        for (const g of [kisi, luas]) {
+        kantor.add(kisi, kisi2, luas);
+        for (const g of [kisi, kisi2, luas]) {
           (g.material as LineBasicMaterial).transparent = true;
-          (g.material as LineBasicMaterial).opacity = g === kisi ? 0.6 : 0.5;
+          (g.material as LineBasicMaterial).opacity = g === luas ? 0.5 : 0.6;
           s.simpan({ dispose: () => (g.geometry.dispose(), (g.material as LineBasicMaterial).dispose(), g.removeFromParent()) });
         }
         pasang(s.simpan(new PlaneGeometry(140, 140)), s.simpan(new MeshBasicMaterial({ color: '#02060d' })), 0, Y - 0.04, 0).rotation.x = -Math.PI / 2;
-        // Partikel data: dari tiap meja (dicari saat render pertama) naik melengkung ke Mission Board.
+        // Partikel data: dari tiap meja aktif (dicari saat render pertama / pergantian lantai) naik melengkung ke Mission Board.
         const N = 160;
         const geo = s.simpan(new BufferGeometry());
         const pos = new Float32Array(N * 3);
@@ -98,7 +102,7 @@ export const hologram: PembangunGaya = {
         titik.onBeforeRender = () => {
           if (!asal.length) {
             kantor.updateWorldMatrix(true, true);
-            kantor.traverse((o) => {
+            kantor.traverseVisible((o) => {
               const m = o as Mesh;
               if (m.isMesh && (m.material as { userData?: { peran?: string } }).userData?.peran === 'layar') {
                 asal.push(kantor.worldToLocal(m.getWorldPosition(new Vector3())));
@@ -118,7 +122,15 @@ export const hologram: PembangunGaya = {
           }
           geo.attributes.position!.needsUpdate = true;
         };
-        return { gantiLuar: true, lebar: 1.05 };
+        return {
+          gantiLuar: true,
+          lebar: 1.05,
+          lantai2: (aktif) => {
+            kisi2.visible = aktif;
+            board.y = aktif ? 3.65 + 1.7 : 1.7;
+            asal.length = 0;
+          },
+        };
       },
     });
   },

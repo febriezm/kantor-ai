@@ -9,6 +9,8 @@ export interface Doing {
 export interface Desk {
   key: string;
   room: RoomKey;
+  floor: 1 | 2;
+  appKey: string;
   color: string;
   x: number;
   z: number;
@@ -52,9 +54,9 @@ export function officeDesks(hari: number, time: string, selaluKerja = false): De
   return AGEN.map((a) => {
     const r = LAPORAN[a.key] ?? {};
     return {
-      desk: { key: a.key, room: a.ruang, color: a.warna, x: a.x, z: a.z },
+      desk: { key: a.key, room: a.ruang, floor: a.lantai ?? 1, appKey: a.appKey ?? 'inventori', color: a.warna, x: a.x, z: a.z },
       agen: a,
-      doing: agentDoing(a.key, hari, time, selaluKerja),
+      doing: agentDoing(a.key.replace(/_ak$/, ''), hari, time, selaluKerja),
       bubble: r.ringkasan ? clip(r.ringkasan, 110) : null,
       waiting: r.menunggu ?? [],
       urgent: r.mendesak ?? [],
@@ -88,22 +90,28 @@ export function lapseAt(t: number): { time: string; act: number; title: string; 
 
 /* ---------- agen santai: ngopi di dapur, lihat papan, ngobrol di sofa, ibadah ---------- */
 
-export type IdleSpot = 'meja' | 'papan' | 'kopi' | 'sofa' | 'ibadah';
+export type IdleSpot = 'meja' | 'papan' | 'kopi' | 'sofa' | 'ibadah' | 'rooftop' | 'lounge' | 'pantry';
 export const IDLE_LABEL: Record<IdleSpot, string> = {
   meja: 'siap menerima perintah',
   papan: 'lihat Mission Board',
   kopi: 'ngopi di dapur',
   sofa: 'main PS5 & santai',
   ibadah: 'wudhu & sholat di mushola',
+  rooftop: 'nyantai di rooftop cafe',
+  lounge: 'santai & diskusi di lounge',
+  pantry: 'seduh kopi di pantry',
 };
 const SPOTS: readonly IdleSpot[] = ['papan', 'kopi', 'sofa', 'ibadah'];
+const SPOTS_F2: readonly IdleSpot[] = ['papan', 'pantry', 'lounge', 'rooftop'];
 
 export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; walking: boolean; cycle: number } {
-  const i = Math.max(0, AGEN.findIndex((a) => a.key === key));
+  const idx = AGEN.findIndex((a) => a.key === key);
+  const i = Math.max(0, idx);
+  const spots = idx >= 0 && AGEN[idx]!.lantai === 2 ? SPOTS_F2 : SPOTS;
   const shifted = t + i * 5.3;
   const cycle = ((shifted % 16) + 16) % 16;
   const n = Math.floor(shifted / 16);
-  const spot = SPOTS[(((n + i) % SPOTS.length) + SPOTS.length) % SPOTS.length]!;
+  const spot = spots[(((n + i) % spots.length) + spots.length) % spots.length]!;
   const ease = (x: number) => x * x * (3 - 2 * x);
   if (cycle < 2.2) return { spot, k: ease(cycle / 2.2), walking: true, cycle };
   if (cycle < 10.2) return { spot, k: 1, walking: false, cycle };

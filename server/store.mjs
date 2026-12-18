@@ -79,7 +79,7 @@ export function createWorkflowStore(rootDir, customStateFile) {
       return save(markNextQaFail({ ...state, enabled: true }, !(cur?.forceQaFail)));
     },
     auditAnomalies: (opts = {}) => save(triggerAnomaliReport(state, opts)),
-    clearAnomalies: () => save(clearAnomalies(state)),
+    clearAnomalies: (appKey) => save(clearAnomalies(state, appKey)),
     reset: () => save({ ...createInitialSimState(), enabled: state.enabled, started: false }),
   };
 }

@@ -228,6 +228,7 @@ export function perabot(s: Pelacak, c: KonteksDunia, kuas: Texture, malam: boole
     const l = new Line(s.simpan(new BufferGeometry().setFromPoints(pts)), garisKabel);
     kantor.add(l);
     s.simpan({ dispose: () => l.removeFromParent() });
+    return l;
   };
   const pohon = (x: number, z: number, k = 1, r = Math.random) =>
     grup(x, z, 0, () => {
