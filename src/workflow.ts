@@ -24,6 +24,7 @@ export type WorkflowStage =
   | 'pm_approve'
   | 'done';
 export type MergeStatus = 'none' | 'branch_created' | 'ready_for_merge' | 'merged_dev' | 'merged_prod';
+export type ActorDeskPhase = 'idle' | 'walking_to_desk' | 'settling' | 'ready';
 
 export interface AppCatalogItem {
   key: string;
@@ -88,7 +89,19 @@ export interface AnomalyFinding {
   summary: string;
   count: number;
   reportedAt: string;
+  reportedDate?: string;
   details: AnomalyDetail[];
+}
+
+const BULAN_PENDEK = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'] as const;
+
+export function formatIndoDateShort(d = new Date()): string {
+  return `${d.getDate()} ${BULAN_PENDEK[d.getMonth()] ?? ''} ${d.getFullYear()}`;
+}
+
+export function formatAnomalyDateTime(an: Pick<AnomalyFinding, 'reportedDate' | 'reportedAt'>): string {
+  const dateLabel = an.reportedDate?.trim() || formatIndoDateShort();
+  return `${dateLabel} · ${an.reportedAt} WIB`;
 }
 
 export interface WorkflowSimState {
@@ -412,8 +425,23 @@ export function markNextQaFail(state: WorkflowSimState, fail = true): WorkflowSi
 
 export function advanceSimulation(
   state: WorkflowSimState,
-  opts?: { ticketId?: string; failQa?: boolean; rejectPm?: boolean; reason?: string; summary?: string; time?: string },
+  opts?: { ticketId?: string; failQa?: boolean; rejectPm?: boolean; reason?: string; summary?: string; time?: string; toStage?: WorkflowStage },
 ): WorkflowSimState {
+  if (opts?.toStage) {
+    const targetId = opts.ticketId ?? state.activeTicketId;
+    let curState = state;
+    for (let i = 0; i < 6; i++) {
+      const tkBefore = curState.tickets.find((t) => t.id === targetId);
+      if (!tkBefore || tkBefore.stage === opts.toStage || tkBefore.stage === 'done') break;
+      const nextState = advanceSimulation(curState, { ...opts, toStage: undefined });
+      const tkAfter = nextState.tickets.find((t) => t.id === targetId);
+      curState = nextState;
+      if (!tkAfter || tkAfter.stage === tkBefore.stage || tkAfter.stage === opts.toStage || tkAfter.stage === 'pm_clarify' || tkAfter.stage === 'qa_rework' || tkAfter.stage === 'done') {
+        break;
+      }
+    }
+    return curState;
+  }
   const targetId = opts?.ticketId ?? state.activeTicketId;
   const idx = state.tickets.findIndex((t) => t.id === targetId);
   if (idx < 0) return state;
@@ -581,7 +609,7 @@ export function advanceSimulation(
 
 export function triggerAnomaliReport(
   state: WorkflowSimState,
-  opts?: { pdam?: string; appKey?: string; summary?: string; count?: number; details?: AnomalyDetail[] },
+  opts?: { pdam?: string; appKey?: string; summary?: string; count?: number; reportedAt?: string; reportedDate?: string; details?: AnomalyDetail[] },
 ): WorkflowSimState {
   const pdam = opts?.pdam ?? FOCUS_SCOPE.pdam;
   const app = findApp(opts?.appKey ?? FOCUS_SCOPE.appKey);
@@ -599,17 +627,25 @@ export function triggerAnomaliReport(
         ]
   ).map((d) => ({ ...d }));
   const count = opts?.count ?? rawDetails.reduce((s, d) => s + d.jumlah, 0);
+  const now = new Date();
+  const hmNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const reportedAt = opts?.reportedAt?.trim() || hmNow;
+  const reportedDate = opts?.reportedDate?.trim() || formatIndoDateShort(now);
   const summary =
     opts?.summary?.trim() ||
     `${rawDetails.map((d) => `${d.jumlah} ${d.judul.toLowerCase()}`).join(' & ')} (${pdam} · ${app.nama}).`;
-  const existingRest = state.anomalies.filter((a) => !(a.pdam === pdam && a.appKey === app.key));
+  const maxAnomNum = state.anomalies.reduce((max, a) => {
+    const m = /^ANM-(\d+)$/i.exec(a.id);
+    return m ? Math.max(max, Number(m[1])) : max;
+  }, 899);
   const finding: AnomalyFinding = {
-    id: `ANM-${app.key === 'akuntansi' ? '901' : '900'}`,
+    id: `ANM-${maxAnomNum + 1}`,
     pdam,
     appKey: app.key,
     summary,
     count,
-    reportedAt: '09:00',
+    reportedAt,
+    reportedDate,
     details: rawDetails,
   };
   const anmActor = roleKeyForApp('anomali', app.key);
@@ -618,21 +654,21 @@ export function triggerAnomaliReport(
     ...state,
     enabled: true,
     started: true,
-    // Simpan hanya hasil audit terbaru per PDAM + aplikasi agar storage state.json tetap ringan.
-    anomalies: [finding, ...existingRest].slice(0, 6),
+    // Setiap cek ulang anomali selalu menambahkan data anomali baru dengan ID, tanggal, & waktu audit tersendiri.
+    anomalies: [finding, ...state.anomalies].slice(0, 12),
     logs: [
       {
-        id: `log-anm-${Date.now()}`,
-        time: '09:00',
+        id: `log-anm-${Date.now()}-${maxAnomNum + 1}`,
+        time: reportedAt,
         stepNo: '10',
         from: anmActor,
         to: pmActor,
-        message: `[Audit Harian 09:00] Agen Anomali melaporkan ${count} temuan (${pdam} · ${app.nama}) ke PM.`,
+        message: `[Audit ${reportedDate} ${reportedAt}] ${finding.id}: Agen Anomali melaporkan ${count} temuan (${pdam} · ${app.nama}) ke PM.`,
         kind: 'anomali' as const,
       },
-      ...state.logs.filter((l) => !(l.kind === 'anomali' && l.from === anmActor)),
-    ].slice(0, 20),
-    handoff: { from: anmActor, to: pmActor, color: COLOR_MAP[anmActor] ?? COLOR_MAP.anomali!, label: `Laporan Anomali 09:00 → PM`, ts: Date.now() },
+      ...state.logs,
+    ].slice(0, 30),
+    handoff: { from: anmActor, to: pmActor, color: COLOR_MAP[anmActor] ?? COLOR_MAP.anomali!, label: `${finding.id} · Laporan Anomali → PM`, ts: Date.now() },
   };
 }
 
@@ -660,16 +696,52 @@ export function applyWorkflowToDesks(
   state: WorkflowSimState,
   preserveSchedule = false,
   nowMs = Date.now(),
+  deskOpts?: { phases?: Record<string, ActorDeskPhase>; preparingActors?: readonly string[] },
 ): DeskState[] {
   if (preserveSchedule) return [...baseDesks];
 
-  const chillDesk = (d: DeskState): DeskState => ({
-    ...d,
-    doing: { activity: 'siaga', label: 'santai' },
-    bubble: null,
-    waiting: [],
-    urgent: [],
-  });
+  const phases = deskOpts?.phases;
+  const preparingSet = new Set(deskOpts?.preparingActors ?? []);
+  const applyDeskPhase = (d: DeskState): DeskState => {
+    const isPrep = preparingSet.has(d.desk.key);
+    const phase = phases?.[d.desk.key];
+    let next = d;
+    if (next.doing.activity === 'siaga' && isPrep) {
+      next = {
+        ...next,
+        doing: { activity: 'kerja', label: 'menuju meja kerja…' },
+        bubble: 'Sedang menghampiri meja kerja terlebih dahulu sebelum eksekusi dimulai.',
+        waiting: ['Menuju meja kerja sebelum mulai mengerjakan tugas'],
+        urgent: [],
+      };
+    }
+    if (next.doing.activity === 'kerja' || next.doing.activity === 'laporan') {
+      if (phase === 'walking_to_desk') {
+        return {
+          ...next,
+          doing: { ...next.doing, label: 'menuju meja kerja…' },
+          bubble: 'Sedang menghampiri meja kerja terlebih dahulu sebelum mulai bekerja.',
+        };
+      }
+      if (phase === 'settling') {
+        return {
+          ...next,
+          doing: { ...next.doing, label: 'diam & bersiap di meja…' },
+          bubble: 'Sudah di meja, diam sejenak bersiap sebelum mulai bekerja.',
+        };
+      }
+    }
+    return next;
+  };
+
+  const chillDesk = (d: DeskState): DeskState =>
+    applyDeskPhase({
+      ...d,
+      doing: { activity: 'siaga', label: 'santai' },
+      bubble: null,
+      waiting: [],
+      urgent: [],
+    });
 
   const active = state.tickets.find((t) => t.id === state.activeTicketId) ?? state.tickets[0] ?? null;
 
@@ -681,8 +753,8 @@ export function applyWorkflowToDesks(
     const openTickets = appTickets.filter((t) => t.stage !== 'done');
     const activeForApp = active && findApp(active.appKey).key === actorApp ? active : null;
     const appAnoms = state.anomalies.filter((a) => findApp(a.appKey).key === actorApp);
-    const unresolvedAnoms = appAnoms.filter((a) => a.count > 0);
     const latestAnomali = appAnoms[0] ?? null;
+    const hasLatestUnresolved = Boolean(latestAnomali && latestAnomali.count > 0);
     const isRecentAnomaliHandoff =
       state.handoff?.from === roleKeyForApp('anomali', actorApp) &&
       state.handoff?.to === roleKeyForApp('pm', actorApp) &&
@@ -695,39 +767,39 @@ export function applyWorkflowToDesks(
 
     if (key === 'anomali') {
       if (isRecentAnomaliHandoff && latestAnomali) {
-        return {
+        return applyDeskPhase({
           ...d,
           doing: { activity: 'kerja', label: `lapor ${latestAnomali.count} anomali ke PM` },
-          bubble: `Melaporkan ${latestAnomali.count} temuan anomali ${latestAnomali.pdam} (audit 09:00) ke PM.`,
+          bubble: `Melaporkan ${latestAnomali.count} temuan anomali ${latestAnomali.pdam} (${latestAnomali.id}) ke PM.`,
           waiting: [`Sampaikan ${latestAnomali.count} temuan ${latestAnomali.pdam} (${findApp(latestAnomali.appKey).nama}) ke PM`],
           urgent: latestAnomali.count > 0 ? [`${latestAnomali.count} temuan anomali belum selesai`] : [],
-        };
+        });
       }
-      if (unresolvedAnoms.length > 0) {
-        const totalUnresolved = unresolvedAnoms.reduce((n, a) => n + a.count, 0);
-        const primary = unresolvedAnoms[0]!;
+      if (hasLatestUnresolved && latestAnomali) {
+        const totalUnresolved = latestAnomali.count;
+        const primary = latestAnomali;
         const unresolvedItems = primary.details.filter((x) => x.jumlah > 0);
         const preview = unresolvedItems.map((x) => `${x.judul} (${x.jumlah})`).slice(0, 2).join(', ');
-        return {
+        return applyDeskPhase({
           ...d,
           doing: { activity: 'kerja', label: `kawal ${totalUnresolved} anomali` },
           bubble: `Menunggu penyelesaian ${totalUnresolved} temuan anomali ${primary.pdam}: ${preview || primary.summary}.`,
           waiting: unresolvedItems.length ? unresolvedItems.map((x) => `${x.judul} (${x.jumlah} data)`) : [primary.summary],
           urgent: [`${totalUnresolved} temuan anomali belum selesai`],
-        };
+        });
       }
       return chillDesk(d);
     }
 
     if (key === 'pm') {
       if (isRecentAnomaliHandoff && latestAnomali) {
-        return {
+        return applyDeskPhase({
           ...d,
           doing: { activity: 'laporan', label: `terima audit ${latestAnomali.pdam}` },
           bubble: `Menerima laporan ${latestAnomali.count} anomali ${latestAnomali.pdam} dari agen Anomali.`,
           waiting: latestAnomali.count > 0 ? [`Tindak lanjuti ${latestAnomali.count} anomali ${latestAnomali.pdam}`] : [],
           urgent: [],
-        };
+        });
       }
       const tk = ticketForRole('pm');
       if (!tk) return chillDesk(d);
@@ -745,13 +817,13 @@ export function applyWorkflowToDesks(
             : tk.stage === 'mapping_pm'
               ? `Sudah paham isi ${tk.id} — memetakan & menugaskan ke Developer (${app.gitRepo}).`
               : `Menyetujui laporan ${tk.id} dari Technical Writer & menutup task di Amora.`;
-      return {
+      return applyDeskPhase({
         ...d,
         doing: { activity: tk.stage === 'pm_approve' ? 'laporan' : 'kerja', label: `${info.deskLabel} (${tk.id})` },
         bubble: pmBubble,
         waiting: pmWaiting,
         urgent: tk.stage === 'pm_clarify' ? [`Butuh klarifikasi Amora pada ${tk.id}`] : [],
-      };
+      });
     }
 
     if (key === 'developer') {
@@ -760,7 +832,7 @@ export function applyWorkflowToDesks(
       const app = findApp(tk.appKey);
       const isRework = tk.stage === 'qa_rework';
       const waitDb = tk.requiresDbWrite && !tk.dbAdjustedByUser;
-      return {
+      return applyDeskPhase({
         ...d,
         doing: {
           activity: 'kerja',
@@ -781,48 +853,50 @@ export function applyWorkflowToDesks(
           : isRework
             ? [`Revisi bug QA #${tk.reworkCount} pada ${tk.id}`]
             : [],
-      };
+      });
     }
 
     if (key === 'tester') {
       const tk = ticketForRole('tester');
       if (!tk) return chillDesk(d);
       const app = findApp(tk.appKey);
-      return {
+      return applyDeskPhase({
         ...d,
         doing: { activity: 'kerja', label: `uji QA (${tk.id})` },
         bubble: `Menguji branch ${tk.devBranch ?? 'baru'} (${tk.pdam} · ${app.nama}) berbekal Git knowledge & MCP ${app.mcpDb}.`,
         waiting: [`Verifikasi kelayakan & skenario uji ${tk.id}`],
         urgent: [],
-      };
+      });
     }
 
     if (key === 'techwriter') {
       const tk = ticketForRole('techwriter');
       if (!tk) return chillDesk(d);
       const app = findApp(tk.appKey);
-      return {
+      return applyDeskPhase({
         ...d,
         doing: { activity: 'laporan', label: `tulis laporan (${tk.id})` },
         bubble: tk.reportSummary ?? `Menyusun dokumentasi Git & laporan penyelesaian ${tk.id} (${tk.pdam} · ${app.nama}) untuk PM.`,
         waiting: [`Serahkan laporan selesai ${tk.id} ke PM`],
         urgent: [],
-      };
+      });
     }
 
     return chillDesk(d);
   });
 }
 
-const OWNER_LABEL: Record<string, string> = {
+export const OWNER_LABEL: Record<string, string> = {
   pm: 'PM',
   developer: 'Developer',
   tester: 'Tester',
   techwriter: 'Technical Writer',
+  anomali: 'Anomali',
   pm_ak: 'PM Akuntansi',
   developer_ak: 'Dev Akuntansi',
   tester_ak: 'Tester Akuntansi',
   techwriter_ak: 'Tech Writer Akuntansi',
+  anomali_ak: 'Anomali Akuntansi',
 };
 
 /** Ringkasan Mission Board & metrik task langsung dari state Maintenance PDAM (dapat difilter per lantai). */

@@ -37,6 +37,8 @@ export interface AiTaskUsage {
 
 export interface AiSettingsState {
   model: string;
+  fastModel?: string;
+  executionSpeed?: 'auto' | 'fast' | 'full';
   tokenBudget: number;
   daily: AiDailyUsage;
   remainingTokens: number;
@@ -62,7 +64,13 @@ interface Props {
   busy?: boolean;
   notice?: string | null;
   onRefreshQuota: () => void;
-  onSaveSettings: (patch: { model?: string; tokenBudget?: number; resetUsage?: boolean }) => void;
+  onSaveSettings: (patch: {
+    model?: string;
+    fastModel?: string;
+    executionSpeed?: 'auto' | 'fast' | 'full';
+    tokenBudget?: number;
+    resetUsage?: boolean;
+  }) => void;
 }
 
 const fmt = (n: number | undefined) => Number(n || 0).toLocaleString('id-ID');
@@ -112,6 +120,8 @@ export default function AiSettingCard({ open, ai, models, liveTicketId, liveUsag
   if (!open) return null;
 
   const modelVal = ai?.model ?? '';
+  const fastModelVal = ai?.fastModel ?? 'auto';
+  const speedVal = ai?.executionSpeed ?? 'auto';
   const budget = ai?.tokenBudget ?? 1_000_000;
   const daily = ai?.daily;
   const liveIn = liveUsage?.input_tokens ?? 0;
@@ -160,6 +170,33 @@ export default function AiSettingCard({ open, ai, models, liveTicketId, liveUsag
             <option value="">Default CLI (Otomatis)</option>
             {models.map((m) => (
               <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="ko-ai-field">
+          <span>Mode kecepatan eksekusi</span>
+          <select
+            value={speedVal}
+            disabled={busy}
+            onChange={(e) => onSaveSettings({ executionSpeed: e.target.value as 'auto' | 'fast' | 'full' })}
+          >
+            <option value="auto">Otomatis (Cepat untuk task ringan · Standar untuk fitur/DB)</option>
+            <option value="fast">Selalu Cepat (Fast-Track · Hemat Token)</option>
+            <option value="full">Standar Lengkap (Cek Penuh &amp; MCP DB)</option>
+          </select>
+        </label>
+        <label className="ko-ai-field">
+          <span>Model task ringan (Fast-Track)</span>
+          <select
+            value={fastModelVal}
+            disabled={busy}
+            onChange={(e) => onSaveSettings({ fastModel: e.target.value })}
+          >
+            <option value="auto">Otomatis Model Cepat (Low / Flash)</option>
+            {models.map((m) => (
+              <option key={`fast-${m.id}`} value={m.id}>
                 {m.name}
               </option>
             ))}

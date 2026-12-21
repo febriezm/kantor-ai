@@ -7,6 +7,7 @@ import {
   confirmDbAdjusted,
   createInitialSimState,
   createTicket,
+  formatIndoDateShort,
   markNextPmReject,
   markNextQaFail,
   mergeTicketBranch,
@@ -26,6 +27,11 @@ export function createWorkflowStore(rootDir, customStateFile) {
       if (fs.existsSync(stateFile)) {
         const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
         if (parsed && Array.isArray(parsed.tickets) && Array.isArray(parsed.anomalies)) {
+          const fallbackDate = formatIndoDateShort(fs.statSync(stateFile).mtime);
+          parsed.anomalies = parsed.anomalies.map((a) => ({
+            ...a,
+            reportedDate: a.reportedDate || fallbackDate,
+          }));
           return parsed;
         }
       }
@@ -64,6 +70,7 @@ export function createWorkflowStore(rootDir, customStateFile) {
             rejectPm: opts.rejectPm,
             reason: opts.reason,
             summary: opts.summary,
+            toStage: opts.toStage,
             time: opts.time || hmNow(),
           },
         ),

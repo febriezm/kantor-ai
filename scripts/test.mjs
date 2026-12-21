@@ -212,11 +212,18 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
   assert.equal(laterDesks.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
   assert.equal(laterDesks.find((d) => d.desk.key === 'tester').doing.activity, 'kerja');
   assert.equal(laterDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'kerja');
-  // Re-audit untuk PDAM + app sama mengganti batch lama agar storage tidak menumpuk
-  sim = W.triggerAnomaliReport(sim, { pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', count: 0 });
-  assert.equal(sim.anomalies.length, 1);
+  // Re-audit saat sudah ada data anomali tetap membuat data anomali baru dengan ID, tanggal, & catatan terbaru
+  sim = W.triggerAnomaliReport(sim, { pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', count: 0, reportedAt: '10:30', reportedDate: '21 Des 2026' });
+  assert.equal(sim.anomalies.length, 2);
+  assert.notEqual(sim.anomalies[0].id, sim.anomalies[1].id);
   assert.equal(sim.anomalies[0].count, 0);
-  // Setelah 0 anomali ditemukan & handoff lewat, Anomali bebas kembali (santai)
+  assert.equal(sim.anomalies[0].reportedAt, '10:30');
+  assert.equal(sim.anomalies[0].reportedDate, '21 Des 2026');
+  assert.equal(W.formatAnomalyDateTime(sim.anomalies[0]), '21 Des 2026 · 10:30 WIB');
+  assert.ok(/^\d{1,2} [A-Za-z]+ \d{4} · 09:48 WIB$/.test(W.formatAnomalyDateTime({ reportedAt: '09:48' })));
+  assert.ok(sim.anomalies[1].reportedDate);
+  assert.equal(sim.anomalies[1].count, 12);
+  // Setelah cek terbaru menemukan 0 anomali & handoff lewat, Anomali bebas kembali (santai)
   const cleanDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim, false, sim.handoff.ts + 7000);
   assert.equal(cleanDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'siaga');
   // Clear menghapus seluruh anomali & log anomali namun tiket aktif tetap aman
@@ -254,7 +261,149 @@ t('parseTabularMcp mengurai output sp_simentor_anomali', () => {
   assert.equal(parsed[1].keterangan, 'Jumlah stok yang minus');
   assert.equal(parsed[1].jumlah, '3');
 });
-const { parseAgyStreamLine, createTicketExecutor } = await import('../server/executor.mjs');
+const { parseAgyStreamLine, createTicketExecutor, buildExecutionPrompt, classifyExecutionProfile, buildAgySpawnConfig } = await import(
+  '../server/executor.mjs'
+);
+const { readTeamStandardsSummary } = await import('../server/team-standards.mjs');
+const { discoverCandidateModuleFiles, prepareTicketBranch, commitTicketBranch, runRepoQaVerification } = await import(
+  '../server/repo-tools.mjs'
+);
+t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt eksekusi + Fast-Track task ringan', () => {
+  const ts = readTeamStandardsSummary(root);
+  assert.equal(ts.available, true);
+  assert.ok(ts.rules.some((r) => r.id === 'database-write-guard'));
+  assert.ok(ts.skills.some((s) => s.id === 'ajax-preloader-loading-state'));
+
+  const lightTicket = {
+    id: 'AMR-200',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'request',
+    title: 'Ubah label judul jenis barang menjadi jenis barang persediaan',
+    stage: 'intake_pm',
+  };
+  assert.equal(classifyExecutionProfile(lightTicket, 'auto'), 'fast');
+  const fastPrompt = buildExecutionPrompt(lightTicket, 'http://127.0.0.1:3001', root);
+  assert.ok(fastPrompt.includes('MODE CEPAT'));
+  assert.ok(fastPrompt.includes('"toStage":"dev_work"'));
+  assert.ok(fastPrompt.includes('"toStage":"done"'));
+  assert.ok(fastPrompt.includes('"autoCommit":true'));
+  assert.ok(fastPrompt.includes('database-write-guard'));
+  assert.ok(fastPrompt.includes('kebab-case'));
+
+  const fastSpawn = buildAgySpawnConfig({
+    prompt: fastPrompt,
+    app: { repoPath: root },
+    profile: 'fast',
+    model: 'gemini-4-hydrogen-low',
+    teamSummary: ts,
+  });
+  assert.equal(fastSpawn.cwd, root);
+  assert.ok(fastSpawn.args.includes('--disable-slash-commands'));
+  assert.ok(fastSpawn.args.includes('--effort'));
+  assert.equal(fastSpawn.args[fastSpawn.args.indexOf('--effort') + 1], 'low');
+  assert.equal(fastSpawn.args.includes('--add-dir'), false);
+
+  const fullSpawn = buildAgySpawnConfig({
+    prompt: 'full',
+    app: { repoPath: root },
+    profile: 'full',
+    model: '',
+    teamSummary: ts,
+  });
+  assert.ok(fullSpawn.args.includes('--disable-slash-commands'));
+  assert.ok(fullSpawn.args.includes('--add-dir'));
+
+  const heavyTicket = {
+    id: 'AMR-201',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'bug',
+    title: 'Perbaiki filter stok dan ekspor PDF',
+    stage: 'intake_pm',
+  };
+  assert.equal(classifyExecutionProfile(heavyTicket, 'auto'), 'full');
+  const prompt = buildExecutionPrompt(heavyTicket, 'http://127.0.0.1:3001', root);
+  assert.ok(prompt.includes('antigravity-team'));
+  assert.ok(prompt.includes('database-write-guard'));
+  assert.ok(prompt.includes('ajax-preloader-loading-state'));
+  assert.ok(prompt.includes('FETCH_ASSOC'));
+  assert.ok(prompt.includes('kebab-case'));
+
+  // Uji toStage loncat cepat PM->Dev & TechWriter->Done
+  let fastSim = W.createTicket(W.createInitialSimState(), {
+    source: 'amora',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'request',
+    title: lightTicket.title,
+    time: '09:10',
+  });
+  fastSim = W.advanceSimulation(fastSim, { toStage: 'dev_work' });
+  assert.equal(fastSim.tickets[0].stage, 'dev_work');
+  fastSim = W.advanceSimulation(fastSim); // qa_test
+  fastSim = W.advanceSimulation(fastSim, { failQa: false }); // tech_doc
+  fastSim = W.advanceSimulation(fastSim, { toStage: 'done', summary: 'Ringkasan: ubah label' });
+  assert.equal(fastSim.tickets[0].stage, 'done');
+  assert.equal(fastSim.tickets[0].mergeStatus, 'ready_for_merge');
+});
+
+// Uji pre-scan modul, auto-prepare branch, auto-commit aman, & Auto-QA pada repo sementara
+{
+  const { execFileSync } = await import('node:child_process');
+  const fsSync = await import('node:fs');
+  const tmpRepo = fsSync.mkdtempSync(path.join(os.tmpdir(), 'aurora-repo-test-'));
+  try {
+    fsSync.mkdirSync(path.join(tmpRepo, 'app', 'Modules', 'Defaults', 'Master', 'Jenis'), { recursive: true });
+    fsSync.mkdirSync(path.join(tmpRepo, 'app', 'views', 'Defaults', 'Master', 'Jenis'), { recursive: true });
+    fsSync.writeFileSync(path.join(tmpRepo, 'app', 'Modules', 'Defaults', 'Master', 'Jenis', 'Controller.php'), '<?php\nclass Controller {}\n');
+    fsSync.writeFileSync(
+      path.join(tmpRepo, 'app', 'views', 'Defaults', 'Master', 'Jenis', 'index.volt'),
+      '<h4>Master Jenis Barang Persediaan</h4>\n',
+    );
+    fsSync.writeFileSync(path.join(tmpRepo, 'app', 'views', 'Defaults', 'Master', 'Jenis', 'index.js'), 'const title = "Jenis";\n');
+
+    const cands = discoverCandidateModuleFiles(tmpRepo, 'Ubah label judul master jenis barang persediaan menjadi jenis barang');
+    assert.ok(cands.length >= 2);
+    assert.equal(cands[0].rel, 'app/views/Defaults/Master/Jenis/index.volt');
+    assert.equal(cands[0].matchLine?.line, 1);
+
+    execFileSync('git', ['init', '-b', 'development'], { cwd: tmpRepo, windowsHide: true });
+    execFileSync('git', ['config', 'user.email', 'test@aurora.local'], { cwd: tmpRepo, windowsHide: true });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpRepo, windowsHide: true });
+    execFileSync('git', ['add', '-A'], { cwd: tmpRepo, windowsHide: true });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, windowsHide: true });
+
+    const forbidden = await commitTicketBranch(tmpRepo, 'development', 'should fail');
+    assert.equal(forbidden.committed, false);
+
+    const prep = await prepareTicketBranch(tmpRepo, 'feat/amr-999-inventori');
+    assert.equal(prep.prepared, true);
+    assert.equal(prep.branch, 'feat/amr-999-inventori');
+
+    fsSync.writeFileSync(
+      path.join(tmpRepo, 'app', 'views', 'Defaults', 'Master', 'Jenis', 'index.volt'),
+      '<h4>Jenis Barang</h4>\n',
+    );
+    fsSync.writeFileSync(path.join(tmpRepo, 'app', 'views', 'Defaults', 'Master', 'Jenis', 'index.js'), 'const title = "Jenis Barang";\n');
+
+    const cm = await commitTicketBranch(tmpRepo, 'feat/amr-999-inventori', 'fix(inventori): ubah label jenis');
+    assert.equal(cm.committed, true);
+    assert.ok(cm.commitHash);
+
+    const qaOk = await runRepoQaVerification(tmpRepo, 'feat/amr-999-inventori');
+    assert.equal(qaOk.ok, true);
+    assert.ok(qaOk.checks.some((c) => c.includes('index.js: OK')));
+
+    fsSync.writeFileSync(path.join(tmpRepo, 'app', 'views', 'Defaults', 'Master', 'Jenis', 'index.js'), 'const broken = (\n');
+    const qaBad = await runRepoQaVerification(tmpRepo, 'feat/amr-999-inventori');
+    assert.equal(qaBad.ok, false);
+    assert.ok(qaBad.checks.some((c) => c.includes('GAGAL')));
+    n++;
+  } finally {
+    fsSync.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+}
 t('parseAgyStreamLine mengurai event stream-json agy', () => {
   const initEv = parseAgyStreamLine(JSON.stringify({ event: 'init', conversation_id: 'abc12345-6789' }));
   assert.equal(initEv.kind, 'init');
@@ -289,7 +438,9 @@ t('Setting AI: parse models, quota, dan pelacakan token harian serta per task', 
   const tmpAi = path.join(os.tmpdir(), `aurora-ai-${Date.now()}.json`);
   try {
     const aiStore = createAiSettingsStore(root, tmpAi);
-    aiStore.updateSettings({ model: 'gemini-4-neon-medium', tokenBudget: 50000 });
+    aiStore.updateSettings({ model: 'gemini-4-neon-medium', executionSpeed: 'auto', fastModel: 'auto', tokenBudget: 50000 });
+    assert.ok(aiStore.resolveModelForProfile('fast').includes('low'));
+    assert.equal(aiStore.resolveModelForProfile('full'), 'gemini-4-neon-medium');
     aiStore.recordUsage({
       ticketId: 'AMR-101',
       title: 'Filter stok minimum',
@@ -368,9 +519,16 @@ try {
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
   assert.equal(health.knowledgeCount, 4);
+  assert.equal(health.teamStandards.available, true);
+  assert.ok(health.teamStandards.rulesCount >= 5);
+  assert.ok(health.teamStandards.skillsCount >= 4);
   assert.equal(health.mcp.http.name, 'MCP HTTP');
   assert.equal(health.mcp.akuntansi.database, 'db_akuntansi_sukapura');
   assert.equal('kpi' in health.mcp, false);
+
+  const kb = await (await fetch(`${base}/api/knowledge`)).json();
+  assert.equal(kb.teamStandards.available, true);
+  assert.ok(kb.teamStandards.digestText.includes('database-write-guard'));
 
   const hook = await (
     await fetch(`${base}/api/amora/webhook`, {
@@ -416,6 +574,56 @@ try {
   assert.equal(aiSave.ok, true);
   assert.equal(aiSave.ai.model, 'claude-sonnet-5-5-medium');
   assert.equal(aiSave.ai.tokenBudget, 250000);
+
+  // Uji status menuju meja & diam dulu (walking_to_desk -> settling -> ready) pada workflow UI & worker
+  let prepSim = W.createTicket(W.createInitialSimState(), {
+    source: 'amora',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'bug',
+    title: 'Periksa stok gudang',
+    time: '10:15',
+  });
+  const walkDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:15'), prepSim, false, Date.now(), {
+    phases: { pm: 'walking_to_desk' },
+    preparingActors: ['anomali'],
+  });
+  assert.equal(walkDesks.find((d) => d.desk.key === 'pm').doing.label, 'menuju meja kerja…');
+  assert.equal(walkDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'kerja');
+  const settleDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:15'), prepSim, false, Date.now(), {
+    phases: { pm: 'settling' },
+  });
+  assert.equal(settleDesks.find((d) => d.desk.key === 'pm').doing.label, 'diam & bersiap di meja…');
+
+  // Aktifkan UI client lalu verifikasi /api/advance menunggu actor tujuan ready di meja
+  await fetch(`${base}/api/state?ui=1`);
+  await fetch(`${base}/api/actors/desk-status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phases: { pm: 'ready', developer: 'idle' } }),
+  });
+  let advDone = false;
+  const advWait = fetch(`${base}/api/advance`, { method: 'POST', body: '{}' }).then(async (r) => {
+    advDone = true;
+    return r.json();
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(advDone, false);
+  await fetch(`${base}/api/actors/desk-status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phases: { developer: 'settling' } }),
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(advDone, false);
+  await fetch(`${base}/api/actors/desk-status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phases: { developer: 'ready' } }),
+  });
+  const advWaited = await advWait;
+  assert.equal(advDone, true);
+  assert.equal(advWaited.state.tickets[0].stage, 'dev_work');
   n++;
 } finally {
   await new Promise((r) => srv.close(r));

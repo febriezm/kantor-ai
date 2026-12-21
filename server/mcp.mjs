@@ -28,7 +28,8 @@ export async function callHttpMcp(url, token, toolName, args = {}, timeoutMs = 4
     'Content-Type': 'application/json',
     Accept: 'application/json, text/event-stream',
   };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const cleanToken = String(token || '').replace(/^Bearer\s+/i, '').trim();
+  if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
 
   const post = async (body, sessionId) => {
     const ctrl = new AbortController();
@@ -41,11 +42,20 @@ export async function callHttpMcp(url, token, toolName, args = {}, timeoutMs = 4
         signal: ctrl.signal,
       });
       const text = await res.text();
+      let parsedData = null;
+      if (text) {
+        try {
+          parsedData = parseSseJson(text);
+        } catch {
+          parsedData = null;
+        }
+      }
       return {
         ok: res.ok,
         status: res.status,
         sessionId: res.headers.get('mcp-session-id'),
-        data: text ? parseSseJson(text) : null,
+        data: parsedData,
+        rawText: text,
       };
     } finally {
       clearTimeout(timer);
@@ -62,7 +72,15 @@ export async function callHttpMcp(url, token, toolName, args = {}, timeoutMs = 4
       clientInfo: { name: 'aurora-worker', version: '1.0.0' },
     },
   });
-  if (!init.ok) throw new Error(`HTTP MCP init gagal (${init.status})`);
+  if (!init.ok) {
+    const errDetail = init.data?.error?.message || (typeof init.data?.error === 'string' ? init.data.error : '') || init.rawText?.slice(0, 120) || '';
+    if (init.status === 401 || init.status === 403) {
+      throw new Error(
+        `HTTP MCP init gagal (${init.status}${errDetail ? `: ${errDetail}` : ''}) — periksa & perbarui token MCP pada file .env.`,
+      );
+    }
+    throw new Error(`HTTP MCP init gagal (${init.status}${errDetail ? `: ${errDetail}` : ''})`);
+  }
 
   await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, init.sessionId);
   const res = await post(

@@ -13,6 +13,23 @@ import {
   type WorkflowStage,
 } from './workflow';
 
+export interface TeamStandardItem {
+  id: string;
+  name?: string;
+  description?: string;
+  file: string;
+}
+
+export interface TeamStandardsSummary {
+  available: boolean;
+  rootRel: string;
+  rules: TeamStandardItem[];
+  skills: TeamStandardItem[];
+  roles: { id: string; file: string }[];
+  standards: { id: string; file: string }[];
+  digestText: string;
+}
+
 export interface IntegrationStatus {
   amora: { configured: boolean; baseUrl: string; hasAuth?: boolean; webhookEnabled?: boolean };
   mcp: {
@@ -20,6 +37,7 @@ export interface IntegrationStatus {
     akuntansi?: { name: string; database: string; configured: boolean };
     anyConfigured: boolean;
   };
+  teamStandards?: { available: boolean; rulesCount: number; skillsCount: number };
 }
 
 export interface KnowledgeDoc {
@@ -68,7 +86,9 @@ interface Props {
   integrations?: IntegrationStatus | null;
   execution?: ExecutionStatus | null;
   knowledgeDocs?: KnowledgeDoc[];
+  teamStandards?: TeamStandardsSummary | null;
   syncNotice?: string | null;
+  pendingExecTicketId?: string | null;
   onSyncAmora?: () => void;
   onCreateTicket: (input: { source: TicketSource; pdam: string; appKey: string; kind: TicketKind; title: string }) => void;
   onExecuteTicket: (ticketId: string) => void;
@@ -101,7 +121,9 @@ export default function SimPanel({
   integrations,
   execution,
   knowledgeDocs = [],
+  teamStandards = null,
   syncNotice,
+  pendingExecTicketId = null,
   onSyncAmora,
   onCreateTicket,
   onExecuteTicket,
@@ -144,8 +166,13 @@ export default function SimPanel({
     if (active) setClarifyTitle(active.title);
   }, [active?.id, active?.stage, active?.title]);
 
+  const isPreparingThis = Boolean(active && pendingExecTicketId === active.id);
   const isRunningThis = Boolean(active && execution?.status === 'running' && execution.runningTicketId === active.id);
-  const isBusyOther = Boolean(active && execution?.status === 'running' && execution.runningTicketId && execution.runningTicketId !== active.id);
+  const isBusyOther = Boolean(
+    active &&
+      ((execution?.status === 'running' && execution.runningTicketId && execution.runningTicketId !== active.id) ||
+        (pendingExecTicketId && pendingExecTicketId !== active.id)),
+  );
   const showExecPanel = Boolean(
     active &&
       execution &&
@@ -382,10 +409,10 @@ export default function SimPanel({
                       <button
                         type="button"
                         className="ko-sim-primary"
-                        disabled={!clarifyTitle.trim() || isBusyOther}
+                        disabled={!clarifyTitle.trim() || isBusyOther || isPreparingThis}
                         onClick={() => onClarifyTicket(active.id, clarifyTitle)}
                       >
-                        ✓ Perbaiki &amp; Eksekusi Ulang
+                        {isPreparingThis ? '⏳ Menuju Meja & Diam…' : '✓ Perbaiki & Eksekusi Ulang'}
                       </button>
                     </div>
                   )}
@@ -457,14 +484,16 @@ export default function SimPanel({
                       <button
                         type="button"
                         className="ko-sim-primary"
-                        disabled={active.stage === 'done' || active.stage === 'pm_clarify' || isBusyOther}
+                        disabled={active.stage === 'done' || active.stage === 'pm_clarify' || isBusyOther || isPreparingThis}
                         onClick={() => onExecuteTicket(active.id)}
                       >
                         {active.stage === 'done'
                           ? '✓ Selesai Dieksekusi'
-                          : isBusyOther
-                            ? `⏳ Antri (${execution?.runningTicketId} berjalan)`
-                            : '▶ Eksekusi'}
+                          : isPreparingThis
+                            ? '⏳ Menuju Meja & Diam…'
+                            : isBusyOther
+                              ? `⏳ Antri (${pendingExecTicketId || execution?.runningTicketId} berjalan)`
+                              : '▶ Eksekusi'}
                       </button>
                     )}
                     <button type="button" className="anm" onClick={() => onTriggerAnomali(active.appKey)}>
@@ -587,6 +616,14 @@ export default function SimPanel({
                     <span>MCP Akuntansi (Lt. 2): <b>{integrations?.mcp.akuntansi?.configured ? `Aktif (${integrations.mcp.akuntansi.database})` : 'Menunggu konfigurasi (.env)'}</b></span>
                   )}
                   <span>Amora API: <b>{integrations?.amora.configured ? 'Terhubung' : 'Belum diisi (pakai + Buat Task)'}</b></span>
+                  <span>
+                    Standar Tim (antigravity-team):{' '}
+                    <b>
+                      {teamStandards?.available || integrations?.teamStandards?.available
+                        ? `Aktif di Prompt (${teamStandards?.rules.length ?? integrations?.teamStandards?.rulesCount ?? 0} rules, ${teamStandards?.skills.length ?? integrations?.teamStandards?.skillsCount ?? 0} skills)`
+                        : 'Belum terdeteksi'}
+                    </b>
+                  </span>
                 </div>
                 {onSyncAmora && (
                   <button type="button" className="ko-sim-primary" onClick={onSyncAmora}>
@@ -595,6 +632,46 @@ export default function SimPanel({
                 )}
                 {syncNotice && <small className="ko-sim-notice">{syncNotice}</small>}
               </div>
+
+              {teamStandards?.available && (
+                <div className="ko-sim-card">
+                  <div className="ko-sim-card-top">
+                    <b>Standar Eksekusi Agen · antigravity-team</b>
+                    <span className="ko-sim-badge ok">Aktif di Prompt</span>
+                  </div>
+                  <p>
+                    Seluruh prompt eksekusi AI Antigravity (PM, Developer, Tester, Technical Writer) otomatis memuat aturan &amp; skill dari folder <code>antigravity-team</code>.
+                  </p>
+                  <div className="ko-sim-meta-row">
+                    <code>{teamStandards.rules.length} rules</code>
+                    <code>{teamStandards.skills.length} skills</code>
+                    <code>{teamStandards.roles.length} roles</code>
+                    <code>{teamStandards.standards.length} standards</code>
+                  </div>
+                  <div className="ko-sim-kb-grid">
+                    <div>
+                      <b>Rules Terintegrasi</b>
+                      <ul>
+                        {teamStandards.rules.map((r) => (
+                          <li key={r.id}><code>{r.id}</code></li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <b>Skills Teknis</b>
+                      <ul>
+                        {teamStandards.skills.map((s) => (
+                          <li key={s.id}><code>{s.id}</code></li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                  <details className="ko-sim-details">
+                    <summary>Lihat ringkasan standar antigravity-team</summary>
+                    <pre className="ko-sim-md">{teamStandards.digestText}</pre>
+                  </details>
+                </div>
+              )}
 
               {floorApps.map((app) => {
                 const liveDoc = knowledgeDocs.find((d) => d.appKey === app.key);

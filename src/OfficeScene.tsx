@@ -28,6 +28,7 @@ import type { Bahan, Dunia, Peran } from './gaya/alat';
 
 type AgentKey = string;
 import { idleAt, type DeskState, type IdleSpot } from './office';
+import type { ActorDeskPhase } from './workflow';
 
 /*
  * Kantor AI 3D (Three.js). Bentuk dan bahan datang dari gaya aktif (src/gaya/<id>.ts, `gaya`); tanpa model 3D, tekstur dari
@@ -62,6 +63,12 @@ export interface SceneProps {
   floorView?: 1 | 2 | 'all';
   /** Jumlah catatan di Mission Board Lantai 2 (opsional, default sama dengan boardCount). */
   boardCount2?: number;
+  /** Actor yang sedang dipanggil menuju mejanya sebelum mulai eksekusi/audit. */
+  preparingActors?: readonly string[];
+  /** Aktifkan jeda diam sejenak di meja sebelum mulai mengerjakan task (false pada timelapse/rekam). */
+  deskPreparation?: boolean;
+  /** Callback saat fase kesiapan meja tiap actor berubah. */
+  onActorDeskPhaseChange?: (phases: Record<string, ActorDeskPhase>) => void;
 }
 
 const shade = (hex: string, f: number) => {
@@ -176,14 +183,18 @@ interface Actor {
   prevPos: Vector3;
   walkBack: { fromDest: Vector3; fromK: number; startT: number; dur: number } | null;
   walkOut: { toDest: Vector3; toK: number; startT: number; dur: number } | null;
+  deskPhase: ActorDeskPhase;
+  settleUntil: number;
 }
+
+const DESK_SETTLE_SEC = 0.8;
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2 }: SceneProps) {
+export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2, preparingActors = [], deskPreparation = true, onActorDeskPhaseChange }: SceneProps) {
   const host = useRef<HTMLDivElement>(null);
-  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, dirty: true });
-  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, dirty: true };
+  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, onActorDeskPhaseChange, dirty: true });
+  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, onActorDeskPhaseChange, dirty: true };
 
   useEffect(() => {
     const el = host.current;
@@ -1393,6 +1404,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         prevPos: seat.clone(),
         walkBack: null,
         walkOut: null,
+        deskPhase: 'idle',
+        settleUntil: 0,
       };
     });
     curParent = kantor;
@@ -1596,8 +1609,10 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
 
     let lastNight: boolean | null = null;
     let lastFloorView: 1 | 2 | 'all' | null = null;
+    let lastPhaseSig = '';
     const applyState = (t: number) => {
-      const { desks: list, boardCount: count, boardCount2: count2, handoff: ho, floorView: fv = 1 } = live.current;
+      const { desks: list, boardCount: count, boardCount2: count2, handoff: ho, floorView: fv = 1, preparingActors: prepList = [], deskPreparation: useDeskPrep = true } = live.current;
+      const preparingSet = new Set(prepList);
       const showF2 = fv !== 1;
       if (fv !== lastFloorView) {
         lastFloorView = fv;
@@ -1678,25 +1693,16 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       wudhuStreamsByFloor[1].forEach((ws) => (ws.visible = false));
       wudhuStreamsByFloor[2].forEach((ws) => (ws.visible = false));
       const ps5ActiveByFloor: Record<1 | 2, boolean> = { 1: false, 2: false };
+      const phaseSnapshot: Record<string, ActorDeskPhase> = {};
       for (const a of actors) {
         const slotIdx = a.index % 5;
         const d = list.find((x) => x.desk.key === a.key);
-        const act = d?.doing.activity ?? 'pulang';
+        const rawAct = d?.doing.activity ?? 'pulang';
+        const isPrep = preparingSet.has(a.key);
+        const act = isPrep && rawAct === 'siaga' ? 'kerja' : rawAct;
         const away = act === 'pulang';
+        const wantsDesk = act === 'kerja' || act === 'laporan' || act === 'belajar';
         a.root.visible = !away;
-        const busy = act === 'kerja' || act === 'laporan';
-        const sm = a.screen.material as MeshLambertMaterial;
-        sm.emissive.set(busy ? (act === 'laporan' ? '#7bdff2' : '#66e3a5') : act === 'belajar' ? '#ffd166' : act === 'siaga' ? '#5b4a92' : '#000000');
-        sm.emissiveIntensity = busy ? 0.8 + (reduce ? 0 : 0.2 * Math.sin(t * 9 + a.phase)) : 0.6;
-        a.book.visible = act === 'belajar';
-        const lampOn = act === 'belajar' || (isNight && !away);
-        a.lamp.visible = lampOn;
-        if (a.light) a.light.intensity = lampOn && isNight ? 2.2 : 0;
-        const dm = a.deskTop.material as MeshLambertMaterial;
-        if (d?.urgent.length) {
-          dm.emissive.set('#f3355b');
-          dm.emissiveIntensity = reduce ? 0.5 : 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 6));
-        } else dm.emissiveIntensity = 0;
 
         // Seated, visiting peer desk on simulation handoff, meeting in Ruang Meeting, or (siaga, cinematic) idle spots.
         let k = 0;
@@ -1784,7 +1790,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
                 fromDest: a.walkOut.toDest.clone(),
                 fromK: curK,
                 startT: t,
-                dur: Math.max(0.6, Math.min(2.4, a.walkOut.toDest.distanceTo(a.seat) * 0.28 * curK)),
+                dur: Math.max(0.5, Math.min(1.6, a.walkOut.toDest.distanceTo(a.seat) * 0.2 * curK)),
               };
             }
             a.walkOut = null;
@@ -1795,7 +1801,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
               fromDest: a.prevDest.clone(),
               fromK: a.prevK,
               startT: t,
-              dur: Math.max(0.8, Math.min(2.6, a.prevDest.distanceTo(a.seat) * 0.28)),
+              dur: Math.max(0.55, Math.min(1.6, a.prevDest.distanceTo(a.seat) * 0.2)),
             };
           } else if (act === 'siaga' && a.prevAct !== 'siaga' && k > 0.12 && a.prevK < 0.04 && !a.walkOut && !a.walkBack) {
             a.walkOut = {
@@ -1849,6 +1855,50 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         }
         a.prevPos.copy(pos);
         a.root.position.copy(pos);
+
+        // Pastikan tiap actor yang punya tugas/pekerjaan menghampiri mejanya dulu & diam sejenak sebelum bekerja/eksekusi.
+        const atOwnDesk = hoFrom !== a && !meeting && !a.walkBack && !a.walkOut && k <= 0.001 && pos.distanceTo(a.seat) <= 0.08;
+        if (!wantsDesk || away || meeting) {
+          a.deskPhase = 'idle';
+          a.settleUntil = 0;
+        } else if (reduce || !useDeskPrep) {
+          a.deskPhase = atOwnDesk ? 'ready' : 'walking_to_desk';
+          a.settleUntil = 0;
+        } else if (hoFrom === a || !atOwnDesk) {
+          a.deskPhase = 'walking_to_desk';
+          a.settleUntil = 0;
+        } else if (a.deskPhase === 'idle' || a.deskPhase === 'walking_to_desk') {
+          a.deskPhase = 'settling';
+          a.settleUntil = t + DESK_SETTLE_SEC;
+        } else if (a.deskPhase === 'settling' && t >= a.settleUntil) {
+          a.deskPhase = 'ready';
+        }
+        phaseSnapshot[a.key] = a.deskPhase;
+
+        const deskReady = !useDeskPrep || reduce || a.deskPhase === 'ready';
+        const busy = deskReady && hoFrom !== a && (act === 'kerja' || act === 'laporan');
+        const sm = a.screen.material as MeshLambertMaterial;
+        sm.emissive.set(
+          busy
+            ? act === 'laporan'
+              ? '#7bdff2'
+              : '#66e3a5'
+            : act === 'belajar' && deskReady
+              ? '#ffd166'
+              : act === 'siaga' || wantsDesk
+                ? '#5b4a92'
+                : '#000000',
+        );
+        sm.emissiveIntensity = busy ? 0.8 + (reduce ? 0 : 0.2 * Math.sin(t * 9 + a.phase)) : wantsDesk && !deskReady ? 0.45 : 0.6;
+        a.book.visible = act === 'belajar' && deskReady;
+        const lampOn = (act === 'belajar' && deskReady) || (isNight && !away);
+        a.lamp.visible = lampOn;
+        if (a.light) a.light.intensity = lampOn && isNight ? 2.2 : 0;
+        const dm = a.deskTop.material as MeshLambertMaterial;
+        if (d?.urgent.length && deskReady) {
+          dm.emissive.set('#f3355b');
+          dm.emissiveIntensity = reduce ? 0.5 : 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 6));
+        } else dm.emissiveIntensity = 0;
 
         const playingPs5 = spot === 'sofa' && k === 1 && !talking;
         const executiveLounge = (spot === 'lounge' || spot === 'rooftop' || spot === 'pantry') && k === 1 && !talking;
@@ -2037,10 +2087,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             a.armR.rotation.set(0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
             a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.8 + a.phase);
             a.head.rotation.set(0.05 * Math.sin(t * 2 + a.phase), 0.35 * Math.sin(t * 0.9 + a.phase), 0);
-          } else if (act === 'belajar') {
+          } else if (act === 'belajar' && deskReady) {
             a.armL.rotation.set(0.9, 0, 0.2);
             a.armR.rotation.set(0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
             a.head.rotation.set(-0.38 + 0.04 * Math.sin(t * 1.2 + a.phase), -0.32, 0);
+          } else if (a.deskPhase === 'settling') {
+            a.armL.rotation.set(0.55, 0, 0.1);
+            a.armR.rotation.set(0.55, 0, -0.1);
+            a.body.position.y = 0.92;
+            a.head.rotation.set(-0.04, 0, 0);
           } else {
             a.armL.rotation.set(0.5, 0, 0.12);
             a.armR.rotation.set(0.5, 0, -0.12);
@@ -2048,6 +2103,11 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             a.head.rotation.set(0, 0.5 * Math.sin(t * 0.4 + a.phase), 0);
           }
         }
+      }
+      const phaseSig = actors.map((x) => `${x.key}:${phaseSnapshot[x.key] ?? 'idle'}`).join(',');
+      if (phaseSig !== lastPhaseSig) {
+        lastPhaseSig = phaseSig;
+        live.current.onActorDeskPhaseChange?.(phaseSnapshot);
       }
       if (!reduce) {
         for (const hud of ps5Huds) {

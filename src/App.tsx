@@ -4,9 +4,15 @@ import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, isoDay, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
 import AiSettingCard, { type AiModelOption, type AiSettingsState } from './AiSettingCard';
-import SimPanel, { type ExecutionStatus, type IntegrationStatus, type KnowledgeDoc } from './SimPanel';
+import SimPanel, {
+  type ExecutionStatus,
+  type IntegrationStatus,
+  type KnowledgeDoc,
+  type TeamStandardsSummary,
+} from './SimPanel';
 import {
   APP_CATALOG,
+  OWNER_LABEL,
   STAGE_INFO,
   applyWorkflowToDesks,
   clearAnomalies,
@@ -14,10 +20,13 @@ import {
   createInitialSimState,
   createTicket,
   findApp,
+  formatAnomalyDateTime,
   getAnomalyRoomTarget,
   mergeTicketBranch,
   parseReportSections,
+  roleKeyForApp,
   simulationBoard,
+  type ActorDeskPhase,
   type AnomalyRoomTarget,
 } from './workflow';
 
@@ -58,10 +67,77 @@ export default function App() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>([]);
+  const [teamStandards, setTeamStandards] = useState<TeamStandardsSummary | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
   const [floorView, setFloorView] = useState<1 | 2 | 'all'>(1);
+  const [actorDeskPhases, setActorDeskPhases] = useState<Record<string, ActorDeskPhase>>({});
+  const actorDeskPhasesRef = useRef<Record<string, ActorDeskPhase>>({});
+  const [preparingActors, setPreparingActors] = useState<string[]>([]);
+  const [backendPendingActors, setBackendPendingActors] = useState<string[]>([]);
+  const [pendingExecTicketId, setPendingExecTicketId] = useState<string | null>(null);
+  const readyWaitersRef = useRef<Map<string, Set<() => void>>>(new Map());
+  const sceneMountedRef = useRef(false);
+  const effectivePreparing = useMemo(
+    () => [...new Set([...preparingActors, ...backendPendingActors])],
+    [preparingActors, backendPendingActors],
+  );
+
+  const handleActorDeskPhaseChange = (nextPhases: Record<string, ActorDeskPhase>) => {
+    actorDeskPhasesRef.current = nextPhases;
+    setActorDeskPhases(nextPhases);
+    for (const [k, phase] of Object.entries(nextPhases)) {
+      if (phase === 'ready') {
+        const set = readyWaitersRef.current.get(k);
+        if (set) {
+          for (const done of [...set]) done();
+        }
+      }
+    }
+    if (!p.lapse && !p.rec) {
+      fetch('/api/actors/desk-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phases: nextPhases }),
+      }).catch(() => undefined);
+    }
+  };
+
+  const releasePreparingActor = (actorKey: string) => {
+    setPreparingActors((prev) => prev.filter((k) => k !== actorKey));
+  };
+
+  const waitForActorDeskReady = (actorKey: string, timeoutMs = 6500): Promise<void> => {
+    if (!actorKey || p.lapse || p.rec) return Promise.resolve();
+    setPreparingActors((prev) => (prev.includes(actorKey) ? prev : [...prev, actorKey]));
+    if (actorDeskPhasesRef.current[actorKey] === 'ready') return Promise.resolve();
+    if (!sceneMountedRef.current) {
+      return new Promise((r) => window.setTimeout(r, 1200));
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        const set = readyWaitersRef.current.get(actorKey);
+        if (set) {
+          set.delete(finish);
+          if (set.size === 0) readyWaitersRef.current.delete(actorKey);
+        }
+        resolve();
+      };
+      const timer = window.setTimeout(finish, timeoutMs);
+      let set = readyWaitersRef.current.get(actorKey);
+      if (!set) {
+        set = new Set();
+        readyWaitersRef.current.set(actorKey, set);
+      }
+      set.add(finish);
+      if (actorDeskPhasesRef.current[actorKey] === 'ready') finish();
+    });
+  };
 
   const callWorker = async (path: string, body?: unknown) => {
     const res = await fetch(path, body === undefined ? undefined : {
@@ -73,10 +149,14 @@ export default function App() {
     return res.json();
   };
 
-  const handleAuditAnomali = (targetAppKey?: string) => {
+  const handleAuditAnomali = async (targetAppKey?: string) => {
     if (auditBusy) return;
     const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
+    const anomActor = roleKeyForApp('anomali', key);
+    const anomLabel = OWNER_LABEL[anomActor] ?? 'Anomali';
     setAuditBusy(true);
+    setSyncNotice(`${anomLabel} menuju meja & diam sejenak sebelum memeriksa database...`);
+    await waitForActorDeskReady(anomActor);
     setSyncNotice(`Memeriksa database via ${key === 'akuntansi' ? 'MCP Akuntansi' : 'sp_simentor_anomali'}...`);
     callWorker('/api/anomalies/audit', { appKey: key })
       .then((d) => {
@@ -93,7 +173,10 @@ export default function App() {
         setWorkerOnline(false);
         setSyncNotice('Backend API / MCP belum merespons. Pastikan server aktif ("npm run dev" atau "npm start").');
       })
-      .finally(() => setAuditBusy(false));
+      .finally(() => {
+        releasePreparingActor(anomActor);
+        setAuditBusy(false);
+      });
   };
 
   const handleClearAnomali = () => {
@@ -124,13 +207,14 @@ export default function App() {
     let alive = true;
     const syncOnce = async () => {
       try {
-        const data = await callWorker('/api/state');
+        const data = await callWorker('/api/state?ui=1');
         if (!alive) return;
         setWorkerOnline(true);
         if (data?.state) setSim(data.state);
         if (data?.integrations) setIntegrations(data.integrations);
         if (data?.execution) setExecution(data.execution);
         if (data?.ai) setAiSettings(data.ai);
+        if (Array.isArray(data?.pendingActors)) setBackendPendingActors(data.pendingActors);
       } catch {
         if (alive) setWorkerOnline(false);
       }
@@ -147,16 +231,18 @@ export default function App() {
     fetch('/api/knowledge')
       .then((r) => (r.ok ? r.json() : null))
       .then((k) => {
-        if (alive && k?.docs) setKnowledgeDocs(k.docs);
+        if (!alive || !k) return;
+        if (k.docs) setKnowledgeDocs(k.docs);
+        if (k.teamStandards) setTeamStandards(k.teamStandards);
       })
       .catch(() => undefined);
-    const pollMs = execution?.status === 'running' ? 1000 : 2000;
+    const pollMs = execution?.status === 'running' || effectivePreparing.length > 0 ? 350 : 2000;
     const id = window.setInterval(syncOnce, pollMs);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [p.lapse, p.rec, execution?.status]);
+  }, [p.lapse, p.rec, execution?.status, effectivePreparing.length]);
 
   useEffect(() => {
     if (!aiOpen || p.lapse || p.rec) return;
@@ -213,7 +299,13 @@ export default function App() {
 
   const lapse = p.lapse ? lapseAt(t) : null;
   const time = lapse?.time ?? p.time ?? hm(now);
-  const desks = applyWorkflowToDesks(officeDesks(isoDay(now), time, p.alwaysWork), sim, p.lapse || p.rec, now.getTime());
+  const desks = applyWorkflowToDesks(
+    officeDesks(isoDay(now), time, p.alwaysWork),
+    sim,
+    p.lapse || p.rec,
+    now.getTime(),
+    !p.lapse && !p.rec ? { phases: actorDeskPhases, preparingActors: effectivePreparing } : undefined,
+  );
   const floorApp = floorView === 2 ? findApp('akuntansi') : floorView === 1 ? findApp('inventori') : null;
   const floorScopeShort = floorApp ? `Lt. ${floorApp.floor} · ${floorApp.key === 'akuntansi' ? 'Akuntansi' : 'Inventori'}` : 'Semua Lantai';
   const simBoard = !p.lapse && !p.rec ? simulationBoard(sim, floorView) : null;
@@ -265,6 +357,12 @@ export default function App() {
             handoff={!p.lapse && !p.rec ? sim.handoff : null}
             cameraFocus={roomFocus ? { x: roomFocus.x, z: roomFocus.z, zoom: roomFocus.zoom } : null}
             floorView={floorView}
+            preparingActors={effectivePreparing}
+            deskPreparation={!p.lapse && !p.rec}
+            onReady={() => {
+              sceneMountedRef.current = true;
+            }}
+            onActorDeskPhaseChange={handleActorDeskPhaseChange}
           />
         </Suspense>
         {g.tiltShift && <div className="ko-tilt" aria-hidden="true" />}
@@ -336,7 +434,12 @@ export default function App() {
       )}
 
       {!p.rec && (() => {
-        const anomalyTotal = scopedAnomalies.reduce((n, a) => n + a.count, 0);
+        const latestAnomsByApp = Array.from(
+          scopedAnomalies
+            .reduce((m, a) => (m.has(a.appKey) ? m : m.set(a.appKey, a)), new Map<string, (typeof scopedAnomalies)[number]>())
+            .values(),
+        );
+        const anomalyTotal = latestAnomsByApp.reduce((n, a) => n + a.count, 0);
         const hasAuditBatch = scopedAnomalies.length > 0;
         const isCleanAudit = hasAuditBatch && anomalyTotal === 0;
         return (
@@ -416,6 +519,7 @@ export default function App() {
                 <h2>Temuan Anomali</h2>
                 <span className="ko-anomali-total">
                   {floorScopeShort} · {isCleanAudit ? '✓ Aman · 0 kasus' : `${anomalyTotal} kasus`}
+                  {scopedAnomalies.length > 1 ? ` · ${scopedAnomalies.length} cek` : ''}
                 </span>
               </div>
               <div className="ko-anomali-actions">
@@ -475,10 +579,10 @@ export default function App() {
                         >
                           <div className="ko-anomali-batch-head">
                             <b>
-                              {an.pdam} · {findApp(an.appKey).nama}
+                              {an.id} · {an.pdam} · {findApp(an.appKey).nama}
                             </b>
                             <span>
-                              Audit {an.reportedAt} WIB · Dilaporkan ke PM ·{' '}
+                              Audit {formatAnomalyDateTime(an)} · Dilaporkan ke PM ·{' '}
                               {an.count === 0 ? 'Semua 15 cek normal' : `${an.count} temuan perlu dicek`}
                             </span>
                             {route ? (
@@ -656,7 +760,13 @@ export default function App() {
             .finally(() => setAiBusy(false));
         };
 
-        const saveAiSettings = (patch: { model?: string; tokenBudget?: number; resetUsage?: boolean }) => {
+        const saveAiSettings = (patch: {
+          model?: string;
+          fastModel?: string;
+          executionSpeed?: 'auto' | 'fast' | 'full';
+          tokenBudget?: number;
+          resetUsage?: boolean;
+        }) => {
           if (aiBusy) return;
           setAiBusy(true);
           callWorker('/api/ai/settings', patch)
@@ -667,7 +777,11 @@ export default function App() {
                   ? 'Hitungan pengeluaran token di-reset.'
                   : patch.model !== undefined
                     ? `Model diubah ke ${patch.model || 'Default CLI'}.`
-                    : 'Limit token harian diperbarui.',
+                    : patch.executionSpeed !== undefined
+                      ? `Mode kecepatan diubah ke ${patch.executionSpeed}.`
+                      : patch.fastModel !== undefined
+                        ? `Model task ringan diubah ke ${patch.fastModel}.`
+                        : 'Limit token harian diperbarui.',
               );
             })
             .catch(() => setAiNotice('Gagal menyimpan pengaturan AI.'))
@@ -735,6 +849,7 @@ export default function App() {
               integrations={integrations}
               execution={execution}
               knowledgeDocs={knowledgeDocs}
+              teamStandards={teamStandards}
               syncNotice={syncNotice}
               onSyncAmora={() => {
                 if (!workerOnline) {
@@ -757,27 +872,36 @@ export default function App() {
                   setSim((s) => createTicket(s, { ...inp, time: hm(now) }));
                 }
               }}
-              onExecuteTicket={(ticketId) => {
-                callWorker('/api/tickets/execute', { ticketId })
-                  .then((d) => {
-                    setWorkerOnline(true);
-                    if (d?.state) setSim(d.state);
-                    if (d?.execution) setExecution(d.execution);
-                  })
-                  .catch(() => {
-                    setWorkerOnline(false);
-                    setExecution({
-                      status: 'error',
-                      runningTicketId: null,
-                      lastTicketId: ticketId,
-                      startedAt: null,
-                      finishedAt: Date.now(),
-                      lastMessage: 'Backend API tidak merespons. Pastikan server aktif ("npm run dev" atau "npm start").',
-                      conversationId: null,
-                      feed: [],
-                      repo: null,
-                    });
+              pendingExecTicketId={pendingExecTicketId}
+              onExecuteTicket={async (ticketId) => {
+                if (pendingExecTicketId) return;
+                const tk = sim.tickets.find((x) => x.id === ticketId);
+                const ownerStage = tk && tk.stage !== 'done' ? (tk.stage === 'pm_clarify' ? 'intake_pm' : tk.stage) : null;
+                const ownerActor = tk && ownerStage ? roleKeyForApp(STAGE_INFO[ownerStage].owner, tk.appKey) : null;
+                setPendingExecTicketId(ticketId);
+                try {
+                  if (ownerActor) await waitForActorDeskReady(ownerActor);
+                  const d = await callWorker('/api/tickets/execute', { ticketId });
+                  setWorkerOnline(true);
+                  if (d?.state) setSim(d.state);
+                  if (d?.execution) setExecution(d.execution);
+                } catch {
+                  setWorkerOnline(false);
+                  setExecution({
+                    status: 'error',
+                    runningTicketId: null,
+                    lastTicketId: ticketId,
+                    startedAt: null,
+                    finishedAt: Date.now(),
+                    lastMessage: 'Backend API tidak merespons. Pastikan server aktif ("npm run dev" atau "npm start").',
+                    conversationId: null,
+                    feed: [],
+                    repo: null,
                   });
+                } finally {
+                  if (ownerActor) releasePreparingActor(ownerActor);
+                  setPendingExecTicketId(null);
+                }
               }}
               onStopExecution={() => {
                 callWorker('/api/tickets/execute/stop', {})
@@ -787,17 +911,24 @@ export default function App() {
                   })
                   .catch(() => undefined);
               }}
-              onClarifyTicket={(ticketId, title) => {
-                callWorker('/api/tickets/clarify', { ticketId, title })
-                  .then((d) => {
-                    if (d?.state) setSim(d.state);
-                    return callWorker('/api/tickets/execute', { ticketId });
-                  })
-                  .then((d) => {
-                    if (d?.state) setSim(d.state);
-                    if (d?.execution) setExecution(d.execution);
-                  })
-                  .catch(() => undefined);
+              onClarifyTicket={async (ticketId, title) => {
+                if (pendingExecTicketId) return;
+                const tk = sim.tickets.find((x) => x.id === ticketId);
+                const pmActor = tk ? roleKeyForApp('pm', tk.appKey) : 'pm';
+                setPendingExecTicketId(ticketId);
+                try {
+                  const clarified = await callWorker('/api/tickets/clarify', { ticketId, title });
+                  if (clarified?.state) setSim(clarified.state);
+                  await waitForActorDeskReady(pmActor);
+                  const d = await callWorker('/api/tickets/execute', { ticketId });
+                  if (d?.state) setSim(d.state);
+                  if (d?.execution) setExecution(d.execution);
+                } catch {
+                  /* abaikan */
+                } finally {
+                  releasePreparingActor(pmActor);
+                  setPendingExecTicketId(null);
+                }
               }}
               onConfirmDb={() => {
                 if (workerOnline) {
@@ -1036,7 +1167,7 @@ export default function App() {
                       {roleAnomalies.map((an) => (
                         <li key={an.id}>
                           <div className="ko-sheet-list-top">
-                            <b>{an.pdam} · {findApp(an.appKey).nama}</b>
+                            <b>{an.id} · {an.pdam} · {findApp(an.appKey).nama}</b>
                             <span className={`ko-sheet-tag ${an.count > 0 ? 'warn' : 'ok'}`}>
                               {an.count === 0 ? 'Aman · 0 Kasus' : `${an.count} Kasus`}
                             </span>
@@ -1048,7 +1179,7 @@ export default function App() {
                               </li>
                             ))}
                           </ul>
-                          <small className="ko-sheet-note">Dicek pukul {an.reportedAt} WIB · Sudah dilaporkan ke PM</small>
+                          <small className="ko-sheet-note">Dicek {formatAnomalyDateTime(an)} · Sudah dilaporkan ke PM</small>
                         </li>
                       ))}
                     </ul>

@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** Muat variabel dari file `.env` tanpa menimpa env yang sudah diset di sistem. */
-export function loadEnv(rootDir) {
+/** Muat variabel dari file `.env` (bisa override kunci tertentu bila file `.env` diubah saat worker aktif). */
+export function loadEnv(rootDir, opts = {}) {
   const envPath = path.join(rootDir, '.env');
   if (!fs.existsSync(envPath)) return false;
+  const overridePrefixes = Array.isArray(opts.overridePrefixes) ? opts.overridePrefixes : [];
   const raw = fs.readFileSync(envPath, 'utf8');
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -16,7 +17,13 @@ export function loadEnv(rootDir) {
     if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
-    if (!(key in process.env)) process.env[key] = val;
+    const shouldOverride = overridePrefixes.some((p) => key.startsWith(p));
+    if (shouldOverride || !(key in process.env)) process.env[key] = val;
   }
   return true;
+}
+
+/** Muat ulang konfigurasi MCP & Amora dari `.env` tanpa perlu restart worker. */
+export function reloadMcpEnv(rootDir) {
+  return loadEnv(rootDir, { overridePrefixes: ['MCP_', 'AMORA_', 'AUDIT_'] });
 }

@@ -82,6 +82,8 @@ export function createAiSettingsStore(rootDir, customFile) {
         if (parsed && typeof parsed === 'object') {
           return {
             model: typeof parsed.model === 'string' ? parsed.model : '',
+            fastModel: typeof parsed.fastModel === 'string' ? parsed.fastModel : 'auto',
+            executionSpeed: parsed.executionSpeed === 'fast' || parsed.executionSpeed === 'full' ? parsed.executionSpeed : 'auto',
             tokenBudget: Number.isFinite(Number(parsed.tokenBudget)) && Number(parsed.tokenBudget) > 0 ? Number(parsed.tokenBudget) : 1_000_000,
             daily: parsed.daily && parsed.daily.date === todayLocal() ? { ...emptyDaily(), ...parsed.daily } : emptyDaily(),
             byTask: parsed.byTask && typeof parsed.byTask === 'object' ? parsed.byTask : {},
@@ -93,6 +95,8 @@ export function createAiSettingsStore(rootDir, customFile) {
     }
     return {
       model: '',
+      fastModel: 'auto',
+      executionSpeed: 'auto',
       tokenBudget: 1_000_000,
       daily: emptyDaily(),
       byTask: {},
@@ -130,6 +134,8 @@ export function createAiSettingsStore(rootDir, customFile) {
     const tasks = Object.values(data.byTask).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
     return {
       model: data.model,
+      fastModel: data.fastModel || 'auto',
+      executionSpeed: data.executionSpeed || 'auto',
       tokenBudget: data.tokenBudget,
       daily: { ...data.daily },
       remainingTokens: Math.max(0, data.tokenBudget - (data.daily.totalTokens || 0)),
@@ -142,6 +148,11 @@ export function createAiSettingsStore(rootDir, customFile) {
   const updateSettings = (patch = {}) => {
     ensureToday();
     const nextModel = typeof patch.model === 'string' ? patch.model.trim() : data.model;
+    const nextFastModel = typeof patch.fastModel === 'string' ? patch.fastModel.trim() || 'auto' : data.fastModel || 'auto';
+    const nextSpeed =
+      patch.executionSpeed === 'auto' || patch.executionSpeed === 'fast' || patch.executionSpeed === 'full'
+        ? patch.executionSpeed
+        : data.executionSpeed || 'auto';
     const budgetNum = Number(patch.tokenBudget);
     const nextBudget = Number.isFinite(budgetNum) && budgetNum > 0 ? Math.round(budgetNum) : data.tokenBudget;
     const nextDaily = patch.resetUsage ? emptyDaily() : data.daily;
@@ -149,10 +160,25 @@ export function createAiSettingsStore(rootDir, customFile) {
     return save({
       ...data,
       model: nextModel,
+      fastModel: nextFastModel,
+      executionSpeed: nextSpeed,
       tokenBudget: nextBudget,
       daily: nextDaily,
       byTask: nextByTask,
     });
+  };
+
+  const resolveModelForProfile = (profile = 'full') => {
+    if (profile !== 'fast') return (data.model || process.env.AGY_MODEL || '').trim();
+    const pref = (data.fastModel || 'auto').trim();
+    if (pref && pref !== 'auto') return pref;
+    const ids = new Set(cachedModels.map((m) => m.id));
+    for (const candidate of ['gemini-4-hydrogen-low', 'gemini-helium-low', 'gemini-4-carbon-low', 'gemini-4-neon-low', 'claude-sonnet-5-5-low']) {
+      if (ids.has(candidate)) return candidate;
+    }
+    const lowAny = cachedModels.find((m) => /-low$/i.test(m.id));
+    if (lowAny) return lowAny.id;
+    return (data.model || process.env.AGY_MODEL || 'gemini-4-neon-low').trim();
   };
 
   const recordUsage = ({ ticketId, title, model, usage }) => {
@@ -243,5 +269,5 @@ export function createAiSettingsStore(rootDir, customFile) {
     return quotaPromise;
   };
 
-  return { get, updateSettings, recordUsage, getModels, getQuota };
+  return { get, updateSettings, recordUsage, getModels, getQuota, resolveModelForProfile };
 }

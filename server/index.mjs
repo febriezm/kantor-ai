@@ -1,13 +1,16 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadEnv } from './env.mjs';
+import { loadEnv, reloadMcpEnv } from './env.mjs';
 import { readKnowledgeDocs } from './knowledge.mjs';
 import { getMcpConfigStatus, runRealMcpAudit } from './mcp.mjs';
 import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks } from './amora.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
 import { createTicketExecutor } from './executor.mjs';
 import { createWorkflowStore } from './store.mjs';
+import { readTeamStandardsSummary } from './team-standards.mjs';
+import { commitTicketBranch, runRepoQaVerification } from './repo-tools.mjs';
+import { OWNER_LABEL, STAGE_INFO, findApp, formatIndoDateShort, roleKeyForApp } from '../src/workflow.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -20,6 +23,75 @@ const defaultAiStore = createAiSettingsStore(rootDir);
 const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore);
 defaultAiStore.getModels(false).catch(() => undefined);
 defaultAiStore.getQuota(false).catch(() => undefined);
+
+export function createDeskCoordinator() {
+  let lastUiSeenAt = 0;
+  let phases = {};
+  const pendingActors = new Map();
+  const waiters = new Map();
+
+  const resolveFor = (actorKey) => {
+    const set = waiters.get(actorKey);
+    if (!set) return;
+    for (const done of [...set]) done();
+  };
+
+  return {
+    markUiActive: () => {
+      lastUiSeenAt = Date.now();
+    },
+    isUiActive: (maxAgeMs = 8000) => lastUiSeenAt > 0 && Date.now() - lastUiSeenAt < maxAgeMs,
+    getPhases: () => ({ ...phases }),
+    getPendingActors: () => {
+      const now = Date.now();
+      return [...pendingActors.entries()].filter(([, exp]) => exp > now).map(([k]) => k);
+    },
+    updatePhases: (nextPhases) => {
+      lastUiSeenAt = Date.now();
+      if (nextPhases && typeof nextPhases === 'object') {
+        for (const [k, v] of Object.entries(nextPhases)) {
+          if (typeof v === 'string') {
+            phases[k] = v;
+            if (v === 'ready') resolveFor(k);
+          }
+        }
+      }
+      return { ...phases };
+    },
+    invalidateActor: (actorKey) => {
+      if (actorKey) phases[actorKey] = 'walking_to_desk';
+    },
+    waitForReady: (actorKey, timeoutMs = 6500) => {
+      if (!actorKey || !lastUiSeenAt || Date.now() - lastUiSeenAt >= 8000) return Promise.resolve();
+      if (phases[actorKey] === 'ready') return Promise.resolve();
+      return new Promise((resolve) => {
+        pendingActors.set(actorKey, Date.now() + timeoutMs + 500);
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          pendingActors.delete(actorKey);
+          const set = waiters.get(actorKey);
+          if (set) {
+            set.delete(finish);
+            if (set.size === 0) waiters.delete(actorKey);
+          }
+          resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        let set = waiters.get(actorKey);
+        if (!set) {
+          set = new Set();
+          waiters.set(actorKey, set);
+        }
+        set.add(finish);
+      });
+    },
+  };
+}
+
+const defaultCoordinator = createDeskCoordinator();
 
 const json = (res, status, data) => {
   res.writeHead(status, {
@@ -59,13 +131,19 @@ const readBody = (req) => {
 };
 
 async function executeAudit(targetStore, appKey = 'inventori') {
+  reloadMcpEnv(rootDir);
   const mcpResult = await runRealMcpAudit(process.env, appKey);
   if (mcpResult.ok) {
+    const now = new Date();
+    const reportedAt = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const reportedDate = formatIndoDateShort(now);
     const count = mcpResult.totalCount ?? mcpResult.details.reduce((s, d) => s + d.jumlah, 0);
     const next = targetStore.auditAnomalies({
       pdam: mcpResult.pdam,
       appKey: mcpResult.appKey,
       count,
+      reportedAt,
+      reportedDate,
       details: mcpResult.details,
       summary: `[MCP Live: ${mcpResult.liveSources.join(', ')}] ${mcpResult.details.map((d) => `${d.jumlah} ${d.judul}`).join('; ')}`,
     });
@@ -78,6 +156,7 @@ export function createApiHandler(opts = {}) {
   const store = opts.stateFile ? createWorkflowStore(rootDir, opts.stateFile) : defaultStore;
   const aiStore = opts.aiStore ?? defaultAiStore;
   const executor = opts.executor ?? defaultExecutor;
+  const coordinator = opts.coordinator ?? createDeskCoordinator();
   return async (req, res) => {
     if (req.method === 'OPTIONS') return json(res, 204, {});
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
@@ -85,26 +164,49 @@ export function createApiHandler(opts = {}) {
 
     try {
       if (req.method === 'GET' && p === '/api/health') {
+        reloadMcpEnv(rootDir);
+        const ts = readTeamStandardsSummary(rootDir);
         return json(res, 200, {
           ok: true,
           mode: 'tahap_2_worker',
           amora: getAmoraStatus(process.env),
           mcp: getMcpConfigStatus(process.env),
+          teamStandards: {
+            available: ts.available,
+            rulesCount: ts.rules.length,
+            skillsCount: ts.skills.length,
+          },
           knowledgeCount: readKnowledgeDocs(rootDir).length,
           auditDailyTime: process.env.AUDIT_DAILY_TIME || '09:00',
         });
       }
 
       if (req.method === 'GET' && p === '/api/state') {
+        if (url.searchParams.get('ui') === '1') coordinator.markUiActive();
         const execStatus = executor.getStatus();
         if (execStatus.status === 'running') executor.refreshRepo?.().catch(() => undefined);
         aiStore.getQuota(false).catch(() => undefined);
+        const ts = readTeamStandardsSummary(rootDir);
         return json(res, 200, {
           state: store.get(),
-          integrations: { amora: getAmoraStatus(process.env), mcp: getMcpConfigStatus(process.env) },
+          integrations: {
+            amora: getAmoraStatus(process.env),
+            mcp: getMcpConfigStatus(process.env),
+            teamStandards: {
+              available: ts.available,
+              rulesCount: ts.rules.length,
+              skillsCount: ts.skills.length,
+            },
+          },
           execution: execStatus,
           ai: aiStore.get(),
+          pendingActors: coordinator.getPendingActors(),
         });
+      }
+
+      if (req.method === 'POST' && p === '/api/actors/desk-status') {
+        const body = await readBody(req);
+        return json(res, 200, { ok: true, phases: coordinator.updatePhases(body.phases) });
       }
 
       if (req.method === 'GET' && p === '/api/ai/settings') {
@@ -119,7 +221,10 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'GET' && p === '/api/knowledge') {
-        return json(res, 200, { docs: readKnowledgeDocs(rootDir) });
+        return json(res, 200, {
+          docs: readKnowledgeDocs(rootDir),
+          teamStandards: readTeamStandardsSummary(rootDir),
+        });
       }
 
       if (req.method === 'POST' && p === '/api/toggle-enabled') {
@@ -140,18 +245,49 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/advance') {
         const body = await readBody(req);
+        const beforeState = store.get();
+        const targetId = body.ticketId || beforeState.activeTicketId;
+        const prevTk = beforeState.tickets.find((t) => t.id === targetId);
+        const prevOwnerKey = prevTk && prevTk.stage !== 'done' ? roleKeyForApp(STAGE_INFO[prevTk.stage].owner, prevTk.appKey) : null;
+
+        let commitResult = null;
+        if (body.autoCommit && prevTk && (prevTk.stage === 'dev_work' || prevTk.stage === 'qa_rework')) {
+          const prevApp = findApp(prevTk.appKey);
+          const slug = prevTk.devBranch || `${prevTk.kind === 'request' ? 'feat' : 'fix'}/${prevTk.id.toLowerCase()}-${prevApp.key}`;
+          commitResult = await commitTicketBranch(prevApp.repoPath, slug, body.commitMessage);
+        }
+
         const nextState = store.advance({
           ticketId: body.ticketId,
           failQa: body.failQa,
           rejectPm: body.rejectPm,
           reason: body.reason,
           summary: body.summary,
+          toStage: body.toStage,
         });
-        const targetId = body.ticketId || nextState.activeTicketId;
         const tk = nextState.tickets.find((t) => t.id === targetId);
-        executor.notifyStageProgress?.(tk, 'advance');
+        const nextOwnerKey =
+          tk && tk.stage !== 'done' && tk.stage !== 'pm_clarify'
+            ? roleKeyForApp(STAGE_INFO[tk.stage].owner, tk.appKey)
+            : null;
         executor.refreshRepo?.(tk?.appKey).catch(() => undefined);
-        return json(res, 200, { state: nextState });
+        if (nextOwnerKey && nextOwnerKey !== prevOwnerKey && coordinator.isUiActive()) {
+          coordinator.invalidateActor(nextOwnerKey);
+          executor.notifyDeskPreparation?.(tk, OWNER_LABEL[nextOwnerKey] || nextOwnerKey);
+          await coordinator.waitForReady(nextOwnerKey, 4000);
+        }
+        executor.notifyStageProgress?.(tk, 'advance');
+        let qaResult = null;
+        if (body.autoQa && tk) {
+          const tkApp = findApp(tk.appKey);
+          qaResult = await runRepoQaVerification(tkApp.repoPath, tk.devBranch || '');
+          executor.notifyQaResult?.(tk, qaResult, commitResult?.commitHash || null);
+        }
+        return json(res, 200, {
+          state: store.get(),
+          ...(commitResult ? { commit: commitResult, commitHash: commitResult.commitHash || null } : {}),
+          ...(qaResult ? { qa: qaResult } : {}),
+        });
       }
 
       if (req.method === 'POST' && p === '/api/tickets/clarify') {
@@ -168,9 +304,19 @@ export function createApiHandler(opts = {}) {
         const curState = store.get();
         const targetId = String(body.ticketId || curState.activeTicketId || '');
         const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
-        if (ticket) store.selectTicket(ticket.id);
+        if (ticket) {
+          store.selectTicket(ticket.id);
+          if (ticket.stage !== 'done' && coordinator.isUiActive()) {
+            const ownerStage = ticket.stage === 'pm_clarify' ? 'intake_pm' : ticket.stage;
+            const ownerKey = roleKeyForApp(STAGE_INFO[ownerStage].owner, ticket.appKey);
+            if (coordinator.getPhases()[ownerKey] !== 'ready') {
+              executor.notifyDeskPreparation?.(ticket, OWNER_LABEL[ownerKey] || ownerKey);
+              await coordinator.waitForReady(ownerKey, 4000);
+            }
+          }
+        }
         const baseUrl = `http://${req.headers.host || `127.0.0.1:${PORT}`}`;
-        const out = executor.startExecution(ticket, baseUrl, store);
+        const out = await executor.startExecution(ticket, baseUrl, store);
         return json(res, out.ok ? 200 : 400, { ...out, state: store.get() });
       }
 
@@ -200,6 +346,10 @@ export function createApiHandler(opts = {}) {
       if (req.method === 'POST' && p === '/api/anomalies/audit') {
         const body = await readBody(req);
         const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
+        const anomKey = roleKeyForApp('anomali', appKey);
+        if (coordinator.isUiActive() && coordinator.getPhases()[anomKey] !== 'ready') {
+          await coordinator.waitForReady(anomKey, 6500);
+        }
         const out = await executeAudit(store, appKey);
         return json(res, 200, out);
       }
@@ -250,15 +400,16 @@ export function createWorkerServer(opts = {}) {
   return http.createServer(createApiHandler(opts));
 }
 
-export function startAuditScheduler(targetStore = defaultStore) {
+export function startAuditScheduler(targetStore = defaultStore, coord = defaultCoordinator) {
   let lastAuditDay = '';
-  return setInterval(() => {
+  return setInterval(async () => {
     const now = new Date();
     const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const target = process.env.AUDIT_DAILY_TIME || '09:00';
     if (hm === target && lastAuditDay !== day) {
       lastAuditDay = day;
+      if (coord.isUiActive()) await coord.waitForReady('anomali', 6500);
       executeAudit(targetStore).catch((err) => console.error('[Audit 09:00 gagal]', err));
     }
   }, 30_000);
@@ -266,9 +417,9 @@ export function startAuditScheduler(targetStore = defaultStore) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const server = createWorkerServer();
+  const server = createWorkerServer({ coordinator: defaultCoordinator });
   server.listen(PORT, () => {
     console.log(`[Aurora Worker Tahap 2] Aktif di http://localhost:${PORT}`);
   });
-  startAuditScheduler(defaultStore);
+  startAuditScheduler(defaultStore, defaultCoordinator);
 }

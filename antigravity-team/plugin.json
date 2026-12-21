@@ -1,0 +1,7 @@
+{
+  "name": "aurora-team",
+  "displayName": "Aurora Development Team",
+  "description": "Multi-agent collaborative engineering teamwork architecture for Aurora Platform (Solution Architect, Programmer, Quality & Release Specialist).",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg"
+}
