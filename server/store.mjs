@@ -10,6 +10,7 @@ import {
   formatIndoDateShort,
   markNextPmReject,
   markNextQaFail,
+  markTicketWorktreeCleaned,
   mergeTicketBranch,
   triggerAnomaliReport,
 } from '../src/workflow.ts';
@@ -103,6 +104,8 @@ export function createWorkflowStore(rootDir, optsOrFile) {
     confirmDb: (note) => save(confirmDbAdjusted(state, note, hmNow())),
     mergeBranch: (branch, ticketId, fallbackBranch) =>
       save(mergeTicketBranch(state, branch === 'production' ? 'production' : 'development', hmNow(), ticketId, fallbackBranch)),
+    markWorktreeCleaned: (ticketId, cleaned = true) =>
+      save(markTicketWorktreeCleaned(state, ticketId, hmNow(), cleaned)),
     toggleNextBug: () => {
       const cur = state.tickets.find((x) => x.id === state.activeTicketId);
       return save(markNextQaFail({ ...state, enabled: true }, !(cur?.forceQaFail)));

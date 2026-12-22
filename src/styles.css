@@ -895,12 +895,24 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   place-items: center;
   min-width: 38px;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: 14px;
   background: #fff;
   color: #3a86ff;
-  font: 800 0.8125rem/1 ui-monospace, monospace;
+  font: 800 0.78rem/1 ui-monospace, monospace;
+  white-space: nowrap;
   box-shadow: 0 3px 10px rgb(27 19 48 / 0.2);
+}
+.ko-think[data-mood='booting'] {
+  background: #e0f2fe;
+  color: #0369a1;
+  animation: koNoticeIn 240ms ease-out;
+}
+.ko-think[data-mood='struggle'] {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+  animation: koAnomaliBadgePulse 1.4s ease-in-out infinite;
 }
 
 /* Pemilih gaya 3D (pojok kanan bawah) dan kabur tilt-shift gaya diorama. */
@@ -930,7 +942,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko[data-gaya='hologram'] .ko-brand,
 .ko[data-gaya='hologram'] .ko-mini,
 .ko[data-gaya='hologram'] .ko-sim,
-.ko[data-gaya='hologram'] .ko-sim-toggle {
+.ko[data-gaya='hologram'] .ko-sim-toggle,
+.ko[data-gaya='hologram'] .ko-actor-bar {
   border: 1px solid rgb(34 211 238 / 0.35);
   background: rgb(3 12 28 / 0.88);
   box-shadow: 0 0 18px rgb(34 211 238 / 0.16);
@@ -1000,6 +1013,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   max-height: calc(100vh - 178px);
   overflow-y: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 10px;
   padding: 14px;
   border-radius: 18px;
@@ -1009,6 +1024,15 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   font-size: 0.78rem;
   backdrop-filter: blur(12px);
   box-shadow: 0 14px 36px rgb(0 0 0 / 0.35);
+}
+.ko-sim.is-knowledge {
+  height: min(620px, calc(100vh - 178px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ko-sim.is-knowledge > :not(.ko-sim-kb-body) {
+  flex-shrink: 0;
 }
 .ko-sim-head {
   display: flex;
@@ -1085,7 +1109,18 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-sim-body,
 .ko-sim-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 10px;
+}
+.ko-sim-kb-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  align-content: start;
+  padding-right: 2px;
+  scrollbar-gutter: stable;
 }
 .ko-sim-form label {
   display: grid;
@@ -1209,6 +1244,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   color: rgb(255 255 255 / 0.56);
 }
 .ko-sim-details {
+  min-width: 0;
+  max-width: 100%;
   padding-top: 6px;
   border-top: 1px solid rgb(255 255 255 / 0.08);
 }
@@ -1223,6 +1260,9 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 .ko-sim-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 8px;
   padding: 11px;
   border-radius: 12px;
@@ -2099,6 +2139,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-sim-md {
   margin: 0;
   max-height: 145px;
+  max-width: 100%;
+  min-width: 0;
   overflow: auto;
   padding: 8px 10px;
   border-radius: 8px;
@@ -2107,6 +2149,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   color: #cbd5e1;
   font: 500 0.68rem/1.4 ui-monospace, Menlo, monospace;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 /* ---------- Left Stack: Status Actor + Card Danger Temuan Anomali ---------- */
 .ko-left-stack {
@@ -2825,6 +2869,11 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-diff-btn.merge:hover:not(:disabled) {
   background: rgb(22 163 74 / 0.44);
 }
+.ko-diff-btn.merge.blocked {
+  border-color: rgb(248 113 113 / 0.38);
+  background: rgb(127 29 29 / 0.28);
+  color: #fecaca;
+}
 .ko-diff-btn.cleanup {
   border-color: rgb(251 146 60 / 0.4);
   background: rgb(194 65 12 / 0.24);
@@ -3064,4 +3113,85 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-ai-pool-btns button.warn {
   color: #fca5a5;
   border-color: rgb(248 113 113 / 0.35);
+}
+@keyframes koNoticeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes koNoticeOut {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+.ko-anim-notice.is-entering {
+  animation: koNoticeIn 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.ko-anim-notice.is-leaving {
+  animation: koNoticeOut 280ms ease-in forwards;
+  pointer-events: none;
+}
+@keyframes koAnomaliGlow {
+  0%,
+  100% {
+    border-color: rgb(248 113 113 / 0.55);
+    box-shadow: 0 12px 32px rgb(127 29 29 / 0.45), 0 0 0 0 rgb(239 68 68 / 0.35);
+  }
+  50% {
+    border-color: rgb(252 165 165 / 0.92);
+    box-shadow: 0 14px 36px rgb(185 28 28 / 0.62), 0 0 18px 2px rgb(239 68 68 / 0.34);
+  }
+}
+@keyframes koAnomaliAlertPop {
+  0% {
+    transform: scale(0.97);
+  }
+  20% {
+    transform: scale(1.02) translateX(-3px);
+  }
+  40% {
+    transform: scale(1.02) translateX(3px);
+  }
+  60% {
+    transform: scale(1.01) translateX(-2px);
+  }
+  80% {
+    transform: scale(1.005) translateX(2px);
+  }
+  100% {
+    transform: scale(1) translateX(0);
+  }
+}
+@keyframes koAnomaliBadgePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgb(239 68 68 / 0.45);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow: 0 0 0 6px rgb(239 68 68 / 0);
+  }
+}
+.ko-anomali[data-alert='true'] {
+  animation: koAnomaliGlow 1.9s ease-in-out infinite;
+}
+.ko-anomali[data-alert='true'].is-alert-pop {
+  animation: koAnomaliAlertPop 700ms cubic-bezier(0.22, 1, 0.36, 1), koAnomaliGlow 1.9s ease-in-out infinite 700ms;
+}
+.ko-anomali[data-alert='true'] .ko-anomali-total {
+  animation: koAnomaliBadgePulse 1.6s ease-in-out infinite;
+}
+.ko-anomali[data-alert='true'] .ko-anomali-body {
+  animation: koNoticeIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }

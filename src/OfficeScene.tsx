@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import {
   AmbientLight,
+  BoxGeometry,
   CanvasTexture,
   CircleGeometry,
   Color,
@@ -25,6 +26,7 @@ import {
 import { RUANGAN } from './config';
 import { buatKitGaya } from './gaya';
 import type { Bahan, Dunia, Peran } from './gaya/alat';
+import { createFaceTextures, createMonitorTextures } from './actorExpressions';
 
 type AgentKey = string;
 import { idleAt, type DeskState, type IdleSpot } from './office';
@@ -67,6 +69,9 @@ export interface SceneProps {
   preparingActors?: readonly string[];
   /** Aktifkan jeda diam sejenak di meja sebelum mulai mengerjakan task (false pada timelapse/rekam). */
   deskPreparation?: boolean;
+  /** ID tiket & timestamp mulai eksekusi live agar ekspresi lama/bingung selaras dengan waktu nyata. */
+  executingTicketId?: string | null;
+  executingStartedAt?: number | null;
   /** Callback saat fase kesiapan meja tiap actor berubah. */
   onActorDeskPhaseChange?: (phases: Record<string, ActorDeskPhase>) => void;
 }
@@ -178,12 +183,14 @@ interface Actor {
   root: Group;
   body: Mesh;
   head: Mesh;
+  faceMat: MeshBasicMaterial;
   armL: Mesh;
   armR: Mesh;
   legL: Mesh;
   legR: Mesh;
   pad: Group;
   screen: Mesh;
+  sideScreen: Mesh | null;
   deskTop: Mesh;
   book: Mesh;
   lamp: Mesh;
@@ -195,22 +202,26 @@ interface Actor {
   index: number;
   prevAct: string;
   prevK: number;
+  prevBusy: boolean;
   prevDest: Vector3;
   prevPos: Vector3;
   walkBack: { fromDest: Vector3; fromK: number; startT: number; dur: number } | null;
   walkOut: { toDest: Vector3; toK: number; startT: number; dur: number } | null;
   deskPhase: ActorDeskPhase;
   settleUntil: number;
+  bootStartT: number;
+  workStartT: number;
+  doneUntilT: number;
 }
 
 const DESK_SETTLE_SEC = 0.8;
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2, preparingActors = [], deskPreparation = true, onActorDeskPhaseChange }: SceneProps) {
+export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2, preparingActors = [], deskPreparation = true, executingTicketId = null, executingStartedAt = null, onActorDeskPhaseChange }: SceneProps) {
   const host = useRef<HTMLDivElement>(null);
-  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, onActorDeskPhaseChange, dirty: true });
-  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, onActorDeskPhaseChange, dirty: true };
+  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, dirty: true });
+  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, dirty: true };
 
   useEffect(() => {
     const el = host.current;
@@ -244,6 +255,13 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
 
     const disposables: { dispose(): void }[] = [];
     const geo = <T extends BufferGeometry>(g: T) => (disposables.push(g), g);
+    const monTex = createMonitorTextures(disposables);
+    const faceInk = gaya === 'stickman' ? '#ffffff' : gaya === 'hologram' ? '#67e8f9' : '#1e1b2e';
+    const faceZ = gaya === 'voxel' || gaya === 'gedung30' ? -0.201 : -0.223;
+    const faceTex = createFaceTextures(disposables, faceInk);
+    const faceGeo = geo(new PlaneGeometry(0.21, 0.135));
+    const mainScreenGeo = geo(new BoxGeometry(0.6, 0.36, 0.01));
+    const sideScreenGeo = geo(new BoxGeometry(0.32, 0.22, 0.01));
     // Semua bahan & bentuk lewat kit gaya; peran objek ikut di bahan (userData.peran) supaya bentuknya juga ikut gaya.
     const mat = (color: string, peran: Peran, emissive?: string) => K.bahan(color, peran, emissive);
     const peranDari = (m: Material) => (m.userData.peran ?? 'kayu') as Peran;
@@ -1338,12 +1356,22 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const monX = x - 0.05;
       const monZ = z - 0.22 * dir;
       box(0.66, 0.44, 0.05, trimM, monX, 1.12, monZ);
-      const screen = box(0.6, 0.36, 0.01, mat('#1b1330', 'layar', '#000000'), monX, 1.12, monZ + 0.03 * dir);
+      const screenMatCur = mat('#ffffff', 'layar', '#000000') as MeshLambertMaterial;
+      screenMatCur.map = monTex.off;
+      screenMatCur.emissiveMap = monTex.off;
+      const screen = add(new Mesh(mainScreenGeo, screenMatCur), monX, 1.12, monZ + 0.03 * dir);
       box(0.08, 0.16, 0.08, trimM, monX, 0.9, monZ);
-      if (baseKey === 'developer') {
-        box(0.36, 0.26, 0.04, trimM, x + 0.45, 1.02, z - 0.12).rotation.set(0, -0.5, 0);
-      } else if (baseKey === 'anomali') {
-        box(0.36, 0.26, 0.04, trimM, x + 0.45, 1.02, z + 0.12).rotation.set(0, Math.PI + 0.5, 0);
+      let sideScreen: Mesh | null = null;
+      if (baseKey === 'developer' || baseKey === 'anomali') {
+        const sideMon = new Group();
+        sideMon.position.set(x + 0.45, 1.02, z + (baseKey === 'developer' ? -0.12 : 0.12));
+        sideMon.rotation.set(0, baseKey === 'developer' ? -0.5 : Math.PI + 0.5, 0);
+        box(0.36, 0.26, 0.04, trimM, 0, 0, 0, sideMon);
+        const sideMat = mat('#ffffff', 'layar', '#000000') as MeshLambertMaterial;
+        sideMat.map = monTex.off;
+        sideMat.emissiveMap = monTex.off;
+        sideScreen = add(new Mesh(sideScreenGeo, sideMat), 0, 0, 0.022, sideMon);
+        curParent.add(sideMon);
       }
       box(0.52, 0.02, 0.18, mat('#efe9f6', 'kertas'), x - 0.05, 0.83, z + 0.08 * dir);
       add(cyl(0.06, 0.05, 0.12, mat(d.desk.color, 'pot')), x + (facesSouth ? -0.52 : 0.5), 0.88, z + 0.15 * dir);
@@ -1371,6 +1399,12 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const body = add(new Mesh(K.kapsul(0.23, 0.4, 'baju'), shirt), 0, 0.92, 0, root);
       body.scale.setScalar(K.agen.badan);
       const head = add(ball(0.22, skin), 0, 1.42 + hk, 0, root);
+      const faceMat = new MeshBasicMaterial({ map: faceTex.idle, transparent: true, depthWrite: false });
+      disposables.push(faceMat);
+      const faceMesh = new Mesh(faceGeo, faceMat);
+      faceMesh.position.set(0, -0.015, faceZ);
+      faceMesh.rotation.y = Math.PI;
+      head.add(faceMesh);
       const hair = add(ball(0.235, mat(HAIR[i % HAIR.length]!, 'rambut'), true), 0, 0.02, 0.02, head);
       hair.rotation.x = 0.35;
       // Kepala besar (chibi): skala dari leher, jadi tetap menempel di badan.
@@ -1399,12 +1433,14 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         root,
         body,
         head,
+        faceMat,
         armL,
         armR,
         legL,
         legR,
         pad,
         screen,
+        sideScreen,
         deskTop,
         book,
         lamp,
@@ -1416,12 +1452,16 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         index: i,
         prevAct: 'siaga',
         prevK: 0,
+        prevBusy: false,
         prevDest: seat.clone(),
         prevPos: seat.clone(),
         walkBack: null,
         walkOut: null,
         deskPhase: 'idle',
         settleUntil: 0,
+        bootStartT: -1,
+        workStartT: -1,
+        doneUntilT: -1,
       };
     });
     curParent = kantor;
@@ -1914,19 +1954,97 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
 
         const deskReady = !useDeskPrep || reduce || a.deskPhase === 'ready';
         const busy = deskReady && hoFrom !== a && (act === 'kerja' || act === 'laporan');
-        const sm = a.screen.material as MeshLambertMaterial;
-        sm.emissive.set(
-          busy
-            ? act === 'laporan'
-              ? '#7bdff2'
-              : '#66e3a5'
-            : act === 'belajar' && deskReady
-              ? '#ffd166'
-              : act === 'siaga' || wantsDesk
-                ? '#5b4a92'
-                : '#000000',
-        );
-        sm.emissiveIntensity = busy ? 0.8 + (reduce ? 0 : 0.2 * Math.sin(t * 9 + a.phase)) : wantsDesk && !deskReady ? 0.45 : 0.6;
+
+        if (wantsDesk && !away && !meeting && (a.deskPhase === 'settling' || a.deskPhase === 'ready')) {
+          if (a.bootStartT < 0) a.bootStartT = t;
+        } else {
+          a.bootStartT = -1;
+        }
+        if (busy) {
+          if (a.workStartT < 0) a.workStartT = t;
+        } else {
+          if (a.prevBusy) a.doneUntilT = t + 4.5;
+          a.workStartT = -1;
+        }
+        a.prevBusy = busy;
+
+        const bootProg = a.bootStartT >= 0 ? Math.min(1, Math.max(0, (t - a.bootStartT) / 0.85)) : 0;
+        const bootingScreen = wantsDesk && !away && (a.deskPhase === 'settling' || (a.bootStartT >= 0 && bootProg < 1));
+        const execId = live.current.executingTicketId;
+        const execStart = live.current.executingStartedAt;
+        const isLiveExec = Boolean(execId && execStart && d?.doing.label.includes(execId));
+        const workSec = isLiveExec && execStart ? Math.max(0, (Date.now() - execStart) / 1000) : a.workStartT >= 0 ? Math.max(0, t - a.workStartT) : 0;
+        const struggling = busy && (workSec >= 12 || Boolean(d?.urgent.length) || /revisi|anomali|klarifikasi|error/i.test(d?.doing.label || ''));
+        const celebrating = !busy && !walking && a.doneUntilT > t;
+
+        const applyScreenState = (mesh: Mesh | null) => {
+          if (!mesh) return;
+          const sm = mesh.material as MeshLambertMaterial;
+          let targetTex = monTex.off;
+          if (away) {
+            mesh.scale.y = 1;
+            sm.color.set('#1e293b');
+            sm.emissive.set('#000000');
+            sm.emissiveIntensity = 0;
+          } else if (bootingScreen) {
+            targetTex = monTex.boot;
+            mesh.scale.y = reduce ? 1 : 0.08 + 0.92 * smooth(bootProg);
+            sm.color.set('#ffffff');
+            sm.emissive.set('#38bdf8');
+            sm.emissiveIntensity = 0.55 + (reduce ? 0.35 : 0.75 * Math.sin(bootProg * Math.PI));
+          } else if (busy) {
+            mesh.scale.y = 1;
+            targetTex = struggling ? monTex.alert : act === 'laporan' ? monTex.doc : monTex.work;
+            sm.color.set('#ffffff');
+            sm.emissive.set(struggling ? '#f59e0b' : act === 'laporan' ? '#7bdff2' : '#66e3a5');
+            sm.emissiveIntensity = 0.8 + (reduce ? 0 : 0.22 * Math.sin(t * (struggling ? 12 : 9) + a.phase));
+          } else if (act === 'belajar' && deskReady) {
+            mesh.scale.y = 1;
+            targetTex = monTex.doc;
+            sm.color.set('#ffffff');
+            sm.emissive.set('#ffd166');
+            sm.emissiveIntensity = 0.65;
+          } else if (wantsDesk) {
+            mesh.scale.y = 1;
+            targetTex = monTex.boot;
+            sm.color.set('#ffffff');
+            sm.emissive.set('#5b4a92');
+            sm.emissiveIntensity = 0.45;
+          } else {
+            mesh.scale.y = 1;
+            targetTex = monTex.off;
+            sm.color.set('#64748b');
+            sm.emissive.set('#2a2144');
+            sm.emissiveIntensity = 0.25;
+          }
+          if (sm.map !== targetTex) {
+            sm.map = targetTex;
+            sm.emissiveMap = targetTex;
+            sm.needsUpdate = true;
+          }
+        };
+        applyScreenState(a.screen);
+        applyScreenState(a.sideScreen);
+
+        const nextFaceMap = away
+          ? faceTex.idle
+          : celebrating
+            ? faceTex.happy
+            : struggling
+              ? faceTex.struggle
+              : busy
+                ? a.baseKey === 'pm' || a.baseKey === 'tester' || a.baseKey === 'anomali'
+                  ? Math.sin(t * 0.9 + a.phase) > 0.15
+                    ? faceTex.think
+                    : faceTex.focus
+                  : faceTex.focus
+                : act === 'belajar' || meeting || spot === 'rapat'
+                  ? faceTex.think
+                  : faceTex.idle;
+        if (a.faceMat.map !== nextFaceMap) {
+          a.faceMat.map = nextFaceMap;
+          a.faceMat.needsUpdate = true;
+        }
         a.book.visible = act === 'belajar' && deskReady;
         const lampOn = (act === 'belajar' && deskReady) || (isNight && !away);
         a.lamp.visible = lampOn;
@@ -2127,10 +2245,58 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
               a.head.rotation.set(0.04 * Math.sin(t * 1.8 + a.phase), 0.38 * Math.sin(t * 0.6 + a.phase), 0);
             }
           } else if (busy) {
-            a.armL.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase), 0, 0.1);
-            a.armR.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
-            a.body.position.y = 0.92 + 0.012 * Math.abs(s);
-            a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
+            if (bootingScreen && bootProg < 0.7) {
+              // Menyalakan komputer saat baru duduk di meja.
+              a.armL.rotation.set(0.65, 0, 0.12);
+              a.armR.rotation.set(1.38 * smooth(bootProg / 0.7), 0, -0.16);
+              a.body.position.y = 0.92;
+              a.head.rotation.set(-0.08, 0, 0);
+            } else if (struggling) {
+              // Lama / bingung / kesulitan: garuk kepala, geleng bingung, lalu mengetik ragu-ragu.
+              const cycle = (t + a.phase) % 4.5;
+              if (cycle < 2.3) {
+                a.armL.rotation.set(0.95, 0, 0.14);
+                a.armR.rotation.set(2.42 + 0.14 * Math.sin(t * 11), 0, -0.52);
+                a.body.position.y = 0.92;
+                a.head.rotation.set(-0.06, 0.22 * Math.sin(t * 2.4), 0.16 * Math.sin(t * 3.6));
+              } else {
+                a.armL.rotation.set(1.08 + 0.08 * Math.sin(t * 7 + a.phase), 0, 0.12);
+                a.armR.rotation.set(1.08 + 0.08 * Math.cos(t * 6 + a.phase), 0, -0.12);
+                a.body.position.y = 0.92;
+                a.head.rotation.set(0.02, 0.34 * Math.sin(t * 3.1), 0.08 * Math.cos(t * 2.7));
+              }
+            } else if (a.baseKey === 'pm') {
+              const pmCycle = (t + a.phase) % 5.0;
+              if (pmCycle < 2.2) {
+                // PM berpikir/menganalisis task.
+                a.armL.rotation.set(0.75, 0, 0.16);
+                a.armR.rotation.set(1.45 + 0.08 * Math.sin(t * 3), 0, 0.28);
+                a.head.rotation.set(-0.06, 0.18 * Math.sin(t * 1.6), 0.06);
+              } else {
+                a.armL.rotation.set(1.12 + 0.1 * Math.sin(t * 13 + a.phase), 0, 0.1);
+                a.armR.rotation.set(1.12 + 0.1 * Math.cos(t * 13 + a.phase), 0, -0.1);
+                a.body.position.y = 0.92 + 0.01 * Math.abs(s);
+                a.head.rotation.set(-0.06 + 0.04 * Math.sin(t * 3.2), 0.1 * Math.sin(t * 1.4), 0);
+              }
+            } else if (a.baseKey === 'developer' || a.baseKey === 'anomali') {
+              // Mengetik intens & sesekali melirik ke monitor kedua.
+              a.armL.rotation.set(1.18 + 0.13 * Math.sin(t * 17 + a.phase), 0, 0.1);
+              a.armR.rotation.set(1.18 + 0.13 * Math.cos(t * 17 + a.phase + 2), 0, -0.1);
+              a.body.position.y = 0.92 + 0.014 * Math.abs(s);
+              const dualGlance = Math.sin(t * 1.1 + a.phase) > 0.55 ? -0.34 : 0.08 * Math.sin(t * 1.5);
+              a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3.5 + a.phase), dualGlance, 0);
+            } else {
+              a.armL.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase), 0, 0.1);
+              a.armR.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
+              a.body.position.y = 0.92 + 0.012 * Math.abs(s);
+              a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
+            }
+          } else if (celebrating) {
+            const wave = 0.25 * Math.sin(t * 10 + a.phase);
+            a.armL.rotation.set(2.15 + wave, 0, 0.32);
+            a.armR.rotation.set(2.15 - wave, 0, -0.32);
+            a.body.position.y = 0.92 + 0.025 * Math.abs(Math.sin(t * 7));
+            a.head.rotation.set(0.08 * Math.sin(t * 8), 0, 0.06 * Math.sin(t * 5));
           } else if (meeting || (spot === 'rapat' && k === 1)) {
             a.armL.rotation.set(0.7 + 0.18 * Math.max(0, Math.sin(t * 2.2 + a.phase)), 0, 0.15);
             a.armR.rotation.set(0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
@@ -2145,10 +2311,11 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             a.armR.rotation.set(0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
             a.head.rotation.set(-0.38 + 0.04 * Math.sin(t * 1.2 + a.phase), -0.32, 0);
           } else if (a.deskPhase === 'settling') {
+            const reach = smooth(Math.min(1, bootProg / 0.65));
             a.armL.rotation.set(0.55, 0, 0.1);
-            a.armR.rotation.set(0.55, 0, -0.1);
+            a.armR.rotation.set(0.55 + 0.85 * reach, 0, -0.15);
             a.body.position.y = 0.92;
-            a.head.rotation.set(-0.04, 0, 0);
+            a.head.rotation.set(-0.08, 0, 0);
           } else {
             a.armL.rotation.set(0.5, 0, 0.12);
             a.armR.rotation.set(0.5, 0, -0.12);

@@ -725,6 +725,7 @@ export function createApiHandler(opts = {}) {
           appKey: tk.appKey,
           appName: app.nama,
           mergeStatus: tk.mergeStatus || null,
+          worktreeCleaned: Boolean(tk.worktreeCleaned),
           ...diff,
         });
       }
@@ -738,6 +739,14 @@ export function createApiHandler(opts = {}) {
         const tk = store.get().tickets.find((t) => t.id === targetId);
         if (!tk) {
           return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
+        }
+        if (tk.worktreeCleaned) {
+          return json(res, 400, {
+            ok: false,
+            worktreeCleaned: true,
+            error: 'Tidak dapat menggabungkan ke development karena worktree untuk task ini sudah dihapus.',
+            state: store.get(),
+          });
         }
         const app = findApp(tk.appKey);
         const repoPath = resolveAppRepoPath(app);
@@ -766,6 +775,14 @@ export function createApiHandler(opts = {}) {
         if (!tk) {
           return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
         }
+        if (tk.worktreeCleaned) {
+          return json(res, 400, {
+            ok: false,
+            worktreeCleaned: true,
+            error: 'Tidak dapat menggabungkan ke development karena worktree untuk task ini sudah dihapus.',
+            state: store.get(),
+          });
+        }
         const app = findApp(tk.appKey);
         const repoPath = resolveAppRepoPath(app);
         const out = await cleanupTicketWorktrees(repoPath, tk.id, {
@@ -775,8 +792,10 @@ export function createApiHandler(opts = {}) {
         if (!out.ok) {
           return json(res, 400, { ...out, state: store.get() });
         }
+        const nextState = store.markWorktreeCleaned(tk.id, true);
+        db?.logSecurityEvent?.('git', 'worktree_cleanup', `${tk.id} (cleaned=${out.cleaned ?? 0})`);
         executor.refreshRepo?.(tk.appKey, tk.id).catch(() => undefined);
-        return json(res, 200, { ...out, state: store.get() });
+        return json(res, 200, { ...out, worktreeCleaned: true, state: nextState });
       }
 
       if (req.method === 'GET' && p === '/api/execution/logs') {

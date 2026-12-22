@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import AutoNotice from './AutoNotice';
 import { KANTOR } from './config';
 
 export interface AuthSessionState {
@@ -101,7 +102,14 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
           />
         </label>
 
-        {error && <p className="ko-auth-err" role="alert">⚠ {error}</p>}
+        <AutoNotice
+          as="p"
+          className="ko-auth-err"
+          role="alert"
+          durationMs={5000}
+          message={error ? `⚠ ${error}` : null}
+          onDone={() => setError(null)}
+        />
 
         <button type="submit" className="ko-auth-submit" disabled={busy || !password.trim() || (usernameRequired && !username.trim())}>
           {busy ? '⏳ Memverifikasi…' : '🔓 Buka Dashboard'}

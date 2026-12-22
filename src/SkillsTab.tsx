@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import AutoNotice from './AutoNotice';
 import { APP_CATALOG } from './workflow';
 
 export interface CustomSkillItem {
@@ -39,6 +40,7 @@ interface Props {
   workerOnline?: boolean;
   busy?: boolean;
   notice?: string | null;
+  onClearNotice?: () => void;
   onRefresh: () => void;
   onSaveSkill: (payload: SkillFormPayload, isEdit: boolean) => Promise<boolean> | boolean;
   onToggleSkill: (id: string, enabled: boolean) => void;
@@ -57,6 +59,7 @@ export default function SkillsTab({
   workerOnline = false,
   busy = false,
   notice = null,
+  onClearNotice,
   onRefresh,
   onSaveSkill,
   onToggleSkill,
@@ -183,7 +186,7 @@ export default function SkillsTab({
           />
         </div>
         {!workerOnline && <small className="ko-sim-notice">Jalankan backend worker (`npm start`) untuk mengelola skill.</small>}
-        {notice && <small className="ko-sim-notice">{notice}</small>}
+        <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
       </div>
 
       {formOpen && (
@@ -320,7 +323,7 @@ export default function SkillsTab({
                   {sk.fastTrackIncluded && <span>⚡ Fast-Track</span>}
                 </div>
                 <details className="ko-sim-details">
-                  <summary>Lihat isi skills.md ({sk.content.length} kar)</summary>
+                  <summary>Lihat isi skills.md ({sk.content.length} karakter)</summary>
                   <pre className="ko-sim-md">{sk.content}</pre>
                 </details>
                 <div className="ko-skill-acts">

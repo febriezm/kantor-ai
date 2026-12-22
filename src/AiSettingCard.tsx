@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import AutoNotice from './AutoNotice';
 
 export interface AiModelOption {
   id: string;
@@ -89,6 +90,7 @@ export interface AiSettingsState {
   fastModel?: string;
   executionSpeed?: 'auto' | 'fast' | 'full';
   tokenBudget: number;
+  headlessServer?: boolean;
   today?: string;
   availableDates?: string[];
   daily: AiDailyUsage;
@@ -121,6 +123,7 @@ interface Props {
   liveUsage?: AiLiveTokenUsage | null;
   busy?: boolean;
   notice?: string | null;
+  onClearNotice?: () => void;
   onRefreshQuota: () => void;
   onLoginAccount: (opts: { mode: 'browser' | 'no-browser'; switchAccount?: boolean }) => void;
   onSubmitLoginCode: (code: string) => void;
@@ -190,6 +193,7 @@ export default function AiSettingCard({
   liveUsage,
   busy,
   notice,
+  onClearNotice,
   onRefreshQuota,
   onLoginAccount,
   onSubmitLoginCode,
@@ -213,6 +217,7 @@ export default function AiSettingCard({
   const [accPrefModel, setAccPrefModel] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const budgetEditing = useRef(false);
+  const lastOpenedAuthUrlRef = useRef<string | null>(null);
 
   const todayDate = ai?.today || ai?.daily?.date || '';
   const availableDates = ai?.availableDates && ai.availableDates.length > 0 ? ai.availableDates : todayDate ? [todayDate] : [];
@@ -230,6 +235,24 @@ export default function AiSettingCard({
     const id = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [open]);
+
+  const loginSession = ai?.loginSession;
+
+  useEffect(() => {
+    const url = open && loginSession?.active ? loginSession.authUrl : null;
+    if (!url) {
+      lastOpenedAuthUrlRef.current = null;
+      return;
+    }
+    if (lastOpenedAuthUrlRef.current !== url) {
+      lastOpenedAuthUrlRef.current = url;
+      try {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } catch {
+        /* fallback klik manual tautan Google di panel */
+      }
+    }
+  }, [open, loginSession?.active, loginSession?.authUrl]);
 
   if (!open) return null;
 
@@ -273,8 +296,10 @@ export default function AiSettingCard({
   const accounts = ai?.accounts ?? [];
   const activeAccountId = ai?.activeAccountId ?? null;
   const autoSwap = ai?.autoSwap ?? { enabled: true, minQuotaPct: 5, cooldownMinutes: 15, allowCrossGroupModelSwap: true };
-  const loginSession = ai?.loginSession;
   const isAccountReady = Boolean(account?.signedIn) && !loginSession?.active;
+  const isRemoteAccess =
+    Boolean(ai?.headlessServer) ||
+    (typeof window !== 'undefined' && !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname));
 
   return (
     <section className="ko-sim ko-ai-card" aria-label="Pengaturan AI dan Token">
@@ -293,7 +318,7 @@ export default function AiSettingCard({
         </div>
       </div>
 
-      {notice && <small className="ko-sim-notice">{notice}</small>}
+      <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
 
       <div className="ko-sim-card">
         <div className="ko-sim-card-top">
@@ -310,22 +335,36 @@ export default function AiSettingCard({
               {account.provider && <small>{account.provider}</small>}
             </div>
             <div className="ko-ai-acct-btns">
-              <button
-                type="button"
-                className="ko-sim-primary"
-                disabled={busy || loginSession?.active}
-                onClick={() => onLoginAccount({ mode: 'browser', switchAccount: true })}
-              >
-                ↻ Ganti Akun (Browser)
-              </button>
-              <button
-                type="button"
-                disabled={busy || loginSession?.active}
-                onClick={() => onLoginAccount({ mode: 'no-browser', switchAccount: true })}
-                title="Cocok untuk server / VPS tanpa browser lokal"
-              >
-                🔐 Kode / VPS
-              </button>
+              {isRemoteAccess ? (
+                <button
+                  type="button"
+                  className="ko-sim-primary"
+                  disabled={busy || loginSession?.active}
+                  onClick={() => onLoginAccount({ mode: 'no-browser', switchAccount: true })}
+                  title="Server berjalan di VPS headless — membuka tautan OAuth Google & input kode"
+                >
+                  ↻ Ganti Akun OAuth (Link &amp; Kode)
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="ko-sim-primary"
+                    disabled={busy || loginSession?.active}
+                    onClick={() => onLoginAccount({ mode: 'browser', switchAccount: true })}
+                  >
+                    ↻ Ganti Akun (Browser)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || loginSession?.active}
+                    onClick={() => onLoginAccount({ mode: 'no-browser', switchAccount: true })}
+                    title="Cocok untuk server / VPS tanpa browser lokal"
+                  >
+                    🔐 Kode / VPS
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="warn"
@@ -338,23 +377,40 @@ export default function AiSettingCard({
           </div>
         ) : (
           <div className="ko-ai-acct-box">
-            <small>Belum ada akun Google Antigravity yang aktif. Login untuk menjalankan eksekusi AI &amp; membaca kuota.</small>
+            <small>
+              {isRemoteAccess
+                ? 'Server berjalan di VPS/remote: login memakai tautan OAuth Google di browser Anda lalu tempel kode otorisasinya.'
+                : 'Belum ada akun Google Antigravity yang aktif. Login untuk menjalankan eksekusi AI & membaca kuota.'}
+            </small>
             <div className="ko-ai-acct-btns">
-              <button
-                type="button"
-                className="ko-sim-primary"
-                disabled={busy || loginSession?.active}
-                onClick={() => onLoginAccount({ mode: 'browser', switchAccount: false })}
-              >
-                🔑 Login Browser
-              </button>
-              <button
-                type="button"
-                disabled={busy || loginSession?.active}
-                onClick={() => onLoginAccount({ mode: 'no-browser', switchAccount: false })}
-              >
-                🔐 Login Kode (VPS)
-              </button>
+              {isRemoteAccess ? (
+                <button
+                  type="button"
+                  className="ko-sim-primary"
+                  disabled={busy || loginSession?.active}
+                  onClick={() => onLoginAccount({ mode: 'no-browser', switchAccount: false })}
+                >
+                  🔐 Login OAuth (Link &amp; Kode)
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="ko-sim-primary"
+                    disabled={busy || loginSession?.active}
+                    onClick={() => onLoginAccount({ mode: 'browser', switchAccount: false })}
+                  >
+                    🔑 Login Browser
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || loginSession?.active}
+                    onClick={() => onLoginAccount({ mode: 'no-browser', switchAccount: false })}
+                  >
+                    🔐 Login Kode (VPS)
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -398,9 +454,12 @@ export default function AiSettingCard({
           </div>
         )}
 
-        {!loginSession?.active && loginSession?.status === 'error' && loginSession.message && (
-          <small className="ko-ai-login-err">⚠ {loginSession.message}</small>
-        )}
+        <AutoNotice
+          as="small"
+          className="ko-ai-login-err"
+          durationMs={6000}
+          message={!loginSession?.active && loginSession?.status === 'error' && loginSession.message ? `⚠ ${loginSession.message}` : null}
+        />
       </div>
 
       {(onSaveAccount || accounts.length > 0) && (

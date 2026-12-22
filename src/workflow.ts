@@ -68,6 +68,7 @@ export interface MaintenanceTicket {
   dbAdjustmentNote: string | null;
   devBranch: string | null;
   mergeStatus: MergeStatus;
+  worktreeCleaned?: boolean;
   reportSummary: string | null;
   createdAt: string;
 }
@@ -469,6 +470,38 @@ export function mergeTicketBranch(
         to: roleKeyForApp('pm', cur.appKey),
         message: `Kita melakukan merge branch ${resolvedBranch} ke branch ${branch} untuk ${cur.id}.`,
         kind: 'success' as const,
+      },
+      ...state.logs,
+    ].slice(0, 60),
+  };
+}
+
+export function markTicketWorktreeCleaned(
+  state: WorkflowSimState,
+  ticketId?: string,
+  time = '16:00',
+  cleaned = true,
+): WorkflowSimState {
+  const targetId = ticketId || state.activeTicketId;
+  const cur = state.tickets.find((t) => t.id === targetId);
+  if (!cur) return state;
+  const nextTickets = state.tickets.map((t) => (t.id === cur.id ? { ...t, worktreeCleaned: cleaned } : t));
+  if (!cleaned || cur.worktreeCleaned === true) {
+    return { ...state, tickets: nextTickets };
+  }
+  return {
+    ...state,
+    tickets: nextTickets,
+    logs: [
+      {
+        id: `log-wt-clean-${state.logs.length + 1}`,
+        ticketId: cur.id,
+        time,
+        stepNo: 'Git',
+        from: roleKeyForApp('developer', cur.appKey),
+        to: roleKeyForApp('pm', cur.appKey),
+        message: `Worktree sementara ${cur.id} telah dihapus; aksi Gabung ke development dinonaktifkan untuk task ini.`,
+        kind: 'info' as const,
       },
       ...state.logs,
     ].slice(0, 60),

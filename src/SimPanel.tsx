@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AiLiveTokenUsage } from './AiSettingCard';
+import AutoNotice from './AutoNotice';
 import DiffModal from './DiffModal';
 import SkillsTab, { type CustomSkillItem, type SkillFormPayload, type SkillsSummary } from './SkillsTab';
 import { formatLogStepBadge, printTechnicalReport } from './reportPrint';
@@ -84,6 +85,8 @@ interface Props {
   skillsBusy?: boolean;
   skillsNotice?: string | null;
   syncNotice?: string | null;
+  onClearSkillsNotice?: () => void;
+  onClearSyncNotice?: () => void;
   pendingExecTicketId?: string | null;
   onSyncAmora?: () => void;
   onRefreshSkills?: () => void;
@@ -125,6 +128,8 @@ export default function SimPanel({
   skillsBusy = false,
   skillsNotice = null,
   syncNotice,
+  onClearSkillsNotice,
+  onClearSyncNotice,
   pendingExecTicketId = null,
   onSyncAmora,
   onRefreshSkills,
@@ -254,7 +259,7 @@ export default function SimPanel({
     : [];
 
   const card = open ? (
-    <section className="ko-sim" aria-label="Panel Maintenance PDAM">
+    <section className={`ko-sim${tab === 'knowledge' ? ' is-knowledge' : ''}`} aria-label="Panel Maintenance PDAM">
           <div className="ko-sim-head">
             <div>
               <b>Maintenance PDAM · {floorTitle}</b>
@@ -757,6 +762,7 @@ export default function SimPanel({
               workerOnline={workerOnline}
               busy={skillsBusy}
               notice={skillsNotice}
+              onClearNotice={onClearSkillsNotice}
               onRefresh={() => onRefreshSkills?.()}
               onSaveSkill={(payload, isEdit) => (onSaveSkill ? onSaveSkill(payload, isEdit) : false)}
               onToggleSkill={(id, enabled) => onToggleSkill?.(id, enabled)}
@@ -765,7 +771,7 @@ export default function SimPanel({
           )}
 
           {tab === 'knowledge' && (
-            <div className="ko-sim-body">
+            <div className="ko-sim-body ko-sim-kb-body">
               <div className="ko-sim-card">
                 <div className="ko-sim-card-top">
                   <b>Koneksi Worker, Amora &amp; MCP</b>
@@ -788,7 +794,7 @@ export default function SimPanel({
                     ↻ Sync Task Amora
                   </button>
                 )}
-                {syncNotice && <small className="ko-sim-notice">{syncNotice}</small>}
+                <AutoNotice as="small" className="ko-sim-notice" message={syncNotice} onDone={onClearSyncNotice} />
               </div>
 
               {floorApps.map((app) => {

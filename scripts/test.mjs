@@ -1199,6 +1199,53 @@ try {
     assert.ok(fs.readFileSync(path.join(tmpWtRepo, 'app', 'views', 'index.js'), 'utf8').includes('Footer Baru'));
     assert.equal(resolveTicketWorkDir(tmpWtRepo, wtTicket2.id), tmpWtRepo);
 
+    // Tiket ketiga: jika worktree sudah dihapus via POST /api/tickets/worktree-cleanup, maka POST /api/tickets/git-merge wajib ditolak (400)
+    const wtCreate3 = await (
+      await fetch(`${base}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'amora',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'inventori',
+          kind: 'request',
+          title: 'Uji blokir merge setelah hapus worktree',
+        }),
+      })
+    ).json();
+    const wtTicket3 = wtCreate3.state.tickets[0];
+    const wtBranch3 = `feat/${wtTicket3.id.toLowerCase()}-inventori`;
+    const wtPrep3 = await prepareTicketWorkspace(tmpWtRepo, wtTicket3.id, wtBranch3, 'worktree');
+    assert.equal(wtPrep3.prepared, true);
+    fs.writeFileSync(path.join(wtPrep3.workDir, 'app', 'views', 'index.js'), 'const judul = "Harus Diblokir";\n');
+    const wtCommit3 = await commitTicketBranch(wtPrep3.workDir, wtBranch3, 'feat(inventori): uji blokir merge');
+    assert.equal(wtCommit3.committed, true);
+
+    const wtCleanRes3 = await fetch(`${base}/api/tickets/worktree-cleanup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketId: wtTicket3.id, force: false }),
+    });
+    assert.equal(wtCleanRes3.status, 200);
+    const wtCleanJson3 = await wtCleanRes3.json();
+    assert.equal(wtCleanJson3.ok, true);
+    assert.equal(wtCleanJson3.worktreeCleaned, true);
+    assert.equal(wtCleanJson3.state.tickets.find((t) => t.id === wtTicket3.id).worktreeCleaned, true);
+
+    const diffAfterClean3 = await (await fetch(`${base}/api/tickets/diff?ticketId=${encodeURIComponent(wtTicket3.id)}`)).json();
+    assert.equal(diffAfterClean3.worktreeCleaned, true);
+
+    const blockedMergeRes = await fetch(`${base}/api/tickets/git-merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketId: wtTicket3.id, cleanupAfter: true }),
+    });
+    assert.equal(blockedMergeRes.status, 400);
+    const blockedMergeJson = await blockedMergeRes.json();
+    assert.equal(blockedMergeJson.ok, false);
+    assert.equal(blockedMergeJson.worktreeCleaned, true);
+    assert.notEqual(blockedMergeJson.state.tickets.find((t) => t.id === wtTicket3.id).mergeStatus, 'merged_dev');
+
     const missingDiffRes = await fetch(`${base}/api/tickets/diff?ticketId=TIDAK-ADA`);
     assert.equal(missingDiffRes.status, 404);
     n++;

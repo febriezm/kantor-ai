@@ -3,8 +3,10 @@ import { flushSync } from 'react-dom';
 import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from './config';
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, isoDay, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
+import { resolveActorThinkLabel } from './actorExpressions';
 import AiSettingCard, { type AiAutoSwapConfig, type AiModelOption, type AiSettingsState } from './AiSettingCard';
 import AuthGate, { type AuthSessionState } from './AuthGate';
+import AutoNotice from './AutoNotice';
 import SimPanel, {
   type ExecutionStatus,
   type IntegrationStatus,
@@ -71,7 +73,26 @@ export default function App() {
   const [skillsBusy, setSkillsBusy] = useState(false);
   const [skillsNotice, setSkillsNotice] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!aiNotice) return;
+    const id = window.setTimeout(() => setAiNotice(null), 5200);
+    return () => window.clearTimeout(id);
+  }, [aiNotice]);
+
+  useEffect(() => {
+    if (!skillsNotice) return;
+    const id = window.setTimeout(() => setSkillsNotice(null), 5200);
+    return () => window.clearTimeout(id);
+  }, [skillsNotice]);
+
+  useEffect(() => {
+    if (!syncNotice) return;
+    const id = window.setTimeout(() => setSyncNotice(null), 5500);
+    return () => window.clearTimeout(id);
+  }, [syncNotice]);
   const [auditBusy, setAuditBusy] = useState(false);
+  const [anomAlertPop, setAnomAlertPop] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
   const [floorView, setFloorView] = useState<1 | 2 | 'all'>(1);
   const [actorDeskPhases, setActorDeskPhases] = useState<Record<string, ActorDeskPhase>>({});
@@ -88,6 +109,25 @@ export default function App() {
   });
   const readyWaitersRef = useRef<Map<string, Set<() => void>>>(new Map());
   const sceneMountedRef = useRef(false);
+  const prevAnomAlertRef = useRef('');
+  const anomAlertSig = sim.anomalies
+    .filter((a) => (floorView === 'all' || findApp(a.appKey).floor === floorView) && a.count > 0)
+    .map((a) => `${a.id}:${a.count}`)
+    .join('|');
+
+  useEffect(() => {
+    if (!anomAlertSig) {
+      prevAnomAlertRef.current = '';
+      setAnomAlertPop(false);
+      return;
+    }
+    if (anomAlertSig !== prevAnomAlertRef.current) {
+      prevAnomAlertRef.current = anomAlertSig;
+      setAnomAlertPop(true);
+      const id = window.setTimeout(() => setAnomAlertPop(false), 900);
+      return () => window.clearTimeout(id);
+    }
+  }, [anomAlertSig]);
   const effectivePreparing = useMemo(
     () => [...new Set([...preparingActors, ...backendPendingActors])],
     [preparingActors, backendPendingActors],
@@ -439,6 +479,8 @@ export default function App() {
             floorView={floorView}
             preparingActors={effectivePreparing}
             deskPreparation={!p.lapse && !p.rec}
+            executingTicketId={executingTicketId}
+            executingStartedAt={execution?.status === 'running' ? execution.startedAt : null}
             onReady={() => {
               sceneMountedRef.current = true;
             }}
@@ -447,17 +489,32 @@ export default function App() {
         </Suspense>
         {g.tiltShift && <div className="ko-tilt" aria-hidden="true" />}
         <div className="ko-layer">
-          {desks.map((d) => (
-            <Tag
-              key={d.desk.key}
-              d={d}
-              quiet={!p.lapse && !p.rec && d.doing.activity === 'siaga'}
-              spot={spotKey === d.desk.key}
-              idle={d.doing.activity === 'siaga' ? idleAt(d.desk.key, t).spot : null}
-              refFn={(el) => (el ? anchors.current.set(d.desk.key, el) : anchors.current.delete(d.desk.key))}
-              onOpen={() => setOpen(d)}
-            />
-          ))}
+          {desks.map((d) => {
+            const isExecActor = Boolean(
+              executingTicketId &&
+                (d.doing.activity === 'kerja' || d.doing.activity === 'laporan') &&
+                d.doing.label.includes(executingTicketId),
+            );
+            const elapsedSec =
+              isExecActor && execution?.status === 'running' && execution.startedAt
+                ? Math.max(0, Math.floor((now.getTime() - execution.startedAt) / 1000))
+                : 0;
+            return (
+              <Tag
+                key={d.desk.key}
+                d={d}
+                quiet={!p.lapse && !p.rec && d.doing.activity === 'siaga'}
+                spot={spotKey === d.desk.key}
+                idle={d.doing.activity === 'siaga' ? idleAt(d.desk.key, t).spot : null}
+                phase={actorDeskPhases[d.desk.key]}
+                isExecutingThisActor={isExecActor}
+                elapsedSec={elapsedSec}
+                tickSec={Math.floor(t)}
+                refFn={(el) => (el ? anchors.current.set(d.desk.key, el) : anchors.current.delete(d.desk.key))}
+                onOpen={() => setOpen(d)}
+              />
+            );
+          })}
           <span className="ko-board-pin" ref={(el) => void (boardAnchor.current = el)}>
             Mission Board
           </span>
@@ -522,6 +579,7 @@ export default function App() {
         const anomalyTotal = latestAnomsByApp.reduce((n, a) => n + a.count, 0);
         const hasAuditBatch = scopedAnomalies.length > 0;
         const isCleanAudit = hasAuditBatch && anomalyTotal === 0;
+        const hasAnomalyAlert = hasAuditBatch && anomalyTotal > 0;
         return (
           <div className="ko-left-stack">
             <section className="ko-actor-bar" aria-label="Status Actor dan Warna Pakaian">
@@ -592,7 +650,12 @@ export default function App() {
             </section>
 
             {!p.lapse && (
-              <aside className="ko-anomali" data-clean={isCleanAudit || undefined} aria-label="Temuan Anomali PDAM">
+              <aside
+                className={`ko-anomali${anomAlertPop ? ' is-alert-pop' : ''}`}
+                data-alert={hasAnomalyAlert ? 'true' : undefined}
+                data-clean={isCleanAudit ? 'true' : undefined}
+                aria-label="Temuan Anomali PDAM"
+              >
             <div className="ko-anomali-head">
               <div className="ko-anomali-title">
                 <span className="ko-anomali-dot" />
@@ -707,7 +770,7 @@ export default function App() {
                     {aiLockedNow && (
                       <p className="ko-anomali-note">🔒 Login akun Antigravity di Setting AI untuk menjalankan cek anomali.</p>
                     )}
-                    {syncNotice && <p className="ko-anomali-note">{syncNotice}</p>}
+                    <AutoNotice as="p" className="ko-anomali-note" durationMs={5000} message={syncNotice} onDone={() => setSyncNotice(null)} />
                     <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
                       {aiLockedNow ? '🔒 Login Akun Dulu' : auditBusy ? '⏳ Memeriksa database...' : '🔍 Cek Anomali Sekarang'}
                     </button>
@@ -1077,6 +1140,7 @@ export default function App() {
               liveUsage={execution?.status === 'running' ? execution.liveUsage : null}
               busy={aiBusy}
               notice={aiNotice}
+              onClearNotice={() => setAiNotice(null)}
               onRefreshQuota={refreshAiQuota}
               onLoginAccount={loginAccount}
               onSubmitLoginCode={submitLoginCode}
@@ -1104,6 +1168,8 @@ export default function App() {
               skillsBusy={skillsBusy}
               skillsNotice={skillsNotice}
               syncNotice={syncNotice}
+              onClearSkillsNotice={() => setSkillsNotice(null)}
+              onClearSyncNotice={() => setSyncNotice(null)}
               onRefreshSkills={() => {
                 if (skillsBusy) return;
                 setSkillsBusy(true);
@@ -1586,6 +1652,10 @@ function Tag({
   quiet,
   spot,
   idle,
+  phase,
+  isExecutingThisActor,
+  elapsedSec,
+  tickSec,
   refFn,
   onOpen,
 }: {
@@ -1593,42 +1663,52 @@ function Tag({
   quiet: boolean;
   spot: boolean;
   idle: IdleSpot | null;
+  phase?: ActorDeskPhase;
+  isExecutingThisActor: boolean;
+  elapsedSec: number;
+  tickSec: number;
   refFn: (el: HTMLElement | null) => void;
   onOpen: () => void;
 }) {
   const label = idle ? IDLE_LABEL[idle] : d.doing.label;
   const a = d.doing.activity;
-  const think =
-    a === 'kerja'
-      ? '</>'
-      : a === 'laporan'
-        ? '•••'
-        : a === 'belajar'
-          ? '📖'
-          : a === 'meeting'
-            ? '👥'
-            : idle === 'kopi' || idle === 'pantry'
-              ? '☕'
-              : idle === 'papan'
-                ? '📌'
-                : idle === 'sofa' || idle === 'lounge'
-                  ? '💬'
-                  : idle === 'ibadah'
-                    ? '🕌'
-                    : idle === 'rooftop'
-                      ? '🌿'
-                      : idle === 'server'
-                        ? '🖥️'
-                        : idle === 'arsip'
-                          ? '🗂️'
-                          : idle === 'rapat'
-                            ? '👥'
-                            : null;
+  const baseRole = d.desk.key.replace(/_ak$/, '');
+  const workExpr = resolveActorThinkLabel(d, {
+    baseRole,
+    isExecutingThisActor,
+    elapsedSec,
+    phase,
+    tickSec,
+  });
+  const idleEmoji =
+    idle === 'kopi' || idle === 'pantry'
+      ? '☕'
+      : idle === 'papan'
+        ? '📌'
+        : idle === 'sofa' || idle === 'lounge'
+          ? '💬'
+          : idle === 'ibadah'
+            ? '🕌'
+            : idle === 'rooftop'
+              ? '🌿'
+              : idle === 'server'
+                ? '🖥️'
+                : idle === 'arsip'
+                  ? '🗂️'
+                  : idle === 'rapat'
+                    ? '👥'
+                    : null;
+  const thinkText = workExpr?.text ?? idleEmoji;
+  const thinkMood = workExpr?.mood ?? 'idle';
   return (
     <div className="ko-tag" ref={refFn} data-act={a} style={{ ['--agent' as string]: d.desk.color }}>
       <div className="ko-tag-in">
         {!quiet && d.bubble && spot && a !== 'pulang' && <p className="ko-bubble">{d.bubble}</p>}
-        {!quiet && think && !(d.bubble && spot) && <span className="ko-think">{think}</span>}
+        {!quiet && thinkText && !(d.bubble && spot) && (
+          <span className="ko-think" data-mood={thinkMood}>
+            {thinkText}
+          </span>
+        )}
         <div className="ko-tag-row">
           <button type="button" className="ko-name" onClick={onOpen}>
             <span className="ko-dot" />

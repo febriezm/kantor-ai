@@ -334,11 +334,13 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     }
 
     const todayEntry = historyByDate[today] || { daily: emptyDaily(today), tasks: [] };
+    const headlessServer = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
     return {
       model: data.model,
       fastModel: data.fastModel || 'auto',
       executionSpeed: data.executionSpeed || 'auto',
       tokenBudget: data.tokenBudget,
+      headlessServer,
       today,
       availableDates,
       daily: { ...todayEntry.daily },
@@ -623,7 +625,8 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
   };
 
   const startLogin = async ({ mode = 'browser', switchAccount = false } = {}) => {
-    const cleanMode = mode === 'no-browser' ? 'no-browser' : 'browser';
+    const headlessServer = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+    const cleanMode = mode === 'no-browser' || headlessServer ? 'no-browser' : 'browser';
     if (loginChild && !loginChild.killed) {
       try {
         loginChild.kill();
@@ -672,8 +675,9 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
         if (urlFound && !loginSession.authUrl) {
           loginSession = {
             ...loginSession,
+            mode: 'no-browser',
             authUrl: urlFound,
-            message: 'Buka tautan Google di bawah, lalu tempel kode otorisasinya.',
+            message: 'Klik tautan Google di bawah, login, lalu tempel kode otorisasinya.',
             updatedAt: new Date().toISOString(),
           };
         }
