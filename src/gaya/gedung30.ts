@@ -58,6 +58,13 @@ export const gedung30: PembangunGaya = {
             bx(BW, 0.25, 0.25, '#ffd400', CX, -0.78, 9.05);
             continue;
           }
+          if (f > KANTOR_DI) {
+            // di atas kantor: depan dipotong supaya kantor 2 lantai & kamera terlihat (cutaway bertingkat)
+            pelat(y, f % 5 === 4, X0, X1, Z0, -8.7);
+            for (const [x, z] of [[X0, Z0], [X1, Z0], [X0, -8.7], [X1, -8.7]]) bx(0.7, FH, 0.7, '#f4f4f4', x!, y + FH / 2, z!);
+            blok(y, X0, X1, Z0, -8.7, 0.25 + r() * 0.35);
+            continue;
+          }
           pelat(y, f % 5 === 4);
           for (const [x, z] of [[X0, Z0], [X1, Z0], [X0, Z1], [X1, Z1]]) bx(0.7, FH, 0.7, '#f4f4f4', x!, y + FH / 2, z!);
           if (f === KANTOR_DI - 1 || f === KANTOR_DI - 2) {
@@ -71,11 +78,6 @@ export const gedung30: PembangunGaya = {
                 pasang(K.kotak(0.7, 0.45, 0.06, 'layar'), layar, x, y + 1.55, z - 0.3);
                 pasang(K.kotak(0.45, 0.8, 0.35, 'baju'), K.bahan(['#ff3b30', '#2e86ff', '#2ecc40', '#ffd400'][(x + 7) % 4 | 0]!, 'baju'), x, y + 1.0, z + 0.7);
               }
-            continue;
-          }
-          if (f > KANTOR_DI) {
-            // di atas kantor: depan dipotong supaya kantor terlihat (cutaway bertingkat)
-            blok(y, X0, X1, Z0, -8.7, 0.25 + r() * 0.35);
             continue;
           }
           blok(y, X0, X1, Z0, Z1, f === 0 ? 0 : 0.25 + r() * 0.35);

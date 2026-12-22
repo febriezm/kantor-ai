@@ -7,7 +7,7 @@ Panduan ini dipakai untuk mengeksekusi tiket nyata dari `+ Task WA/Amora` pada *
 2. Tambahkan task baru di tab **`+ Task WA/Amora`** pada panel kanan atas.
 3. Jalankan perintah berikut di chat Antigravity (atau jadikan acuan orchestrator):
 
-> *"Eksekusi tiket aktif pada `http://localhost:3001/api/state` memakai protokol Cara 1 di `knowledge/RUNBOOK_CARA_1.md` serta aturan/standar tim di `antigravity-team/` pada repo aplikasi target."*
+> *"Eksekusi tiket aktif pada `http://localhost:3001/api/state` memakai protokol Cara 1 di `knowledge/RUNBOOK_CARA_1.md` pada repo aplikasi target."*
 
 ## Alur Eksekusi per Subagent
 1. **PM (`intake_pm` → `mapping_pm`)**:

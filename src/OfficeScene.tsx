@@ -155,6 +155,22 @@ const PANTRY_SLOTS = [
   { x: 8.4, z: 7.05 },
 ] as const;
 
+const SERVER_SLOTS = [
+  { x: -9.25, z: -1.45, rotY: Math.PI / 2 },
+  { x: -9.25, z: -0.35, rotY: Math.PI / 2 },
+  { x: -9.25, z: 0.75, rotY: Math.PI / 2 },
+  { x: -9.25, z: 1.75, rotY: Math.PI / 2 },
+  { x: -9.45, z: 2.65, rotY: Math.PI / 2 },
+] as const;
+
+const ARSIP_SLOTS = [
+  { x: -9.5, z: 0.95, rotY: Math.PI / 2, mode: 'stand' as const },
+  { x: -9.5, z: 2.05, rotY: Math.PI / 2, mode: 'stand' as const },
+  { x: -9.5, z: -0.2, rotY: Math.PI / 2, mode: 'stand' as const },
+  { x: -9.2, z: -1.45, rotY: 0, mode: 'sit' as const },
+  { x: -7.75, z: 0.25, rotY: Math.PI / 2, mode: 'sit' as const },
+] as const;
+
 interface Actor {
   key: AgentKey;
   baseKey: string;
@@ -1509,64 +1525,74 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const pos = new Vector3();
     const ahead = new Vector3();
     const tmp = new Vector3();
-    // Jalur antar-ruang: Ruang Kerja langsung berbatasan dengan Ruang PM & Meeting di z = -2.7, poros tengah x = 3.55, dan sisi bawah z = 4.9.
-    // PM keluar pintu depannya ke Ruang Kerja (z = -1.7) lalu ke tujuannya tanpa pernah melewati Ruang Meeting.
+    // Jalur antar-ruang: Ruang Kerja langsung berbatasan dengan Ruang PM & Meeting di z = -2.7, poros tengah x = 3.55, sisi bawah z = 4.9,
+    // serta pintu Ruang Server (Lt.1) & Ruang Arsip (Lt.2) di x = -7.2, z = 2.2.
     const pathAt = (from: Vector3, to: Vector3, k: number, out: Vector3, _scratch: Vector3) => {
       const zoneOf = (z: number) => (z < -2.7 ? 'top' : z < 3.5 ? 'mid' : 'bot');
-      const zA = zoneOf(from.z);
-      const zB = zoneOf(to.z);
+      const inWestRoom = (v: { x: number; z: number }) => zoneOf(v.z) === 'mid' && v.x < -7.2;
       const pts: [number, number][] = [[from.x, from.z]];
-      const pushBot = () => {
-        pts.push([3.55, 4.9]);
-        if (to.x > 4.5 && to.z > 6.3) pts.push([4.6, 4.9], [4.6, 7.45], [to.x, 7.45]);
-        else if (to.x >= 1.7 && to.x <= 2.3 && to.z >= 5.9) pts.push([1.35, 4.9], [1.35, to.z]);
-        else if (to.x > -1.5 && to.x < 1.0 && to.z > 5.0 && to.z < 6.4) pts.push([0.95, 4.9], [0.95, 6.65]);
-        else pts.push([to.x, 4.9]);
-      };
-      if (zA === 'top') {
-        const doorX = from.x < -1.0 ? -3.5 : 4.85;
-        if (zB === 'top') {
-          const sameRoom = (from.x < -1.0 && to.x < -1.0) || (from.x >= -1.0 && to.x >= -1.0);
-          if (sameRoom && from.x < -1.0) {
-            pts.push([-3.5, from.z], [-3.5, to.z]);
-          } else {
-            const toDoorX = to.x < -1.0 ? -3.5 : 4.85;
-            pts.push([doorX, from.z], [doorX, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
-          }
-        } else if (zB === 'mid') {
-          pts.push([doorX, from.z], [doorX, -1.7], [to.x, -1.7]);
-        } else {
-          pts.push([doorX, from.z], [doorX, -1.7], [3.55, -1.7]);
-          pushBot();
-        }
-      } else if (zA === 'mid') {
-        if (zB === 'top') {
-          const toDoorX = to.x < -1.0 ? -3.5 : 4.85;
-          pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
-        } else if (zB === 'mid') {
-          if (to.z < 0) pts.push([from.x, 2.0], [3.55, 2.0], [3.55, -1.65], [to.x, -1.65]);
-          else pts.push([from.x, 2.0], [to.x, 2.0]);
-        } else {
-          pts.push([from.x, 2.0], [3.55, 2.0]);
-          pushBot();
-        }
+      if (inWestRoom(from) && inWestRoom(to)) {
+        pts.push([from.x, to.z], [to.x, to.z]);
       } else {
-        // Awal perjalanan dari zona bawah (mushola / sofa / PS5 / dapur) menuju pintu koridor tengah z = 4.9 -> x = 3.55.
-        if (from.x > 4.5 && from.z > 6.3) pts.push([4.6, 7.45], [4.6, 4.9]);
-        else if (from.x >= 1.7 && from.x <= 2.3 && from.z >= 5.9) pts.push([1.35, from.z], [1.35, 4.9]);
-        else if (from.x > -1.5 && from.x < 1.0 && from.z > 5.0 && from.z < 6.4) pts.push([0.95, 6.65], [0.95, 4.9]);
-        else pts.push([from.x, 4.9]);
-        pts.push([3.55, 4.9]);
-        if (zB === 'top') {
-          const toDoorX = to.x < -1.0 ? -3.5 : 4.85;
-          pts.push([3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, to.z]);
-        } else if (zB === 'mid') {
-          pts.push([3.55, 2.0]);
-          if (to.z < 0) pts.push([3.55, -1.65], [to.x, -1.65]);
-          else pts.push([to.x, 2.0]);
+        const start = inWestRoom(from) ? { x: -6.5, z: 2.2 } : from;
+        const end = inWestRoom(to) ? { x: -6.5, z: 2.2 } : to;
+        if (inWestRoom(from)) pts.push([from.x, 2.2], [-7.7, 2.2], [-6.5, 2.2]);
+
+        const zA = zoneOf(start.z);
+        const zB = zoneOf(end.z);
+        const pushBot = () => {
+          pts.push([3.55, 4.9]);
+          if (end.x > 4.5 && end.z > 6.3) pts.push([4.6, 4.9], [4.6, 7.45], [end.x, 7.45]);
+          else if (end.x >= 1.7 && end.x <= 2.3 && end.z >= 5.9) pts.push([1.35, 4.9], [1.35, end.z]);
+          else if (end.x > -1.5 && end.x < 1.0 && end.z > 5.0 && end.z < 6.4) pts.push([0.95, 4.9], [0.95, 6.65]);
+          else pts.push([end.x, 4.9]);
+        };
+        if (zA === 'top') {
+          const doorX = start.x < -1.0 ? -3.5 : 4.85;
+          if (zB === 'top') {
+            const sameRoom = (start.x < -1.0 && end.x < -1.0) || (start.x >= -1.0 && end.x >= -1.0);
+            if (sameRoom && start.x < -1.0) {
+              pts.push([-3.5, start.z], [-3.5, end.z]);
+            } else {
+              const toDoorX = end.x < -1.0 ? -3.5 : 4.85;
+              pts.push([doorX, start.z], [doorX, -1.7], [toDoorX, -1.7], [toDoorX, end.z]);
+            }
+          } else if (zB === 'mid') {
+            pts.push([doorX, start.z], [doorX, -1.7], [end.x, -1.7]);
+          } else {
+            pts.push([doorX, start.z], [doorX, -1.7], [3.55, -1.7]);
+            pushBot();
+          }
+        } else if (zA === 'mid') {
+          if (zB === 'top') {
+            const toDoorX = end.x < -1.0 ? -3.5 : 4.85;
+            pts.push([start.x, 2.0], [3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, end.z]);
+          } else if (zB === 'mid') {
+            if (end.z < 0) pts.push([start.x, 2.0], [3.55, 2.0], [3.55, -1.65], [end.x, -1.65]);
+            else pts.push([start.x, 2.0], [end.x, 2.0]);
+          } else {
+            pts.push([start.x, 2.0], [3.55, 2.0]);
+            pushBot();
+          }
         } else {
-          pushBot();
+          if (start.x > 4.5 && start.z > 6.3) pts.push([4.6, 7.45], [4.6, 4.9]);
+          else if (start.x >= 1.7 && start.x <= 2.3 && start.z >= 5.9) pts.push([1.35, start.z], [1.35, 4.9]);
+          else if (start.x > -1.5 && start.x < 1.0 && start.z > 5.0 && start.z < 6.4) pts.push([0.95, 6.65], [0.95, 4.9]);
+          else pts.push([start.x, 4.9]);
+          pts.push([3.55, 4.9]);
+          if (zB === 'top') {
+            const toDoorX = end.x < -1.0 ? -3.5 : 4.85;
+            pts.push([3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, end.z]);
+          } else if (zB === 'mid') {
+            pts.push([3.55, 2.0]);
+            if (end.z < 0) pts.push([3.55, -1.65], [end.x, -1.65]);
+            else pts.push([end.x, 2.0]);
+          } else {
+            pushBot();
+          }
         }
+        pts.push([end.x, end.z]);
+        if (inWestRoom(to)) pts.push([-7.7, 2.2], [to.x, 2.2]);
       }
       pts.push([to.x, to.z]);
       let total = 0;
@@ -1763,6 +1789,17 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             const rSlot = ROOFTOP_SLOTS[slotIdx]!;
             dest.set(rSlot.x, 0, rSlot.z);
             sofaRotY = rSlot.rotY;
+          } else if (spot === 'server') {
+            const srvSlot = SERVER_SLOTS[slotIdx]!;
+            dest.set(srvSlot.x, 0, srvSlot.z);
+            sofaRotY = srvSlot.rotY;
+          } else if (spot === 'arsip') {
+            const arSlot = ARSIP_SLOTS[slotIdx]!;
+            dest.set(arSlot.x, 0, arSlot.z);
+            sofaRotY = arSlot.rotY;
+          } else if (spot === 'rapat') {
+            dest.set(mSeat.x, 0, mSeat.z);
+            sofaRotY = mSeat.rotY;
           } else if (spot === 'ibadah') {
             if (idleCycle < 4.3) {
               dest.set(wSlot.x, 0, wSlot.z);
@@ -1902,8 +1939,14 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
 
         const playingPs5 = spot === 'sofa' && k === 1 && !talking;
         const executiveLounge = (spot === 'lounge' || spot === 'rooftop' || spot === 'pantry') && k === 1 && !talking;
+        const arsipSitting = spot === 'arsip' && ARSIP_SLOTS[slotIdx]!.mode === 'sit';
         if (playingPs5 || (spot === 'lounge' && k === 1 && !talking)) ps5ActiveByFloor[a.floor] = true;
-        const sitting = meeting || !standing || ((spot === 'kopi' || spot === 'sofa' || spot === 'rooftop' || spot === 'lounge' || spot === 'pantry') && k === 1 && !talking);
+        const sitting =
+          meeting ||
+          !standing ||
+          ((spot === 'kopi' || spot === 'sofa' || spot === 'rooftop' || spot === 'lounge' || spot === 'pantry' || spot === 'rapat' || arsipSitting) &&
+            k === 1 &&
+            !talking);
         if (!meeting && standing && walking) {
           if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
             a.root.rotation.set(0, Math.atan2(-(mSlot.x - wSlot.x), -(mSlot.z - wSlot.z)), 0);
@@ -1915,7 +1958,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           }
         } else if (talking && hoTo) a.root.rotation.set(0, Math.atan2(-(hoTo.seat.x - pos.x), -(hoTo.seat.z - pos.z)), 0);
         else if (meeting) a.root.rotation.set(0, mSeat.rotY, 0);
-        else if ((spot === 'sofa' || spot === 'rooftop' || spot === 'lounge') && k === 1) a.root.rotation.set(0, sofaRotY, 0);
+        else if ((spot === 'sofa' || spot === 'rooftop' || spot === 'lounge' || spot === 'server' || spot === 'arsip' || spot === 'rapat') && k === 1)
+          a.root.rotation.set(0, sofaRotY, 0);
         else if (spot === 'ibadah' && ibadahSub === 'wudhu') a.root.rotation.set(0, 0, 0);
         else if (spot === 'ibadah' && ibadahSub === 'sholat') a.root.rotation.set(0, Math.PI / 2, 0);
         else if (standing) a.root.rotation.set(0, 0, 0);
@@ -2042,6 +2086,11 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             a.armL.rotation.set(0.65 + 0.25 * Math.sin(t * 7), 0, 0.14);
             a.armR.rotation.set(0.75 + 0.25 * Math.cos(t * 7), 0, -0.14);
             a.head.rotation.set(0.05 * Math.sin(t * 4), 0.1 * Math.sin(t * 3), 0);
+          } else if ((spot === 'server' || spot === 'arsip') && k === 1) {
+            // Mengecek rak server (Lt.1) atau lemari berkas Compactus di Ruang Arsip (Lt.2).
+            a.armL.rotation.set(0.55 + 0.08 * Math.sin(t * 1.8 + a.phase), 0, 0.1);
+            a.armR.rotation.set(0.95 + 0.18 * Math.sin(t * 2.4 + a.phase), 0, -0.1);
+            a.head.rotation.set(-0.12 + 0.1 * Math.sin(t * 1.5 + a.phase), 0.16 * Math.sin(t * 0.9 + a.phase), 0);
           } else {
             a.armL.rotation.set(walking ? -0.5 * s : 0, 0, 0.08);
             a.armR.rotation.set(walking ? 0.5 * s : 0, 0, -0.08);
@@ -2082,11 +2131,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             a.armR.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
             a.body.position.y = 0.92 + 0.012 * Math.abs(s);
             a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
-          } else if (meeting) {
+          } else if (meeting || (spot === 'rapat' && k === 1)) {
             a.armL.rotation.set(0.7 + 0.18 * Math.max(0, Math.sin(t * 2.2 + a.phase)), 0, 0.15);
             a.armR.rotation.set(0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
             a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.8 + a.phase);
             a.head.rotation.set(0.05 * Math.sin(t * 2 + a.phase), 0.35 * Math.sin(t * 0.9 + a.phase), 0);
+          } else if (spot === 'arsip' && k === 1) {
+            a.armL.rotation.set(0.92, 0, 0.14);
+            a.armR.rotation.set(0.92 + 0.15 * Math.sin(t * 4 + a.phase), 0, -0.14);
+            a.head.rotation.set(-0.12 + 0.05 * Math.sin(t * 2 + a.phase), 0.12 * Math.sin(t * 1.1 + a.phase), 0);
           } else if (act === 'belajar' && deskReady) {
             a.armL.rotation.set(0.9, 0, 0.2);
             a.armR.rotation.set(0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);

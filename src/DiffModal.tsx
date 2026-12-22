@@ -1,0 +1,306 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { WorkflowSimState } from './workflow';
+
+export interface DiffFileEntry {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  untracked?: boolean;
+}
+
+export interface TicketDiffResponse {
+  ok: boolean;
+  ticketId?: string;
+  appKey?: string;
+  appName?: string;
+  mergeStatus?: string | null;
+  mode?: 'worktree' | 'branch';
+  workDir?: string;
+  baseBranch?: string;
+  branch?: string;
+  filesChanged?: number;
+  totalAdditions?: number;
+  totalDeletions?: number;
+  files?: DiffFileEntry[];
+  truncated?: boolean;
+  diffText?: string;
+  error?: string;
+}
+
+interface Props {
+  ticketId: string | null;
+  onClose: () => void;
+  onStateSync?: (nextState: WorkflowSimState) => void;
+}
+
+function classifyDiffLine(line: string): 'hdr' | 'hunk' | 'add' | 'del' | 'ctx' {
+  if (
+    line.startsWith('diff --git') ||
+    line.startsWith('index ') ||
+    line.startsWith('--- ') ||
+    line.startsWith('+++ ') ||
+    line.startsWith('new file mode') ||
+    line.startsWith('deleted file mode')
+  ) {
+    return 'hdr';
+  }
+  if (line.startsWith('@@')) return 'hunk';
+  if (line.startsWith('+')) return 'add';
+  if (line.startsWith('-')) return 'del';
+  return 'ctx';
+}
+
+export default function DiffModal({ ticketId, onClose, onStateSync }: Props) {
+  const [loading, setLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState<'merge' | 'cleanup' | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ kind: 'ok' | 'warn'; text: string; allowForceCleanup?: boolean } | null>(null);
+  const [data, setData] = useState<TicketDiffResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadDiff = useCallback(async () => {
+    if (!ticketId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/tickets/diff?ticketId=${encodeURIComponent(ticketId)}`);
+      const body = (await res.json()) as TicketDiffResponse;
+      if (!res.ok || !body.ok) {
+        setError(body.error || 'Gagal memuat diff Git untuk task ini.');
+        setData(null);
+      } else {
+        setData(body);
+      }
+    } catch {
+      setError('Tidak dapat terhubung ke backend worker untuk membaca diff.');
+      setData(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [ticketId]);
+
+  useEffect(() => {
+    if (!ticketId) {
+      setData(null);
+      setError(null);
+      setActionNotice(null);
+      return;
+    }
+    setActionNotice(null);
+    loadDiff();
+  }, [ticketId, loadDiff]);
+
+  useEffect(() => {
+    if (!ticketId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [ticketId, onClose]);
+
+  const handleGitMerge = async () => {
+    if (!ticketId || actionBusy) return;
+    setActionBusy('merge');
+    setActionNotice(null);
+    try {
+      const res = await fetch('/api/tickets/git-merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId, cleanupAfter: true }),
+      });
+      const body = await res.json();
+      if (body?.state && onStateSync) onStateSync(body.state);
+      if (!res.ok || !body?.ok) {
+        setActionNotice({ kind: 'warn', text: body?.error || 'Gagal menggabungkan branch.' });
+      } else {
+        const wtNote = body.cleanedWorktree > 0 ? ' & worktree dibersihkan' : '';
+        setActionNotice({
+          kind: 'ok',
+          text: `Branch ${body.branch} digabungkan ke ${body.baseBranch} (${body.mergeCommitHash || 'commit baru'})${wtNote}.`,
+        });
+        await loadDiff();
+      }
+    } catch {
+      setActionNotice({ kind: 'warn', text: 'Gagal terhubung ke backend worker saat merge Git.' });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleWorktreeCleanup = async (force = false) => {
+    if (!ticketId || actionBusy) return;
+    setActionBusy('cleanup');
+    setActionNotice(null);
+    try {
+      const res = await fetch('/api/tickets/worktree-cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId, force }),
+      });
+      const body = await res.json();
+      if (body?.state && onStateSync) onStateSync(body.state);
+      if (!res.ok || !body?.ok) {
+        setActionNotice({
+          kind: 'warn',
+          text: body?.error || 'Gagal membersihkan worktree.',
+          allowForceCleanup: Boolean(body?.dirty),
+        });
+      } else {
+        setActionNotice({
+          kind: 'ok',
+          text: body.cleaned > 0 ? `Folder worktree ${ticketId} berhasil dibersihkan (branch Git tetap aman).` : 'Tidak ada folder worktree aktif.',
+        });
+        await loadDiff();
+      }
+    } catch {
+      setActionNotice({ kind: 'warn', text: 'Gagal terhubung ke backend worker saat cleanup worktree.' });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  if (!ticketId) return null;
+
+  const lines = data?.diffText ? data.diffText.split(/\r?\n/) : [];
+  const files = data?.files ?? [];
+  const canMerge = Boolean(data?.branch && data?.baseBranch && data.branch !== data.baseBranch && data.branch !== '-');
+  const isMergedDev = data?.mergeStatus === 'merged_dev' || data?.mergeStatus === 'merged_prod';
+
+  return (
+    <div className="ko-diff-overlay" role="dialog" aria-modal="true" aria-label={`Diff Kode ${ticketId}`} onClick={onClose}>
+      <div className="ko-diff-modal" onClick={(e) => e.stopPropagation()}>
+        <header className="ko-diff-head">
+          <div className="ko-diff-title-wrap">
+            <strong>🔍 Diff Kode · {ticketId}</strong>
+            <div className="ko-diff-badges">
+              {data?.mode && (
+                <span className={`ko-sim-badge ${data.mode === 'worktree' ? 'ok' : ''}`}>
+                  {data.mode === 'worktree' ? 'Worktree Terisolasi' : 'Mode Branch'}
+                </span>
+              )}
+              {isMergedDev && (
+                <span className="ko-sim-badge ok">
+                  {data?.mergeStatus === 'merged_prod' ? '✓ Merged ke production' : '✓ Merged ke development'}
+                </span>
+              )}
+              {data?.branch && (
+                <span className="ko-sim-badge">
+                  {data.baseBranch || 'development'} → {data.branch}
+                </span>
+              )}
+              {typeof data?.filesChanged === 'number' && (
+                <span className="ko-sim-badge">
+                  {data.filesChanged} file · +{data.totalAdditions ?? 0} / -{data.totalDeletions ?? 0}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="ko-diff-actions">
+            <button type="button" className="ko-diff-btn" disabled={loading || Boolean(actionBusy)} onClick={loadDiff}>
+              {loading ? '⏳' : '↻ Muat Ulang'}
+            </button>
+            <button type="button" className="ko-diff-btn close" onClick={onClose} aria-label="Tutup diff">
+              ✕
+            </button>
+          </div>
+        </header>
+
+        <div className="ko-diff-body">
+          {actionNotice && (
+            <div className={`ko-diff-notice ${actionNotice.kind}`}>
+              <span>{actionNotice.kind === 'ok' ? '✅' : '⚠'} {actionNotice.text}</span>
+              {actionNotice.allowForceCleanup && (
+                <button
+                  type="button"
+                  className="ko-diff-btn cleanup"
+                  disabled={Boolean(actionBusy)}
+                  onClick={() => handleWorktreeCleanup(true)}
+                >
+                  🧹 Hapus Paksa
+                </button>
+              )}
+            </div>
+          )}
+
+          {loading && !data ? (
+            <p className="ko-diff-empty">Memuat diff perubahan Git…</p>
+          ) : error ? (
+            <p className="ko-diff-empty warn">⚠ {error}</p>
+          ) : files.length === 0 && !data?.diffText ? (
+            <p className="ko-diff-empty">
+              Belum ada perubahan kode terdeteksi pada branch/worktree <code>{data?.branch || '-'}</code>.
+            </p>
+          ) : (
+            <>
+              {files.length > 0 && (
+                <div className="ko-diff-files">
+                  {files.map((f) => (
+                    <div key={f.path} className="ko-diff-file-chip">
+                      <span className={`ko-diff-st st-${f.status.toLowerCase()}`}>{f.status}</span>
+                      <code>{f.path}</code>
+                      <small>
+                        {f.untracked ? 'Baru' : `+${f.additions} -${f.deletions}`}
+                      </small>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {lines.length > 0 ? (
+                <div className="ko-diff-code" role="region" aria-label="Isi unified diff">
+                  {lines.map((line, idx) => (
+                    <div key={idx} className={`ko-diff-line ${classifyDiffLine(line)}`}>
+                      <span>{line || ' '}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="ko-diff-empty">Hanya ada file baru (untracked) yang belum di-stage ke Git.</p>
+              )}
+              {data?.truncated && (
+                <small className="ko-diff-trunc">Sebagian diff dipotong agar tampilan tetap ringan di browser.</small>
+              )}
+            </>
+          )}
+        </div>
+
+        {(canMerge || data?.mode === 'worktree') && (
+          <footer className="ko-diff-foot">
+            <span className="ko-diff-foot-hint">
+              {data?.mode === 'worktree'
+                ? 'Gabung ke branch dasar & hapus worktree sementara, atau bersihkan worktree saja.'
+                : 'Branch dapat digabungkan ke branch dasar langsung dari repo utama.'}
+            </span>
+            <div className="ko-diff-foot-btns">
+              {data?.mode === 'worktree' && (
+                <button
+                  type="button"
+                  className="ko-diff-btn cleanup"
+                  disabled={Boolean(actionBusy)}
+                  onClick={() => handleWorktreeCleanup(false)}
+                >
+                  {actionBusy === 'cleanup' ? '⏳ Membersihkan…' : '🧹 Hapus Worktree'}
+                </button>
+              )}
+              {canMerge && (
+                <button
+                  type="button"
+                  className="ko-diff-btn merge"
+                  disabled={Boolean(actionBusy)}
+                  onClick={handleGitMerge}
+                >
+                  {actionBusy === 'merge'
+                    ? '⏳ Menggabungkan…'
+                    : data?.mode === 'worktree'
+                      ? `🔀 Gabung ke ${data?.baseBranch || 'development'} & Cleanup`
+                      : `🔀 Gabung ke ${data?.baseBranch || 'development'}`}
+                </button>
+              )}
+            </div>
+          </footer>
+        )}
+      </div>
+    </div>
+  );
+}

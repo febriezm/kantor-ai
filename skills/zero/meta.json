@@ -1,0 +1,16 @@
+{
+  "id": "zero",
+  "name": "Zero-Fluff",
+  "description": "Protokol Eksekusi Cepat",
+  "appKeys": [
+    "all"
+  ],
+  "roles": [
+    "all"
+  ],
+  "enabled": true,
+  "priority": 100,
+  "fastTrackIncluded": true,
+  "createdAt": "2026-12-22T08:10:25.869Z",
+  "updatedAt": "2026-12-22T08:10:25.869Z"
+}

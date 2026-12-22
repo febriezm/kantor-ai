@@ -26,10 +26,10 @@ export const angkringan: PembangunGaya = {
         const P = perabot(s, c, X.kuas, true);
         P.terang('#ffd9a8', '#3a2a40', 1.3);
         tanahJalan(c, P, X.aspal('#2c2f38'), X.paving(['#77736c', '#6e6a64', '#827d74']), '#2a2a2a', '#e8e2c8');
-        // Gerobak angkringan di kanan kantor (beratap terpal biru, roda kayu, spanduk lukis).
+        // Gerobak angkringan di kanan kantor (beri jarak aman dari tangga eksterior Lantai 2, beratap terpal biru, roda kayu, spanduk lukis).
         const terpal = X.terpal('#2f6fb3', '#2a62a0');
         const kg = X.kayu('#8a5a32', '#5a3518');
-        P.grup(13.6, 0.4, -Math.PI / 2, () => {
+        P.grup(14.3, 0.4, -Math.PI / 2, () => {
           P.B(4, 1.1, 1.6, P.M('#ffffff', { map: kg }), 0, 1.15, 0);
           P.B(4.3, 0.1, 1.9, P.M('#ffffff', { map: kg }), 0, 1.75, 0);
           for (const a of [-1.9, 1.9]) for (const b of [-0.8, 0.8]) P.T(0.06, 0.06, 1.7, '#5a3518', a, 2.6, b);

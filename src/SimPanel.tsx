@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AiLiveTokenUsage } from './AiSettingCard';
+import DiffModal from './DiffModal';
+import SkillsTab, { type CustomSkillItem, type SkillFormPayload, type SkillsSummary } from './SkillsTab';
+import { formatLogStepBadge, printTechnicalReport } from './reportPrint';
 import {
   APP_CATALOG,
   FOCUS_SCOPE,
+  OWNER_LABEL,
   PDAM_CLIENTS,
   STAGE_INFO,
+  buildMergedClarifiedTitle,
   findApp,
   parseReportSections,
   type TicketKind,
@@ -13,23 +18,6 @@ import {
   type WorkflowStage,
 } from './workflow';
 
-export interface TeamStandardItem {
-  id: string;
-  name?: string;
-  description?: string;
-  file: string;
-}
-
-export interface TeamStandardsSummary {
-  available: boolean;
-  rootRel: string;
-  rules: TeamStandardItem[];
-  skills: TeamStandardItem[];
-  roles: { id: string; file: string }[];
-  standards: { id: string; file: string }[];
-  digestText: string;
-}
-
 export interface IntegrationStatus {
   amora: { configured: boolean; baseUrl: string; hasAuth?: boolean; webhookEnabled?: boolean };
   mcp: {
@@ -37,7 +25,7 @@ export interface IntegrationStatus {
     akuntansi?: { name: string; database: string; configured: boolean };
     anyConfigured: boolean;
   };
-  teamStandards?: { available: boolean; rulesCount: number; skillsCount: number };
+  skills?: SkillsSummary;
 }
 
 export interface KnowledgeDoc {
@@ -61,6 +49,8 @@ export interface ExecutionRepoSnapshot {
   branch: string;
   dirtyFiles: string[];
   lastCommit: string;
+  workspaceMode?: 'worktree' | 'branch';
+  workDir?: string;
 }
 
 export interface ExecutionStatus {
@@ -69,6 +59,8 @@ export interface ExecutionStatus {
   lastTicketId: string | null;
   startedAt: number | null;
   finishedAt: number | null;
+  pid?: number | null;
+  logFile?: string | null;
   currentAction?: string | null;
   lastMessage: string | null;
   conversationId: string | null;
@@ -82,20 +74,27 @@ interface Props {
   hideToggle?: boolean;
   onToggleOpen: () => void;
   state: WorkflowSimState;
+  onSyncState?: (nextState: WorkflowSimState) => void;
   workerOnline?: boolean;
+  aiLocked?: boolean;
   integrations?: IntegrationStatus | null;
   execution?: ExecutionStatus | null;
   knowledgeDocs?: KnowledgeDoc[];
-  teamStandards?: TeamStandardsSummary | null;
+  skills?: CustomSkillItem[];
+  skillsBusy?: boolean;
+  skillsNotice?: string | null;
   syncNotice?: string | null;
   pendingExecTicketId?: string | null;
   onSyncAmora?: () => void;
+  onRefreshSkills?: () => void;
+  onSaveSkill?: (payload: SkillFormPayload, isEdit: boolean) => Promise<boolean> | boolean;
+  onToggleSkill?: (id: string, enabled: boolean) => void;
+  onDeleteSkill?: (id: string) => void;
   onCreateTicket: (input: { source: TicketSource; pdam: string; appKey: string; kind: TicketKind; title: string }) => void;
   onExecuteTicket: (ticketId: string) => void;
   onStopExecution: () => void;
-  onClarifyTicket: (ticketId: string, title: string) => void;
+  onClarifyTicket: (ticketId: string, clarification: string) => void;
   onConfirmDb: () => void;
-  onMergeBranch: (branch: 'development' | 'production') => void;
   onTriggerAnomali: (appKey?: string) => void;
   onReset: () => void;
   activeFloor?: 1 | 2 | 'all';
@@ -109,7 +108,6 @@ const PIPELINE: { stage: WorkflowStage; role: string; title: string; desc: strin
   { stage: 'qa_test', role: 'Tester', title: 'Pengujian (QA)', desc: 'Uji sintaks PHP, diff kode & query database' },
   { stage: 'qa_rework', role: 'Revisi QA', title: 'Perbaikan Temuan QA', desc: 'Dikembalikan ke Developer untuk diperbaiki', isLoop: true },
   { stage: 'tech_doc', role: 'Tech Writer', title: 'Penyusunan Laporan', desc: 'Merangkum file berubah, hasil uji & catatan rilis' },
-  { stage: 'pm_approve', role: 'PM', title: 'Persetujuan Akhir', desc: 'Laporan disetujui & siap di-merge Git oleh kita' },
 ];
 
 export default function SimPanel({
@@ -117,20 +115,27 @@ export default function SimPanel({
   hideToggle,
   onToggleOpen,
   state,
+  onSyncState,
   workerOnline,
+  aiLocked = false,
   integrations,
   execution,
   knowledgeDocs = [],
-  teamStandards = null,
+  skills = [],
+  skillsBusy = false,
+  skillsNotice = null,
   syncNotice,
   pendingExecTicketId = null,
   onSyncAmora,
+  onRefreshSkills,
+  onSaveSkill,
+  onToggleSkill,
+  onDeleteSkill,
   onCreateTicket,
   onExecuteTicket,
   onStopExecution,
   onClarifyTicket,
   onConfirmDb,
-  onMergeBranch,
   onTriggerAnomali,
   onReset,
   activeFloor = 1,
@@ -140,9 +145,13 @@ export default function SimPanel({
   const [appKey, setAppKey] = useState<string>(activeFloor === 2 ? 'akuntansi' : 'inventori');
   const [kind, setKind] = useState<TicketKind>('bug');
   const [title, setTitle] = useState('');
-  const [clarifyTitle, setClarifyTitle] = useState('');
+  const [clarifyFollowUp, setClarifyFollowUp] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [tab, setTab] = useState<'flow' | 'intake' | 'knowledge'>('flow');
+  const [tab, setTab] = useState<'flow' | 'intake' | 'skills' | 'knowledge'>('flow');
+  const [rawLogOpen, setRawLogOpen] = useState(false);
+  const [rawLogLoading, setRawLogLoading] = useState(false);
+  const [rawLogText, setRawLogText] = useState('');
+  const [diffTicketId, setDiffTicketId] = useState<string | null>(null);
 
   const floorApps = activeFloor === 'all' ? APP_CATALOG : APP_CATALOG.filter((a) => a.floor === activeFloor);
   const floorTitle = activeFloor === 2 ? 'Lt. 2 · Akuntansi' : activeFloor === 1 ? 'Lt. 1 · Inventori' : 'Semua Lantai';
@@ -152,8 +161,17 @@ export default function SimPanel({
     ? state.logs
     : state.logs.filter((l) => (activeFloor === 2 ? l.from.endsWith('_ak') || l.to.endsWith('_ak') : !l.from.endsWith('_ak') && !l.to.endsWith('_ak')));
   const active = state.activeTicketId ? (scopedTickets.find((t) => t.id === state.activeTicketId) ?? null) : null;
+  const activeTaskLogs = active
+    ? scopedLogs.filter((l) => (l.ticketId ? l.ticketId === active.id : l.message.includes(active.id)))
+    : scopedLogs;
+  const chronologicalTaskLogs = [...activeTaskLogs].reverse();
+  const termBodyRef = useRef<HTMLDivElement | null>(null);
   const activeApp = findApp(active?.appKey ?? appKey);
-  const activeIdx = active ? PIPELINE.findIndex((x) => x.stage === active.stage) : -1;
+  const activeIdx = active
+    ? active.stage === 'pm_approve' || active.stage === 'done'
+      ? PIPELINE.length
+      : PIPELINE.findIndex((x) => x.stage === active.stage)
+    : -1;
   const openCount = scopedTickets.filter((t) => t.stage !== 'done').length;
   const anomCount = scopedAnomalies.reduce((n, a) => n + a.count, 0);
 
@@ -163,8 +181,25 @@ export default function SimPanel({
   }, [activeFloor]);
 
   useEffect(() => {
-    if (active) setClarifyTitle(active.title);
-  }, [active?.id, active?.stage, active?.title]);
+    setClarifyFollowUp('');
+    setRawLogOpen(false);
+    setRawLogText('');
+    setDiffTicketId(null);
+  }, [active?.id, active?.stage, active?.pmClarifyCount]);
+
+  const loadRawLog = async (ticketId: string) => {
+    if (!ticketId || !workerOnline) return;
+    setRawLogLoading(true);
+    try {
+      const res = await fetch(`/api/execution/logs?ticketId=${encodeURIComponent(ticketId)}&tail=250`);
+      const data = res.ok ? await res.json() : null;
+      setRawLogText(data?.exists && data?.content ? String(data.content) : 'Belum ada file log persisten untuk task ini.');
+    } catch {
+      setRawLogText('Gagal memuat log eksekusi dari backend worker.');
+    } finally {
+      setRawLogLoading(false);
+    }
+  };
 
   const isPreparingThis = Boolean(active && pendingExecTicketId === active.id);
   const isRunningThis = Boolean(active && execution?.status === 'running' && execution.runningTicketId === active.id);
@@ -173,11 +208,21 @@ export default function SimPanel({
       ((execution?.status === 'running' && execution.runningTicketId && execution.runningTicketId !== active.id) ||
         (pendingExecTicketId && pendingExecTicketId !== active.id)),
   );
-  const showExecPanel = Boolean(
+  const hasMatchedCompletedExec = Boolean(
     active &&
       execution &&
-      (isRunningThis || (execution.lastTicketId === active.id && (execution.lastMessage || (execution.feed && execution.feed.length > 0)))),
+      execution.lastTicketId === active.id &&
+      (active.stage !== 'intake_pm' || execution.status === 'error') &&
+      Boolean(execution.lastMessage || (execution.feed && execution.feed.length > 0)),
   );
+  const showExecPanel = Boolean(active && (isPreparingThis || isRunningThis || hasMatchedCompletedExec));
+  const execBelongsToActive = Boolean(active && execution && (execution.runningTicketId === active.id || (hasMatchedCompletedExec && execution.lastTicketId === active.id)));
+  const chronologicalFeed = execBelongsToActive && execution?.feed ? [...execution.feed].reverse() : [];
+
+  useEffect(() => {
+    if (!termBodyRef.current || !showExecPanel) return;
+    termBodyRef.current.scrollTop = termBodyRef.current.scrollHeight;
+  }, [chronologicalFeed.length, execution?.currentAction, showExecPanel]);
 
   useEffect(() => {
     if (!isRunningThis) return;
@@ -186,9 +231,10 @@ export default function SimPanel({
     return () => window.clearInterval(id);
   }, [isRunningThis]);
 
-  const elapsedSec = execution?.startedAt
-    ? Math.max(0, Math.floor(((isRunningThis ? nowTick : (execution.finishedAt ?? nowTick)) - execution.startedAt) / 1000))
-    : 0;
+  const elapsedSec =
+    execBelongsToActive && execution?.startedAt
+      ? Math.max(0, Math.floor(((isRunningThis ? nowTick : (execution.finishedAt ?? nowTick)) - execution.startedAt) / 1000))
+      : 0;
   const elapsedLabel = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`;
 
   const submit = (e: React.FormEvent) => {
@@ -230,10 +276,22 @@ export default function SimPanel({
             <button type="button" role="tab" aria-selected={tab === 'intake'} onClick={() => setTab('intake')}>
               + Buat Task
             </button>
+            <button type="button" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')}>
+              Skills ({skills.filter((s) => s.enabled).length})
+            </button>
             <button type="button" role="tab" aria-selected={tab === 'knowledge'} onClick={() => setTab('knowledge')}>
-              Knowledge & DB
+              Knowledge
             </button>
           </div>
+
+          {aiLocked && (
+            <div className="ko-sim-gov warn" style={{ margin: '0 0 8px' }}>
+              <div>
+                <b>🔒 Akun Antigravity Belum Login / Sedang Ganti Akun</b>
+                <small>Maintenance PDAM &amp; Cek Anomali tidak dapat dilakukan sampai akun Antigravity berhasil login di Setting AI.</small>
+              </div>
+            </div>
+          )}
 
           {tab === 'intake' && (
             <form className="ko-sim-form" onSubmit={submit}>
@@ -296,8 +354,8 @@ export default function SimPanel({
                   placeholder={appKey === 'akuntansi' ? 'Contoh: Penambahan filter jurnal penutup...' : 'Contoh: Penambahan fitur master stok...'}
                 />
               </label>
-              <button type="submit" className="ko-sim-primary">
-                ✓ Kirim Task ke PM
+              <button type="submit" className="ko-sim-primary" disabled={aiLocked}>
+                {aiLocked ? '🔒 Login Akun Dulu' : '✓ Kirim Task ke PM'}
               </button>
             </form>
           )}
@@ -320,6 +378,13 @@ export default function SimPanel({
                       <span>{active.source === 'whatsapp_amora' ? 'WA → Amora' : 'Amora'}</span>
                       {active.devBranch && <code>{active.devBranch}</code>}
                     </div>
+                    {workerOnline && (active.devBranch || (execBelongsToActive && execution?.repo)) && (
+                      <div className="ko-sim-diff-row">
+                        <button type="button" className="ko-sim-diff-btn" onClick={() => setDiffTicketId(active.id)}>
+                          🔍 Lihat Diff Kode
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {active.requiresDbWrite && (
@@ -336,46 +401,13 @@ export default function SimPanel({
                     </div>
                   )}
 
-                  {active.devBranch && active.stage === 'done' && (
-                    <div className="ko-sim-gov ok">
-                      <div>
-                        <b>Git: <code>{active.devBranch}</code></b>
-                        <small>
-                          {active.mergeStatus === 'merged_prod'
-                            ? 'Merged ke production'
-                            : active.mergeStatus === 'merged_dev'
-                              ? 'Merged ke development'
-                              : 'Siap di-merge manual oleh kita'}
-                        </small>
-                      </div>
-                      <div className="ko-sim-merge-btns">
-                        <button
-                          type="button"
-                          className={active.mergeStatus === 'merged_dev' || active.mergeStatus === 'merged_prod' ? 'is-on' : ''}
-                          disabled={active.mergeStatus === 'merged_dev' || active.mergeStatus === 'merged_prod'}
-                          onClick={() => onMergeBranch('development')}
-                        >
-                          Merge dev
-                        </button>
-                        <button
-                          type="button"
-                          className={active.mergeStatus === 'merged_prod' ? 'is-on ko-sim-primary' : 'ko-sim-primary'}
-                          disabled={active.mergeStatus === 'merged_prod'}
-                          onClick={() => onMergeBranch('production')}
-                        >
-                          Merge prod
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
                   <ol className="ko-sim-steps">
                     {(() => {
                       let stepNo = 0;
                       return visibleSteps.map((st) => {
                         const stIdx = PIPELINE.findIndex((p) => p.stage === st.stage);
-                        const isCur = active.stage === st.stage;
-                        const isDone = active.stage === 'done' || activeIdx > stIdx;
+                        const isCur = active.stage === st.stage && (st.stage !== 'intake_pm' || isPreparingThis || isRunningThis);
+                        const isDone = active.stage === 'done' || active.stage === 'pm_approve' || activeIdx > stIdx;
                         const numLabel = st.isLoop ? '↻' : String(++stepNo);
                         return (
                           <li key={st.stage} className={isCur ? 'cur' : isDone ? 'done' : ''}>
@@ -399,52 +431,131 @@ export default function SimPanel({
                       <div>
                         <b>⚠ Dikembalikan AI PM untuk Diperjelas</b>
                         <small>{active.pmNotes[active.pmNotes.length - 1] ?? 'Deskripsi task belum cukup jelas untuk dikerjakan.'}</small>
+                        <small>
+                          Prompt sebelumnya: <b>“{active.originalTitle || active.title}”</b>
+                        </small>
+                        {active.clarifications && active.clarifications.length > 0 && (
+                          <small>
+                            Klarifikasi sebelumnya:{' '}
+                            {active.clarifications.map((c, idx) => `${idx + 1}) ${c.answer}`).join(' · ')}
+                          </small>
+                        )}
                       </div>
                       <textarea
                         rows={2}
-                        value={clarifyTitle}
-                        onChange={(e) => setClarifyTitle(e.target.value)}
-                        placeholder="Lengkapi / perbaiki instruksi task..."
+                        value={clarifyFollowUp}
+                        onChange={(e) => setClarifyFollowUp(e.target.value)}
+                        placeholder="Tulis lanjutan prompt / jawaban pertanyaan PM (otomatis digabung dengan prompt sebelumnya)..."
                       />
+                      {clarifyFollowUp.trim() && (
+                        <small>
+                          Prompt gabungan ke AI:{' '}
+                          <i>
+                            “
+                            {buildMergedClarifiedTitle(active.originalTitle || active.title, [
+                              ...(active.clarifications?.map((c) => c.answer) ?? []),
+                              clarifyFollowUp.trim(),
+                            ])}
+                            ”
+                          </i>
+                        </small>
+                      )}
                       <button
                         type="button"
                         className="ko-sim-primary"
-                        disabled={!clarifyTitle.trim() || isBusyOther || isPreparingThis}
-                        onClick={() => onClarifyTicket(active.id, clarifyTitle)}
+                        disabled={aiLocked || !clarifyFollowUp.trim() || isBusyOther || isPreparingThis}
+                        onClick={() => onClarifyTicket(active.id, clarifyFollowUp.trim())}
                       >
-                        {isPreparingThis ? '⏳ Menuju Meja & Diam…' : '✓ Perbaiki & Eksekusi Ulang'}
+                        {aiLocked ? '🔒 Login Akun Dulu' : isPreparingThis ? '⏳ Menuju Meja & Diam…' : '✓ Lanjutkan & Eksekusi Ulang'}
                       </button>
                     </div>
                   )}
 
-                  {showExecPanel && execution && (
-                    <div className={`ko-sim-exec-panel ${execution.status}`}>
+                  {showExecPanel && (
+                    <div className={`ko-sim-exec-panel ${isPreparingThis && !isRunningThis ? 'running' : (execution?.status ?? 'idle')}`}>
                       <div className="ko-sim-exec-head">
                         <div className="ko-sim-exec-title">
-                          {execution.status === 'running' ? <span className="ko-sim-spinner" aria-hidden="true" /> : <span>{execution.status === 'error' ? '⚠' : '✅'}</span>}
+                          {isPreparingThis || isRunningThis ? (
+                            <span className="ko-sim-spinner" aria-hidden="true" />
+                          ) : (
+                            <span>{execution?.status === 'error' ? '⚠' : '✅'}</span>
+                          )}
                           <b>
-                            {execution.status === 'running'
-                              ? 'AI Sedang Memproses Langkah'
-                              : execution.status === 'error'
-                                ? 'Eksekusi Terkendala'
-                                : 'Eksekusi AI Selesai'}
+                            {isPreparingThis && !isRunningThis
+                              ? 'Menyiapkan Eksekusi AI...'
+                              : isRunningThis
+                                ? 'Terminal / Chat AI Live'
+                                : execution?.status === 'error'
+                                  ? 'Eksekusi AI Terkendala'
+                                  : 'Eksekusi AI Selesai'}
                           </b>
                         </div>
                         <div className="ko-sim-exec-badges">
-                          {execution.startedAt && <span className="ko-sim-badge">{elapsedLabel}</span>}
-                          {execution.conversationId && <span className="ko-sim-badge">#{execution.conversationId.slice(0, 6)}</span>}
+                          {isRunningThis && execution?.pid && <span className="ko-sim-badge">PID {execution.pid}</span>}
+                          {execBelongsToActive && execution?.startedAt && <span className="ko-sim-badge">{elapsedLabel}</span>}
+                          {execBelongsToActive && execution?.conversationId && (
+                            <span className="ko-sim-badge">#{execution.conversationId.slice(0, 6)}</span>
+                          )}
                         </div>
                       </div>
 
-                      {(execution.currentAction || execution.lastMessage) && (
-                        <p className="ko-sim-exec-now">{execution.currentAction || execution.lastMessage}</p>
-                      )}
+                      <div className="ko-sim-term-body" ref={termBodyRef} role="log" aria-live="polite">
+                        {isPreparingThis && !isRunningThis ? (
+                          <div className="ko-term-line info">
+                            <div className="ko-term-meta">
+                              <span className="ko-term-who">🚶 Persiapan Actor ({active.id})</span>
+                              <time>Sekarang</time>
+                            </div>
+                            <div className="ko-term-text">
+                              Actor sedang berjalan menuju meja &amp; bersiap sejenak sebelum sesi AI dimulai.
+                            </div>
+                          </div>
+                        ) : chronologicalFeed.length > 0 ? (
+                          chronologicalFeed.map((item) => {
+                            const roleKind = item.kind || 'info';
+                            return (
+                              <div key={item.id} className={`ko-term-line ${roleKind}`}>
+                                <div className="ko-term-meta">
+                                  <span className="ko-term-who">
+                                    {item.icon} {item.title}
+                                  </span>
+                                  <time>{item.time}</time>
+                                </div>
+                                {item.detail && (
+                                  <div className={roleKind === 'cmd' || roleKind === 'tool' ? 'ko-term-code' : 'ko-term-text'}>
+                                    {item.detail}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          execBelongsToActive &&
+                          (execution?.currentAction || execution?.lastMessage) && (
+                            <div className="ko-term-line info">
+                              <div className="ko-term-text">{execution.currentAction || execution.lastMessage}</div>
+                            </div>
+                          )
+                        )}
+                        {(isPreparingThis || isRunningThis) && (
+                          <div className="ko-term-cursor">
+                            <span>&gt;</span>{' '}
+                            {isPreparingThis && !isRunningThis
+                              ? 'Menunggu actor tiba & siap di meja...'
+                              : execution?.currentAction || 'AI sedang mengeksekusi task...'}
+                            <i aria-hidden="true" />
+                          </div>
+                        )}
+                      </div>
 
-                      {execution.repo && (
+                      {execBelongsToActive && execution?.repo && (
                         <div className="ko-sim-repo-box">
                           <div className="ko-sim-repo-row">
-                            <span>Repo Target: <code>{activeApp.nama}</code></span>
-                            <span>Branch: <code>{execution.repo.branch}</code></span>
+                            <span>Repo: <code>{activeApp.nama}</code></span>
+                            <span>
+                              {execution.repo.workspaceMode === 'worktree' ? 'Worktree' : 'Branch'}:{' '}
+                              <code>{execution.repo.branch}</code>
+                            </span>
                           </div>
                           {execution.repo.dirtyFiles.length > 0 ? (
                             <div className="ko-sim-repo-files">
@@ -453,24 +564,35 @@ export default function SimPanel({
                               ))}
                             </div>
                           ) : (
-                            execution.repo.lastCommit && <small>Commit terakhir: {execution.repo.lastCommit}</small>
+                            execution.repo.lastCommit && <small>Commit: {execution.repo.lastCommit}</small>
                           )}
                         </div>
                       )}
 
-                      {execution.feed && execution.feed.length > 0 && (
-                        <ul className="ko-sim-exec-feed">
-                          {execution.feed.slice(0, 8).map((item) => (
-                            <li key={item.id} className={item.kind}>
-                              <span className="ko-sim-feed-ico">{item.icon}</span>
-                              <div>
-                                <b>{item.title}</b>
-                                {item.detail && <small>{item.detail}</small>}
-                              </div>
-                              <time>{item.time}</time>
-                            </li>
-                          ))}
-                        </ul>
+                      {workerOnline && execBelongsToActive && (
+                        <div className="ko-sim-raw-wrap">
+                          <div className="ko-sim-raw-bar">
+                            <button
+                              type="button"
+                              className="ko-sim-raw-toggle"
+                              onClick={() => {
+                                const next = !rawLogOpen;
+                                setRawLogOpen(next);
+                                if (next) loadRawLog(active.id);
+                              }}
+                            >
+                              {rawLogOpen ? '▾ Sembunyikan Log Persisten' : '📜 Lihat Log Persisten Lengkap'}
+                            </button>
+                            {rawLogOpen && (
+                              <button type="button" className="ko-sim-raw-toggle" disabled={rawLogLoading} onClick={() => loadRawLog(active.id)}>
+                                {rawLogLoading ? '⏳' : '↻ Muat Ulang'}
+                              </button>
+                            )}
+                          </div>
+                          {rawLogOpen && (
+                            <pre className="ko-sim-raw-log">{rawLogLoading && !rawLogText ? 'Memuat log...' : rawLogText}</pre>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -484,19 +606,21 @@ export default function SimPanel({
                       <button
                         type="button"
                         className="ko-sim-primary"
-                        disabled={active.stage === 'done' || active.stage === 'pm_clarify' || isBusyOther || isPreparingThis}
+                        disabled={aiLocked || active.stage === 'done' || active.stage === 'pm_clarify' || isBusyOther || isPreparingThis}
                         onClick={() => onExecuteTicket(active.id)}
                       >
-                        {active.stage === 'done'
-                          ? '✓ Selesai Dieksekusi'
-                          : isPreparingThis
-                            ? '⏳ Menuju Meja & Diam…'
-                            : isBusyOther
-                              ? `⏳ Antri (${pendingExecTicketId || execution?.runningTicketId} berjalan)`
-                              : '▶ Eksekusi'}
+                        {aiLocked
+                          ? '🔒 Login Akun Dulu'
+                          : active.stage === 'done'
+                            ? '✓ Selesai Dieksekusi'
+                            : isPreparingThis
+                              ? '⏳ Menuju Meja & Diam…'
+                              : isBusyOther
+                                ? `⏳ Antri (${pendingExecTicketId || execution?.runningTicketId} berjalan)`
+                                : '▶ Eksekusi'}
                       </button>
                     )}
-                    <button type="button" className="anm" onClick={() => onTriggerAnomali(active.appKey)}>
+                    <button type="button" className="anm" disabled={aiLocked} onClick={() => onTriggerAnomali(active.appKey)}>
                       🔍 Cek Anomali 09:00
                     </button>
                   </div>
@@ -508,10 +632,10 @@ export default function SimPanel({
                         ? 'Merged ke production'
                         : active.mergeStatus === 'merged_dev'
                           ? 'Merged ke development'
-                          : 'Menunggu merge manual';
+                          : 'Selesai';
                     return (
                       <div className="ko-sim-report">
-                        <div className="ko-sim-card-top">
+                        <div className="ko-sim-card-top ko-rep-top">
                           <b>📝 Laporan Selesai · {active.id}</b>
                           <span className="ko-sim-badge ok">
                             {active.reworkCount === 0 ? 'Lolos QA' : `${active.reworkCount}x Revisi QA`}
@@ -554,24 +678,50 @@ export default function SimPanel({
                             </ul>
                           </div>
                         )}
+
+                        <button
+                          type="button"
+                          className="ko-rep-print-btn"
+                          onClick={() =>
+                            printTechnicalReport({
+                              ticket: active,
+                              app: activeApp,
+                              rep,
+                              logs: activeTaskLogs,
+                              execution,
+                            })
+                          }
+                        >
+                          🖨 Cetak Laporan Lengkap
+                        </button>
                       </div>
                     );
                   })()}
                   <div className="ko-sim-logs">
                     <div className="ko-sim-logs-head">
-                      <b>Log Aktivitas ({floorTitle})</b>
-                      <span>{scopedLogs.length} catatan</span>
+                      <b>Log Aktivitas · {active.id}</b>
+                      <span>{chronologicalTaskLogs.length} catatan</span>
                     </div>
                     <ul>
-                      {scopedLogs.length > 0 ? (
-                        scopedLogs.slice(0, 8).map((l) => (
-                          <li key={l.id} className={l.kind}>
-                            <small>[{l.time} · Tahap {l.stepNo}]</small> {l.message}
-                          </li>
-                        ))
+                      {chronologicalTaskLogs.length > 0 ? (
+                        chronologicalTaskLogs.map((l) => {
+                          const fromLbl = OWNER_LABEL[l.from] ?? l.from;
+                          const toLbl = OWNER_LABEL[l.to] ?? l.to;
+                          const actorFlow = fromLbl === toLbl ? fromLbl : `${fromLbl} → ${toLbl}`;
+                          return (
+                            <li key={l.id} className={l.kind}>
+                              <div className="ko-log-meta">
+                                <span className="ko-log-step">{formatLogStepBadge(l.stepNo)}</span>
+                                <span className="ko-log-actor">{actorFlow}</span>
+                                <time>{l.time} WIB</time>
+                              </div>
+                              <p>{l.message}</p>
+                            </li>
+                          );
+                        })
                       ) : (
                         <li className="info">
-                          <small>[Siaga]</small> Belum ada aktivitas untuk {floorTitle}.
+                          <p>Belum ada catatan aktivitas untuk {active.id}.</p>
                         </li>
                       )}
                     </ul>
@@ -589,16 +739,29 @@ export default function SimPanel({
                       : `Tambahkan task baru ${floorTitle} lewat tab + Buat Task, atau jalankan audit anomali 09:00.`}
                   </p>
                   <div className="ko-sim-ctrls">
-                    <button type="button" className="ko-sim-primary" onClick={() => setTab('intake')}>
+                    <button type="button" className="ko-sim-primary" disabled={aiLocked} onClick={() => setTab('intake')}>
                       + Buat Task Baru
                     </button>
-                    <button type="button" className="anm" onClick={() => onTriggerAnomali(activeFloor === 2 ? 'akuntansi' : 'inventori')}>
+                    <button type="button" className="anm" disabled={aiLocked} onClick={() => onTriggerAnomali(activeFloor === 2 ? 'akuntansi' : 'inventori')}>
                       🔍 Cek Anomali 09:00
                     </button>
                   </div>
                 </div>
               )}
             </div>
+          )}
+
+          {tab === 'skills' && (
+            <SkillsTab
+              skills={skills}
+              workerOnline={workerOnline}
+              busy={skillsBusy}
+              notice={skillsNotice}
+              onRefresh={() => onRefreshSkills?.()}
+              onSaveSkill={(payload, isEdit) => (onSaveSkill ? onSaveSkill(payload, isEdit) : false)}
+              onToggleSkill={(id, enabled) => onToggleSkill?.(id, enabled)}
+              onDeleteSkill={(id) => onDeleteSkill?.(id)}
+            />
           )}
 
           {tab === 'knowledge' && (
@@ -617,61 +780,16 @@ export default function SimPanel({
                   )}
                   <span>Amora API: <b>{integrations?.amora.configured ? 'Terhubung' : 'Belum diisi (pakai + Buat Task)'}</b></span>
                   <span>
-                    Standar Tim (antigravity-team):{' '}
-                    <b>
-                      {teamStandards?.available || integrations?.teamStandards?.available
-                        ? `Aktif di Prompt (${teamStandards?.rules.length ?? integrations?.teamStandards?.rulesCount ?? 0} rules, ${teamStandards?.skills.length ?? integrations?.teamStandards?.skillsCount ?? 0} skills)`
-                        : 'Belum terdeteksi'}
-                    </b>
+                    Custom Skills: <b>{skills.filter((s) => s.enabled).length} aktif</b> ({skills.length} tersimpan di <code>skills/</code>)
                   </span>
                 </div>
                 {onSyncAmora && (
-                  <button type="button" className="ko-sim-primary" onClick={onSyncAmora}>
+                  <button type="button" className="ko-sim-primary" disabled={aiLocked} onClick={onSyncAmora}>
                     ↻ Sync Task Amora
                   </button>
                 )}
                 {syncNotice && <small className="ko-sim-notice">{syncNotice}</small>}
               </div>
-
-              {teamStandards?.available && (
-                <div className="ko-sim-card">
-                  <div className="ko-sim-card-top">
-                    <b>Standar Eksekusi Agen · antigravity-team</b>
-                    <span className="ko-sim-badge ok">Aktif di Prompt</span>
-                  </div>
-                  <p>
-                    Seluruh prompt eksekusi AI Antigravity (PM, Developer, Tester, Technical Writer) otomatis memuat aturan &amp; skill dari folder <code>antigravity-team</code>.
-                  </p>
-                  <div className="ko-sim-meta-row">
-                    <code>{teamStandards.rules.length} rules</code>
-                    <code>{teamStandards.skills.length} skills</code>
-                    <code>{teamStandards.roles.length} roles</code>
-                    <code>{teamStandards.standards.length} standards</code>
-                  </div>
-                  <div className="ko-sim-kb-grid">
-                    <div>
-                      <b>Rules Terintegrasi</b>
-                      <ul>
-                        {teamStandards.rules.map((r) => (
-                          <li key={r.id}><code>{r.id}</code></li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div>
-                      <b>Skills Teknis</b>
-                      <ul>
-                        {teamStandards.skills.map((s) => (
-                          <li key={s.id}><code>{s.id}</code></li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                  <details className="ko-sim-details">
-                    <summary>Lihat ringkasan standar antigravity-team</summary>
-                    <pre className="ko-sim-md">{teamStandards.digestText}</pre>
-                  </details>
-                </div>
-              )}
 
               {floorApps.map((app) => {
                 const liveDoc = knowledgeDocs.find((d) => d.appKey === app.key);
@@ -721,7 +839,14 @@ export default function SimPanel({
         </section>
   ) : null;
 
-  if (hideToggle) return card;
+  if (hideToggle) {
+    return (
+      <>
+        {card}
+        <DiffModal ticketId={diffTicketId} onClose={() => setDiffTicketId(null)} onStateSync={onSyncState} />
+      </>
+    );
+  }
 
   return (
     <div className="ko-sim-wrap">
@@ -731,6 +856,7 @@ export default function SimPanel({
         {active && active.stage !== 'done' && <small>{active.id} · {STAGE_INFO[active.stage].title}</small>}
       </button>
       {card}
+      <DiffModal ticketId={diffTicketId} onClose={() => setDiffTicketId(null)} onStateSync={onSyncState} />
     </div>
   );
 }

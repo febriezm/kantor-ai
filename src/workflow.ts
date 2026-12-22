@@ -40,6 +40,12 @@ export interface AppCatalogItem {
   ringkasanKnowledge: string;
 }
 
+export interface TicketClarification {
+  question: string;
+  answer: string;
+  at: string;
+}
+
 export interface MaintenanceTicket {
   id: string;
   source: TicketSource;
@@ -47,6 +53,8 @@ export interface MaintenanceTicket {
   appKey: string;
   kind: TicketKind;
   title: string;
+  originalTitle?: string;
+  clarifications?: TicketClarification[];
   reporter: string;
   stage: WorkflowStage;
   pmClarifyCount: number;
@@ -64,8 +72,16 @@ export interface MaintenanceTicket {
   createdAt: string;
 }
 
+export function buildMergedClarifiedTitle(baseTitle: string, answers: readonly string[]): string {
+  const base = baseTitle.trim();
+  const clean = answers.map((a) => a.trim()).filter(Boolean);
+  if (clean.length === 0) return base;
+  return `${base} — Klarifikasi: ${clean.join('; ')}`;
+}
+
 export interface WorkflowLog {
   id: string;
+  ticketId?: string;
   time: string;
   stepNo: string;
   from: string;
@@ -306,33 +322,55 @@ export function createTicket(
     enabled: true,
     started: true,
     seq: state.seq + 1,
-    activeTicketId: id,
+    activeTicketId: null,
     tickets: [ticket, ...state.tickets],
     logs: [
       {
         id: `log-${Date.now()}-${state.seq}`,
+        ticketId: id,
         time,
         stepNo: '1',
         from: pmActor,
         to: pmActor,
-        message: `${id} masuk ke daftar tiket Amora (${input.pdam} · ${app.nama}) untuk dianalisis PM: "${title}".`,
+        message: `${id} masuk ke antrian Mission Board (${input.pdam} · ${app.nama}): "${title}". Pilih task & klik Eksekusi untuk memulai.`,
         kind: 'info' as const,
       },
       ...state.logs,
-    ].slice(0, 30),
-    handoff: { from: pmActor, to: pmActor, color: COLOR_MAP[pmActor] ?? COLOR_MAP.pm!, label: `${id}: Analisis PM`, ts: Date.now() },
+    ].slice(0, 60),
+    handoff: null,
   };
 }
 
 export function clarifyTicket(
   state: WorkflowSimState,
-  input: { ticketId?: string; title?: string; time?: string },
+  input: { ticketId?: string; title?: string; clarification?: string; time?: string },
 ): WorkflowSimState {
   const targetId = input.ticketId ?? state.activeTicketId;
   const cur = state.tickets.find((t) => t.id === targetId);
   if (!cur) return state;
-  const nextTitle = input.title?.trim() || cur.title;
   const time = input.time ?? cur.createdAt;
+  const baseTitle = cur.originalTitle?.trim() || cur.title;
+  const prevClarifications = cur.clarifications ?? [];
+  const lastQuestion = cur.pmNotes[cur.pmNotes.length - 1] ?? '';
+  const followUp = input.clarification?.trim() ?? '';
+
+  let nextClarifications = prevClarifications;
+  let nextTitle = cur.title;
+
+  if (followUp) {
+    nextClarifications = [...prevClarifications, { question: lastQuestion, answer: followUp, at: time }];
+    nextTitle = buildMergedClarifiedTitle(
+      baseTitle,
+      nextClarifications.map((c) => c.answer),
+    );
+  } else if (input.title?.trim()) {
+    const edited = input.title.trim();
+    nextTitle = edited;
+    if (edited !== cur.title) {
+      nextClarifications = [...prevClarifications, { question: lastQuestion, answer: edited, at: time }];
+    }
+  }
+
   const pmActor = roleKeyForApp('pm', cur.appKey);
   return {
     ...state,
@@ -340,20 +378,32 @@ export function clarifyTicket(
     started: true,
     activeTicketId: cur.id,
     tickets: state.tickets.map((t) =>
-      t.id === cur.id ? { ...t, title: nextTitle, stage: 'intake_pm', forcePmReject: false } : t,
+      t.id === cur.id
+        ? {
+            ...t,
+            originalTitle: baseTitle,
+            title: nextTitle,
+            clarifications: nextClarifications,
+            stage: 'intake_pm',
+            forcePmReject: false,
+          }
+        : t,
     ),
     logs: [
       {
         id: `log-clarify-${Date.now()}-${state.logs.length + 1}`,
+        ticketId: cur.id,
         time,
         stepNo: '1',
         from: pmActor,
         to: pmActor,
-        message: `Task ${cur.id} diperbaiki/diperjelas user ("${nextTitle}") & dikirim ulang ke PM.`,
+        message: followUp
+          ? `Klarifikasi lanjutan ${cur.id} ("${followUp}") digabung dengan prompt sebelumnya & dikirim ulang ke PM.`
+          : `Task ${cur.id} diperbaiki/diperjelas user ("${nextTitle}") & dikirim ulang ke PM.`,
         kind: 'info' as const,
       },
       ...state.logs,
-    ].slice(0, 30),
+    ].slice(0, 60),
     handoff: { from: pmActor, to: pmActor, color: COLOR_MAP[pmActor] ?? COLOR_MAP.pm!, label: `${cur.id}: Analisis Ulang PM`, ts: Date.now() },
   };
 }
@@ -381,37 +431,47 @@ export function confirmDbAdjusted(state: WorkflowSimState, note?: string, time =
     logs: [
       {
         id: `log-db-${state.logs.length + 1}`,
+        ticketId: cur.id,
         time,
-        stepNo: '5b',
+        stepNo: '3b',
         from: roleKeyForApp('pm', cur.appKey),
         to: roleKeyForApp('developer', cur.appKey),
         message: msg,
         kind: 'success' as const,
       },
       ...state.logs,
-    ].slice(0, 30),
+    ].slice(0, 60),
   };
 }
 
-export function mergeTicketBranch(state: WorkflowSimState, branch: 'development' | 'production', time = '16:00'): WorkflowSimState {
-  const cur = state.tickets.find((t) => t.id === state.activeTicketId);
-  if (!cur || !cur.devBranch) return state;
+export function mergeTicketBranch(
+  state: WorkflowSimState,
+  branch: 'development' | 'production',
+  time = '16:00',
+  ticketId?: string,
+  fallbackBranch?: string,
+): WorkflowSimState {
+  const targetId = ticketId || state.activeTicketId;
+  const cur = state.tickets.find((t) => t.id === targetId);
+  const resolvedBranch = cur?.devBranch || fallbackBranch;
+  if (!cur || !resolvedBranch) return state;
   const mergeStatus: MergeStatus = branch === 'production' ? 'merged_prod' : 'merged_dev';
   return {
     ...state,
-    tickets: state.tickets.map((t) => (t.id === cur.id ? { ...t, mergeStatus } : t)),
+    tickets: state.tickets.map((t) => (t.id === cur.id ? { ...t, devBranch: resolvedBranch, mergeStatus } : t)),
     logs: [
       {
         id: `log-merge-${state.logs.length + 1}`,
+        ticketId: cur.id,
         time,
         stepNo: 'Git',
         from: roleKeyForApp('developer', cur.appKey),
         to: roleKeyForApp('pm', cur.appKey),
-        message: `Kita melakukan merge branch ${cur.devBranch} ke branch ${branch} untuk ${cur.id}.`,
+        message: `Kita melakukan merge branch ${resolvedBranch} ke branch ${branch} untuk ${cur.id}.`,
         kind: 'success' as const,
       },
       ...state.logs,
-    ].slice(0, 30),
+    ].slice(0, 60),
   };
 }
 
@@ -496,7 +556,7 @@ export function advanceSimulation(
     logMsg = `Klarifikasi ${cur.id} dari Amora diterima ulang; PM siap menganalisis kembali pemahaman task.`;
   } else if (cur.stage === 'mapping_pm') {
     nextStage = 'dev_work';
-    stepNo = '3–5';
+    stepNo = '3';
     from = 'pm';
     to = 'developer';
     devBranch = devBranch || `${cur.kind === 'request' ? 'feat' : 'fix'}/${cur.id.toLowerCase()}-${cur.appKey}`;
@@ -504,14 +564,14 @@ export function advanceSimulation(
     logMsg = `PM menugaskan Developer pada ${cur.id}. Developer membuat branch baru ${devBranch} & memuat knowledge Git + MCP ${app.mcpDb} (Read-Only DB).`;
   } else if (cur.stage === 'dev_work') {
     if (cur.requiresDbWrite && !cur.dbAdjustedByUser) {
-      stepNo = '5b';
+      stepNo = '3b';
       from = 'developer';
       to = 'pm';
       kind = 'rework';
       logMsg = `Developer hanya bisa Read DB (${app.mcpDb}) pada ${cur.id} — menunggu penyesuaian database oleh kita sebelum lanjut ke Tester QA.`;
     } else {
       nextStage = 'qa_test';
-      stepNo = '6';
+      stepNo = '4';
       from = 'developer';
       to = 'tester';
       logMsg = `Developer selesai perbaikan di branch ${devBranch ?? 'baru'} (${cur.id}) dan menyerahkan ke Tester QA.`;
@@ -524,28 +584,28 @@ export function advanceSimulation(
       forceQaFail = false;
       const note = `Temuan QA #${reworkCount}: validasi edge-case pada ${app.modulUtama[0] ?? app.nama} masih perlu diperbaiki.`;
       qaNotes.push(note);
-      stepNo = '7';
+      stepNo = '4b';
       from = 'tester';
       to = 'developer';
       kind = 'rework';
       logMsg = `Tester mengembalikan ${cur.id} ke Developer (${note})`;
     } else {
       nextStage = 'tech_doc';
-      stepNo = '8';
+      stepNo = '5';
       from = 'tester';
       to = 'techwriter';
       logMsg = `Tester menyatakan ${cur.id} lolos tanpa catatan & memerintahkan Technical Writer menyusun laporan.`;
     }
   } else if (cur.stage === 'qa_rework') {
     if (cur.requiresDbWrite && !cur.dbAdjustedByUser) {
-      stepNo = '5b';
+      stepNo = '3b';
       from = 'developer';
       to = 'pm';
       kind = 'rework';
       logMsg = `Revisi ${cur.id} menyentuh database (${app.mcpDb}, Read-Only Dev) — tunggu penyesuaian DB oleh kita.`;
     } else {
       nextStage = 'qa_test';
-      stepNo = '6';
+      stepNo = '4';
       from = 'developer';
       to = 'tester';
       logMsg = `Developer menyelesaikan perbaikan revisi #${cur.reworkCount} di branch ${devBranch ?? 'baru'} (${cur.id}) dan mengirim ulang ke Tester.`;
@@ -555,19 +615,19 @@ export function advanceSimulation(
     reportSummary =
       opts?.summary?.trim() ||
       `Laporan Selesai ${cur.id}: Perbaikan ${cur.kind.toUpperCase()} "${cur.title}" (${cur.pdam} - ${app.nama}, branch ${devBranch ?? '-'}) lolos QA (${reworkCount}x revisi) & terdokumentasi di ${app.knowledgeFile}.`;
-    stepNo = '8';
+    stepNo = '5';
     from = 'techwriter';
     to = 'pm';
     kind = 'success';
-    logMsg = `Technical Writer melaporkan ${cur.id} selesai & sesuai beserta dokumen laporan ke PM.`;
+    logMsg = `Technical Writer menyelesaikan dokumentasi & laporan ${cur.id} ke PM.`;
   } else if (cur.stage === 'pm_approve') {
     nextStage = 'done';
     mergeStatus = 'ready_for_merge';
-    stepNo = '9';
+    stepNo = 'Selesai';
     from = 'pm';
     to = 'pm';
     kind = 'success';
-    logMsg = `PM menyetujui ${cur.id}. Branch ${devBranch ?? 'baru'} siap di-merge manual oleh kita ke development / production.`;
+    logMsg = `Task ${cur.id} (${app.nama} · branch ${devBranch ?? 'baru'}) selesai diproses sesuai laporan Technical Writer.`;
   }
 
   const updated: MaintenanceTicket = {
@@ -593,7 +653,8 @@ export function advanceSimulation(
     tickets,
     logs: [
       {
-        id: `log-${state.logs.length + 1}-${nextStage}`,
+        id: `log-${Date.now()}-${state.logs.length + 1}-${nextStage}`,
+        ticketId: cur.id,
         time,
         stepNo,
         from: mappedFrom,
@@ -602,7 +663,7 @@ export function advanceSimulation(
         kind,
       },
       ...state.logs,
-    ].slice(0, 30),
+    ].slice(0, 60),
     handoff: { from: mappedFrom, to: mappedTo, color: COLOR_MAP[mappedFrom] ?? '#3a86ff', label: `${cur.id} · Step ${stepNo}`, ts: Date.now() },
   };
 }
@@ -696,7 +757,7 @@ export function applyWorkflowToDesks(
   state: WorkflowSimState,
   preserveSchedule = false,
   nowMs = Date.now(),
-  deskOpts?: { phases?: Record<string, ActorDeskPhase>; preparingActors?: readonly string[] },
+  deskOpts?: { phases?: Record<string, ActorDeskPhase>; preparingActors?: readonly string[]; executingTicketId?: string | null },
 ): DeskState[] {
   if (preserveSchedule) return [...baseDesks];
 
@@ -743,9 +804,10 @@ export function applyWorkflowToDesks(
       urgent: [],
     });
 
-  const active = state.tickets.find((t) => t.id === state.activeTicketId) ?? state.tickets[0] ?? null;
+  const active = state.activeTicketId ? (state.tickets.find((t) => t.id === state.activeTicketId) ?? null) : null;
+  const executingTicketId = deskOpts?.executingTicketId ?? null;
 
-  // Tiap actor di Lt. 1 (Inventori) & Lt. 2 (Akuntansi) otomatis menuju mejanya bila ada task/anomali aplikasinya, dan santai setelah selesai.
+  // Tiap actor di Lt. 1 & Lt. 2 hanya bekerja setelah task dipilih dan tombol Eksekusi dijalankan (intake_pm antrian tetap santai).
   return baseDesks.map((d) => {
     const actorApp = d.desk.appKey;
     const key = baseRoleKey(d.desk.key);
@@ -760,9 +822,14 @@ export function applyWorkflowToDesks(
       state.handoff?.to === roleKeyForApp('pm', actorApp) &&
       Math.abs(nowMs - state.handoff.ts) < 6000;
 
+    const isTicketWorkStarted = (t: MaintenanceTicket) =>
+      t.stage !== 'intake_pm' || t.id === executingTicketId || preparingSet.has(roleKeyForApp(STAGE_INFO[t.stage].owner, actorApp));
+
     const ticketForRole = (roleKey: string): MaintenanceTicket | null => {
-      if (activeForApp && activeForApp.stage !== 'done' && STAGE_INFO[activeForApp.stage].owner === roleKey) return activeForApp;
-      return openTickets.find((t) => STAGE_INFO[t.stage].owner === roleKey) ?? null;
+      if (activeForApp && activeForApp.stage !== 'done' && STAGE_INFO[activeForApp.stage].owner === roleKey && isTicketWorkStarted(activeForApp)) {
+        return activeForApp;
+      }
+      return openTickets.find((t) => STAGE_INFO[t.stage].owner === roleKey && isTicketWorkStarted(t)) ?? null;
     };
 
     if (key === 'anomali') {

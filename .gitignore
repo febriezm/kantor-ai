@@ -4,3 +4,6 @@ dist
 .env
 server/state.json
 server/ai-settings.json
+server/logs
+server/*.db*
+server/.aurora-master.key

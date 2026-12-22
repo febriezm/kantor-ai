@@ -90,29 +90,74 @@ export function lapseAt(t: number): { time: string; act: number; title: string; 
 
 /* ---------- agen santai: ngopi di dapur, lihat papan, ngobrol di sofa, ibadah ---------- */
 
-export type IdleSpot = 'meja' | 'papan' | 'kopi' | 'sofa' | 'ibadah' | 'rooftop' | 'lounge' | 'pantry';
+export type IdleSpot =
+  | 'meja'
+  | 'papan'
+  | 'kopi'
+  | 'sofa'
+  | 'ibadah'
+  | 'server'
+  | 'rooftop'
+  | 'lounge'
+  | 'pantry'
+  | 'arsip'
+  | 'rapat';
 export const IDLE_LABEL: Record<IdleSpot, string> = {
   meja: 'siap menerima perintah',
   papan: 'lihat Mission Board',
   kopi: 'ngopi di dapur',
   sofa: 'main PS5 & santai',
   ibadah: 'wudhu & sholat di mushola',
+  server: 'cek rak di ruang server',
   rooftop: 'nyantai di rooftop cafe',
   lounge: 'santai & diskusi di lounge',
   pantry: 'seduh kopi di pantry',
+  arsip: 'cek berkas di ruang arsip',
+  rapat: 'rapat tim di ruang rapat',
 };
-const SPOTS: readonly IdleSpot[] = ['papan', 'kopi', 'sofa', 'ibadah'];
-const SPOTS_F2: readonly IdleSpot[] = ['papan', 'pantry', 'lounge', 'rooftop'];
+
+// Rotasi santai Lt.1 & Lt.2 per role: putaran 0 langsung menampilkan aktivitas Ruang Server (Lt.1) & Ruang Arsip (Lt.2),
+// diikuti putaran berikutnya, lalu setiap detik 32..48 dalam siklus 48s seluruh tim rapat bersama di Ruang Rapat.
+const ROTATION_F1: Record<string, readonly IdleSpot[]> = {
+  pm: ['kopi', 'papan', 'sofa', 'ibadah'],
+  anomali: ['server', 'ibadah', 'kopi', 'papan'],
+  developer: ['server', 'sofa', 'papan', 'kopi'],
+  tester: ['sofa', 'server', 'ibadah', 'kopi'],
+  techwriter: ['ibadah', 'kopi', 'papan', 'sofa'],
+};
+const ROTATION_F2: Record<string, readonly IdleSpot[]> = {
+  pm_ak: ['rooftop', 'arsip', 'lounge', 'papan'],
+  anomali_ak: ['arsip', 'lounge', 'pantry', 'rooftop'],
+  developer_ak: ['lounge', 'rooftop', 'pantry', 'papan'],
+  tester_ak: ['pantry', 'arsip', 'rooftop', 'lounge'],
+  techwriter_ak: ['arsip', 'pantry', 'rooftop', 'papan'],
+};
+const FALLBACK_SPOTS_F1: readonly IdleSpot[] = ['papan', 'kopi', 'sofa', 'ibadah'];
+const FALLBACK_SPOTS_F2: readonly IdleSpot[] = ['papan', 'pantry', 'lounge', 'rooftop'];
 
 export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; walking: boolean; cycle: number } {
   const idx = AGEN.findIndex((a) => a.key === key);
   const i = Math.max(0, idx);
-  const spots = idx >= 0 && AGEN[idx]!.lantai === 2 ? SPOTS_F2 : SPOTS;
-  const shifted = t + i * 5.3;
-  const cycle = ((shifted % 16) + 16) % 16;
-  const n = Math.floor(shifted / 16);
-  const spot = spots[(((n + i) % spots.length) + spots.length) % spots.length]!;
+  const isF2 = idx >= 0 && AGEN[idx]!.lantai === 2;
   const ease = (x: number) => x * x * (3 - 2 * x);
+  const g = ((t % 48) + 48) % 48;
+
+  // Jendela detik 32..48: seluruh tim pada masing-masing lantai rapat bersama di Ruang Rapat.
+  if (g >= 32) {
+    const m = g - 32;
+    if (m < 2.4) return { spot: 'rapat', k: ease(m / 2.4), walking: true, cycle: m };
+    if (m < 13.6) return { spot: 'rapat', k: 1, walking: false, cycle: m };
+    return { spot: 'rapat', k: 1 - ease((m - 13.6) / 2.4), walking: true, cycle: m };
+  }
+
+  const block = Math.floor(t / 48) * 2 + (g >= 16 ? 1 : 0);
+  const inRound = g % 16;
+  const stagger = (i % 5) * 0.55;
+  const cycle = inRound - stagger;
+  const spots = (isF2 ? ROTATION_F2[key] ?? FALLBACK_SPOTS_F2 : ROTATION_F1[key] ?? FALLBACK_SPOTS_F1);
+  const spot = spots[((block % spots.length) + spots.length) % spots.length]!;
+
+  if (cycle < 0) return { spot: 'meja', k: 0, walking: false, cycle: 14 };
   if (cycle < 2.2) return { spot, k: ease(cycle / 2.2), walking: true, cycle };
   if (cycle < 10.2) return { spot, k: 1, walking: false, cycle };
   if (cycle < 12.4) return { spot, k: 1 - ease((cycle - 10.2) / 2.2), walking: true, cycle };

@@ -3,10 +3,47 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { findApp } from '../src/workflow.ts';
-import { discoverCandidateModuleFiles, prepareTicketBranch } from './repo-tools.mjs';
-import { buildTeamExecutionPromptSection, readTeamStandardsSummary } from './team-standards.mjs';
+import {
+  discoverCandidateModuleFiles,
+  getWorktreeMode,
+  prepareTicketWorkspace,
+  resolveAppRepoPath,
+  resolveTicketWorkDir,
+} from './repo-tools.mjs';
+import { createSkillsStore } from './skills.mjs';
+import { redactSecrets } from './security.mjs';
+import {
+  buildCleanCliEnv,
+  createOutputDeduper,
+  createSafeLogStreamOps,
+  isPidAlive,
+  killPidTree,
+} from './process-tools.mjs';
 
 const execFileAsync = promisify(execFile);
+
+function readNonNegInt(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+const RATE_LIMIT_RE = /429|rate[\s_-]?limit|quota\s+exceeded|resource_exhausted|too\s+many\s+requests/i;
+
+function isRateLimitError(errMsg) {
+  return RATE_LIMIT_RE.test(String(errMsg || '').trim());
+}
+
+function classifyCliErrorHint(errMsg) {
+  const raw = String(errMsg || '').trim();
+  if (RATE_LIMIT_RE.test(raw)) {
+    return ' (Kuota/rate limit akun Antigravity tercapai — cek Sisa Kuota atau Ganti Akun di Setting AI.)';
+  }
+  if (/401|unauthenticated|not\s+signed\s+in|login\s+required|invalid_grant/i.test(raw)) {
+    return ' (Sesi akun CLI berakhir — silakan login ulang di Setting AI.)';
+  }
+  return '';
+}
 
 function resolveAgyBin() {
   if (process.env.AGY_BIN?.trim()) return process.env.AGY_BIN.trim();
@@ -23,37 +60,65 @@ const hmNow = () => {
 function shortPath(p) {
   if (!p || typeof p !== 'string') return '';
   const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts.length > 2 ? parts.slice(-2).join('/') : parts.join('/');
+  return parts.length > 4 ? parts.slice(-4).join('/') : parts.join('/');
 }
 
-/** Ubah baris event NDJSON `--output-format stream-json` milik `agy` menjadi catatan progres yang mudah dibaca. */
-export function parseAgyStreamLine(line) {
+function summarizeToolCall(toolName, toolArgs = {}, inlineUsage = null) {
+  const lower = String(toolName || '').toLowerCase();
+  const targetFile = shortPath(toolArgs.Path || toolArgs.path || toolArgs.TargetFile || toolArgs.AbsolutePath || toolArgs.file);
+  if (lower.includes('view_file') || lower.includes('read_file')) {
+    const range = toolArgs.StartLine && toolArgs.EndLine ? ` (L${toolArgs.StartLine}-${toolArgs.EndLine})` : '';
+    return { kind: 'tool', usage: inlineUsage, icon: '📄', title: 'Membaca File', detail: `${targetFile || String(toolName)}${range}` };
+  }
+  if (lower.includes('replace_file') || lower.includes('edit_file') || lower.includes('write_to_file') || lower.includes('write_file')) {
+    return { kind: 'tool', usage: inlineUsage, icon: '✏️', title: 'Mengubah File', detail: targetFile || String(toolName) };
+  }
+  if (lower.includes('run_command')) {
+    const cmd = String(toolArgs.CommandLine || toolArgs.command || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    return { kind: 'cmd', usage: inlineUsage, icon: '💻', title: 'Perintah Terminal', detail: cmd ? `$ ${cmd}` : '$ command' };
+  }
+  if (lower.includes('grep') || lower.includes('find') || lower.includes('list_dir')) {
+    const q = toolArgs.Query || toolArgs.Pattern || shortPath(toolArgs.SearchPath || toolArgs.DirectoryPath) || '';
+    return { kind: 'tool', usage: inlineUsage, icon: '🔎', title: 'Menelusuri Repo', detail: String(q).slice(0, 120) || String(toolName) };
+  }
+  if (lower.includes('mcp')) {
+    return { kind: 'tool', usage: inlineUsage, icon: '🗄️', title: 'Query MCP DB', detail: String(toolArgs.tool_name || toolName) };
+  }
+  return { kind: 'tool', usage: inlineUsage, icon: '🛠️', title: `Tool ${toolName}`, detail: targetFile || 'Sedang diproses' };
+}
+
+/** Ubah baris event NDJSON `--output-format stream-json` milik `agy` menjadi daftar event progres chat/terminal. */
+export function parseAgyStreamEvents(line) {
   const trimmed = String(line || '').trim();
-  if (!trimmed || !trimmed.startsWith('{')) return null;
+  if (!trimmed || !trimmed.startsWith('{')) return [];
 
   let ev;
   try {
     ev = JSON.parse(trimmed);
   } catch {
-    return null;
+    return [];
   }
 
   const eventName = ev.event || ev.type || '';
+  const inlineUsage = ev.usage || ev.message?.usage || ev.token_usage || null;
+  const out = [];
 
   if (eventName === 'init') {
-    return {
+    out.push({
       kind: 'init',
       conversationId: ev.conversation_id || null,
+      model: ev.model || null,
       icon: '🔗',
-      title: 'Sesi AI Antigravity Terhubung',
-      detail: `ID sesi ${(ev.conversation_id || '').slice(0, 8)} aktif memproses task.`,
-    };
+      title: 'Sesi AI Terhubung',
+      detail: `ID sesi ${(ev.conversation_id || '').slice(0, 8)} aktif${ev.model ? ` · Model ${ev.model}` : ''}.`,
+    });
+    return out;
   }
 
   if (eventName === 'result' && ev.result) {
     const r = ev.result;
     if (r.status === 'ERROR') {
-      return {
+      out.push({
         kind: 'result_error',
         conversationId: r.conversation_id || null,
         error: r.error || r.finished_reason || 'Eksekusi gagal',
@@ -61,73 +126,87 @@ export function parseAgyStreamLine(line) {
         icon: '⚠',
         title: 'AI Berhenti / Error',
         detail: String(r.error || r.finished_reason || 'Terjadi kendala saat menjalankan AI.'),
-      };
+      });
+    } else {
+      out.push({
+        kind: 'result_ok',
+        conversationId: r.conversation_id || null,
+        response: r.response || '',
+        usage: r.usage || null,
+        icon: '✅',
+        title: 'AI Selesai Memproses Task',
+        detail: `Selesai dalam ${r.num_turns ?? '-'} giliran (${Math.round(r.duration_seconds ?? 0)} dtk).`,
+      });
     }
-    return {
-      kind: 'result_ok',
-      conversationId: r.conversation_id || null,
-      response: r.response || '',
-      usage: r.usage || null,
-      icon: '✅',
-      title: 'AI Selesai Memproses Task',
-      detail: `Selesai dalam ${r.num_turns ?? '-'} giliran (${Math.round(r.duration_seconds ?? 0)} dtk).`,
-    };
+    return out;
   }
 
-  // Tangkap pemanggilan tool (berbagai variasi payload stream-json)
-  const toolName =
+  const topToolName =
     ev.tool_name ||
     ev.toolName ||
     ev.tool_use?.name ||
     ev.tool_call?.name ||
     ev.call?.name ||
     (eventName === 'tool_use' || eventName === 'tool_call' ? ev.name : '');
-  const toolArgs = ev.input || ev.arguments || ev.args || ev.tool_use?.input || ev.tool_call?.arguments || {};
-  const inlineUsage = ev.usage || ev.message?.usage || null;
-
-  if (toolName) {
-    const lower = String(toolName).toLowerCase();
-    const targetFile = shortPath(toolArgs.Path || toolArgs.path || toolArgs.TargetFile || toolArgs.AbsolutePath || toolArgs.file);
-    if (lower.includes('view_file') || lower.includes('read_file')) {
-      return { kind: 'tool', usage: inlineUsage, icon: '📄', title: 'Membaca Kode / Dokumen', detail: targetFile || String(toolName) };
-    }
-    if (lower.includes('replace_file') || lower.includes('edit_file') || lower.includes('write_to_file') || lower.includes('write_file')) {
-      return { kind: 'tool', usage: inlineUsage, icon: '✏️', title: 'Mengubah File Kode', detail: targetFile || String(toolName) };
-    }
-    if (lower.includes('run_command')) {
-      const cmd = String(toolArgs.CommandLine || toolArgs.command || '').slice(0, 80);
-      return { kind: 'tool', usage: inlineUsage, icon: '⚙️', title: 'Menjalankan Perintah', detail: cmd || 'Terminal command' };
-    }
-    if (lower.includes('grep') || lower.includes('find') || lower.includes('list_dir')) {
-      const q = toolArgs.Query || toolArgs.Pattern || shortPath(toolArgs.SearchPath || toolArgs.DirectoryPath) || '';
-      return { kind: 'tool', usage: inlineUsage, icon: '🔎', title: 'Menelusuri Repo', detail: String(q).slice(0, 80) || String(toolName) };
-    }
-    if (lower.includes('mcp')) {
-      return { kind: 'tool', usage: inlineUsage, icon: '🗄️', title: 'Memeriksa Database MCP', detail: String(toolArgs.tool_name || toolName) };
-    }
-    return { kind: 'tool', usage: inlineUsage, icon: '🛠️', title: `Menjalankan ${toolName}`, detail: targetFile || 'Sedang diproses' };
+  const topToolArgs = ev.input || ev.arguments || ev.args || ev.tool_use?.input || ev.tool_call?.arguments || {};
+  if (topToolName) {
+    out.push(summarizeToolCall(topToolName, topToolArgs, inlineUsage));
+    return out;
   }
 
-  // Tangkap teks pesan / progres AI jika ada
-  const textMsg =
-    ev.text ||
-    ev.delta?.text ||
-    ev.message?.text ||
-    (Array.isArray(ev.message?.content) ? ev.message.content.map((c) => c?.text || '').join(' ').trim() : '') ||
-    (typeof ev.content === 'string' ? ev.content : '');
-  if (textMsg && String(textMsg).trim().length > 2) {
-    const clean = String(textMsg).replace(/\s+/g, ' ').trim().slice(0, 140);
-    if (eventName === 'thinking' || ev.thinking) {
-      return { kind: 'thinking', usage: inlineUsage, icon: '💭', title: 'AI Menganalisis', detail: clean };
+  if (Array.isArray(ev.message?.content)) {
+    for (const block of ev.message.content) {
+      if (!block || typeof block !== 'object') continue;
+      if (block.type === 'tool_use' && block.name) {
+        out.push(summarizeToolCall(block.name, block.input || block.arguments || {}, inlineUsage));
+      } else if (block.type === 'thinking' && block.thinking) {
+        const clean = String(block.thinking).replace(/\s+/g, ' ').trim().slice(0, 320);
+        if (clean.length > 2) out.push({ kind: 'thinking', usage: inlineUsage, icon: '💭', title: 'AI Berpikir', detail: clean });
+      } else if (block.type === 'text' && block.text) {
+        const clean = String(block.text).replace(/\s+/g, ' ').trim().slice(0, 420);
+        if (clean.length > 2) out.push({ kind: 'message', usage: inlineUsage, icon: '🤖', title: 'AI Menulis', detail: clean });
+      }
     }
-    return { kind: 'message', usage: inlineUsage, icon: '🤖', title: 'Catatan AI', detail: clean };
+    if (out.length > 0) return out;
+  }
+
+  if (eventName === 'tool_result' || ev.tool_result) {
+    const rawOut = typeof ev.tool_result === 'string' ? ev.tool_result : ev.content || ev.output || '';
+    const clean = String(rawOut).replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (clean.length > 2) {
+      out.push({ kind: 'cmd', usage: inlineUsage, icon: '↳', title: 'Output Tool', detail: clean });
+      return out;
+    }
+  }
+
+  const thinkDelta = ev.delta?.thinking || ev.thinking;
+  if (typeof thinkDelta === 'string' && thinkDelta.trim().length > 2) {
+    out.push({
+      kind: 'thinking',
+      usage: inlineUsage,
+      icon: '💭',
+      title: 'AI Menganalisis',
+      detail: thinkDelta.replace(/\s+/g, ' ').trim().slice(0, 320),
+    });
+    return out;
+  }
+
+  const textMsg = ev.text || ev.delta?.text || ev.message?.text || (typeof ev.content === 'string' ? ev.content : '');
+  if (textMsg && String(textMsg).trim().length > 2) {
+    const clean = String(textMsg).replace(/\s+/g, ' ').trim().slice(0, 420);
+    out.push({ kind: 'message', usage: inlineUsage, icon: '🤖', title: 'Respon AI', detail: clean });
+    return out;
   }
 
   if (inlineUsage) {
-    return { kind: 'usage', usage: inlineUsage, icon: '📊', title: 'Update Token', detail: '' };
+    out.push({ kind: 'usage', usage: inlineUsage, icon: '📊', title: 'Update Token', detail: '' });
   }
+  return out;
+}
 
-  return null;
+/** Kompatibilitas: kembalikan event utama pertama dari baris stream-json. */
+export function parseAgyStreamLine(line) {
+  return parseAgyStreamEvents(line)[0] ?? null;
 }
 
 const LIGHT_UI_RE =
@@ -146,8 +225,14 @@ export function classifyExecutionProfile(ticket, executionSpeed = 'auto') {
 }
 
 /** Bangun argumen & working directory CLI `agy` agar ringan di mode cepat maupun akurat di mode standar. */
-export function buildAgySpawnConfig({ prompt, app, profile = 'full', model = '', teamSummary = null }) {
-  const cwd = app?.repoPath && fs.existsSync(app.repoPath) ? app.repoPath : process.cwd();
+export function buildAgySpawnConfig({ prompt, app, cwdOverride = '', profile = 'full', model = '', skillsDir = null }) {
+  const baseRepoPath = resolveAppRepoPath(app);
+  const cwd =
+    cwdOverride && fs.existsSync(cwdOverride)
+      ? cwdOverride
+      : baseRepoPath && fs.existsSync(baseRepoPath)
+        ? baseRepoPath
+        : process.cwd();
   const args = [
     '-p',
     prompt,
@@ -167,8 +252,8 @@ export function buildAgySpawnConfig({ prompt, app, profile = 'full', model = '',
   } else {
     const effortFull = (process.env.AGY_EFFORT || '').trim();
     if (effortFull) args.push('--effort', effortFull);
-    if (teamSummary?.available && teamSummary.rootPath) {
-      args.push('--add-dir', teamSummary.rootPath);
+    if (skillsDir && fs.existsSync(skillsDir)) {
+      args.push('--add-dir', skillsDir);
     }
   }
 
@@ -183,11 +268,12 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
   const app = findApp(ticket.appKey);
   const profile = opts.profile || classifyExecutionProfile(ticket, opts.executionSpeed || 'auto');
   const branchSlug = `${ticket.kind === 'request' ? 'feat' : 'fix'}/${ticket.id.toLowerCase()}-${app.key}`;
-  const teamSection = buildTeamExecutionPromptSection(rootDir, { profile });
-  const candidates = opts.candidates ?? discoverCandidateModuleFiles(app.repoPath, ticket.title);
+  const targetDir = opts.workDir || resolveAppRepoPath(app);
+  const candidates = opts.candidates ?? discoverCandidateModuleFiles(targetDir, ticket.title);
   const branchPrep = opts.branchPrep ?? null;
+  const skillsBlock = Array.isArray(opts.skillsBlock) ? opts.skillsBlock : [];
   const advanceUrl = `${baseUrl}/api/advance`;
-  const postHint = `Pakai node -e "fetch('${advanceUrl}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...})}).then(async r=>{const d=await r.json();console.log(JSON.stringify(d));if(!r.ok)process.exit(1)})"`;
+  const postHint = `Pakai node -e "const h={'Content-Type':'application/json'};const tok=process.env.API_AUTH_TOKEN||process.env.AURORA_INTERNAL_TOKEN||'';if(tok)h.Authorization='Bearer '+tok;fetch('${advanceUrl}',{method:'POST',headers:h,body:JSON.stringify({...})}).then(async r=>{const d=await r.json();console.log(JSON.stringify(d));if(!r.ok)process.exit(1)})"`;
 
   const candidateBlock =
     candidates.length > 0
@@ -197,15 +283,39 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
         ]
       : [];
 
+  const workspaceNote = branchPrep?.mode === 'worktree' ? ` (worktree terisolasi di "${targetDir}")` : '';
   const branchStatusLine = branchPrep?.prepared
-    ? `Branch kerja "${branchSlug}" SUDAH aktif & disiapkan oleh worker — TIDAK perlu menjalankan git checkout lagi.`
+    ? `Branch kerja "${branchSlug}" SUDAH aktif & disiapkan oleh worker${workspaceNote} — TIDAK perlu menjalankan git checkout lagi.`
     : `Pastikan berbasis branch development lalu checkout branch baru "${branchSlug}".`;
+
+  const hasClarifyHistory = Boolean(
+    (Array.isArray(ticket.clarifications) && ticket.clarifications.length > 0) ||
+      (ticket.originalTitle && ticket.originalTitle !== ticket.title) ||
+      (Array.isArray(ticket.pmNotes) && ticket.pmNotes.length > 0),
+  );
+  const clarifyBlock = hasClarifyHistory
+    ? [
+        `LANJUTAN KLARIFIKASI PROMPT SEBELUMNYA (Wajib disambungkan secara utuh):`,
+        `- Prompt Awal User: "${ticket.originalTitle || ticket.title}"`,
+        ...(Array.isArray(ticket.clarifications) && ticket.clarifications.length > 0
+          ? ticket.clarifications.flatMap((c, i) => [
+              `- Pertanyaan PM #${i + 1}: "${c.question || 'Butuh detail tambahan'}"`,
+              `- Lanjutan / Jawaban User #${i + 1}: "${c.answer}"`,
+            ])
+          : Array.isArray(ticket.pmNotes) && ticket.pmNotes.length > 0
+            ? [`- Catatan PM Sebelumnya: "${ticket.pmNotes[ticket.pmNotes.length - 1]}"`]
+            : []),
+        `- Instruksi Gabungan Sempurna (Acuan Eksekusi): "${ticket.title}"`,
+        `- WAJIB: Gunakan riwayat di atas sebagai kelanjutan langsung dari prompt sebelumnya agar dipahami utuh sebelum memproses tahap berikutnya.`,
+      ]
+    : [];
 
   if (profile === 'fast') {
     return [
       `Kamu adalah tim eksekutor CEPAT Antigravity (PM -> Dev -> QA -> Tech Writer) untuk ${ticket.pdam} (${app.nama}).`,
-      `Repo target (cwd): "${app.repoPath}". Stage saat ini: "${ticket.stage}". ${postHint}`,
+      `Repo target (cwd): "${targetDir}". Stage saat ini: "${ticket.stage}". ${postHint}`,
       `Task ${ticket.id} (${ticket.kind.toUpperCase()}): ${ticket.title}`,
+      ...clarifyBlock,
       ...candidateBlock,
       ``,
       `ATURAN EKSEKUSI MODE CEPAT (TASK RINGAN UI/TEKS):`,
@@ -214,7 +324,7 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
       `   - Gunakan kandidat file di atas untuk memastikan konteks cukup (JANGAN baca full knowledge/*.md & TIDAK perlu query MCP DB).`,
       `   - Jika ambigu: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","rejectPm":true,"reason":"<pertanyaan singkat>"} lalu berhenti.`,
       `   - Jika jelas: panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"dev_work"}.`,
-      `2. Developer (di ${app.repoPath}):`,
+      `2. Developer (di ${targetDir}):`,
       `   - ${branchStatusLine}`,
       `   - Baca & edit bagian yang diperlukan secara presisi (JANGAN merge dev/prod).`,
       `   - Setelah edit selesai, panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":"fix(${app.key}): ${ticket.title.slice(0, 60).replace(/"/g, "'")} (${ticket.id})","autoQa":true}. Worker akan meng-commit ke "${branchSlug}" dan menjalankan php -l + node --check otomatis lalu mengembalikan {commitHash, qa}.`,
@@ -223,15 +333,16 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
       `   - Jika qa.ok=true: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false}.`,
       `4. Technical Writer & PM Approve (1 panggilan):`,
       `   - Panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <apa yang diubah> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (ringkasan)> | DB: tanpa perubahan skema DB | QA: <pakai qa.qaSummary>"}.`,
-      ...teamSection,
+      ...skillsBlock,
     ].join('\n');
   }
 
   return [
     `Kamu adalah tim eksekutor Antigravity (PM -> Developer -> Tester QA -> Technical Writer -> PM Approve) untuk ${ticket.pdam} (${app.nama}).`,
-    `Knowledge: "${path.join(rootDir, app.knowledgeFile)}" (pakai grep bila perlu) | Repo target (cwd): "${app.repoPath}".`,
+    `Knowledge: "${path.join(rootDir, app.knowledgeFile)}" (pakai grep bila perlu) | Repo target (cwd): "${targetDir}".`,
     `Detail Task ${ticket.id} (${ticket.kind.toUpperCase()} · stage="${ticket.stage}"): ${ticket.title}`,
     `API Kantor AI: ${advanceUrl} (${postHint})`,
+    ...clarifyBlock,
     ...candidateBlock,
     ``,
     `ATURAN EKSEKUSI WAJIB (STANDAR LENGKAP):`,
@@ -240,27 +351,28 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
     `   - Cek modul terkait di kandidat file / app\\Modules\\Defaults\\ & DB read-only via HTTP MCP ${app.mcpDb} bila relevan.`,
     `   - Jika deskripsi belum jelas/ambigu: JANGAN menebak! Panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","rejectPm":true,"reason":"<pertanyaan singkat Bahasa Indonesia>"} lalu BERHENTI.`,
     `   - Jika jelas: panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"dev_work"}.`,
-    `2. Developer (di ${app.repoPath}):`,
+    `2. Developer (di ${targetDir}):`,
     `   - ${branchStatusLine}`,
     `   - Gunakan HTTP MCP ${app.mcpDb} hanya secara Read-Only. Jika perlu perubahan DB (ALTER/CREATE/INSERT/UPDATE/SP), siapkan QUERY SQL lengkap di bagian "DB:" laporan untuk operator.`,
-    `   - Terapkan perubahan PHP 8.4/Phalcon 5/Volt/JS sesuai standar antigravity-team, lalu kirim ke QA via POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":"${ticket.kind === 'request' ? 'feat' : 'fix'}(${app.key}): ${ticket.title.slice(0, 60).replace(/"/g, "'")} (${ticket.id})","autoQa":true} (JANGAN merge dev/prod).`,
+    `   - Terapkan perubahan PHP 8.4/Phalcon 5/Volt/JS sesuai standar proyek & aturan Read-Only DB, lalu kirim ke QA via POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":"${ticket.kind === 'request' ? 'feat' : 'fix'}(${app.key}): ${ticket.title.slice(0, 60).replace(/"/g, "'")} (${ticket.id})","autoQa":true} (JANGAN merge dev/prod).`,
     `3. Tester QA:`,
-    `   - Periksa hasil {qa} (php -l, node --check, DB Write Guard) + git diff (kepatuhan standar antigravity-team) & MCP Read-Only bila perlu.`,
+    `   - Periksa hasil {qa} (php -l, node --check, DB Write Guard) + git diff (kepatuhan standar proyek) & MCP Read-Only bila perlu.`,
     `   - Jika ada error/bug atau qa.ok=false: POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":true}, perbaiki, kirim ulang. Bila lolos: POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false}.`,
     `4. Technical Writer & PM Approve (1 panggilan):`,
-    `   - Perbarui MODULE.md modul target (jika ada) lalu panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <ringkasan> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (perubahan)> | DB: <tanpa perubahan DB ATAU query SQL lengkap> | QA: <hasil qa.qaSummary, diff, kepatuhan standar antigravity-team, & cek MCP>"}.`,
-    ...teamSection,
+    `   - Perbarui MODULE.md modul target (jika ada) lalu panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <ringkasan> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (perubahan)> | DB: <tanpa perubahan DB ATAU query SQL lengkap> | QA: <hasil qa.qaSummary, diff, kepatuhan standar proyek, & cek MCP>"}.`,
+    ...skillsBlock,
   ].join('\n');
 }
 
-/** Baca cabang & perubahan file langsung di repo aplikasi target (`c:\laragon\www\dev-inventori-sukapura`) secara ringan. */
-async function readTargetRepoSnapshot(repoPath) {
-  if (!repoPath || !fs.existsSync(repoPath)) return null;
+/** Baca cabang & perubahan file langsung di repo / worktree target secara ringan. */
+async function readTargetRepoSnapshot(repoPath, ticketId = null) {
+  const workDir = ticketId ? resolveTicketWorkDir(repoPath, ticketId) : repoPath;
+  if (!workDir || !fs.existsSync(workDir)) return null;
   try {
     const [{ stdout: branchOut }, { stdout: statusOut }, { stdout: logOut }] = await Promise.all([
-      execFileAsync('git', ['-C', repoPath, 'branch', '--show-current'], { timeout: 2500 }),
-      execFileAsync('git', ['-C', repoPath, 'status', '-s'], { timeout: 2500 }),
-      execFileAsync('git', ['-C', repoPath, 'log', '-1', '--oneline'], { timeout: 2500 }),
+      execFileAsync('git', ['-C', workDir, 'branch', '--show-current'], { timeout: 2500 }),
+      execFileAsync('git', ['-C', workDir, 'status', '-s'], { timeout: 2500 }),
+      execFileAsync('git', ['-C', workDir, 'log', '-1', '--oneline'], { timeout: 2500 }),
     ]);
     const files = statusOut
       .split(/\r?\n/)
@@ -271,15 +383,47 @@ async function readTargetRepoSnapshot(repoPath) {
       branch: branchOut.trim() || '-',
       dirtyFiles: files,
       lastCommit: logOut.trim() || '',
+      workspaceMode: workDir !== repoPath ? 'worktree' : 'branch',
+      workDir,
     };
   } catch {
     return null;
   }
 }
 
-/** Pengelola eksekusi otomatis tiket melalui CLI `agy` dengan live step feed & info perubahan repo. */
-export function createTicketExecutor(rootDir, aiStore = null) {
+/** Pengelola eksekusi otomatis tiket melalui CLI `agy` dengan live step feed, timeout, process-tree kill, & log persisten. */
+export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
+  const logsDir = opts.logsDir || path.join(rootDir, 'server', 'logs');
+  const activeRunFile = path.join(logsDir, 'active-run.json');
+  const spawnFn = opts.spawnFn || spawn;
+  const killFn = opts.killFn || killPidTree;
+  const isAliveFn = opts.isPidAliveFn || isPidAlive;
+  const findAppFn = opts.findAppFn || findApp;
+  const prepareWorkspaceFn =
+    opts.prepareWorkspaceFn ||
+    (opts.prepareBranchFn
+      ? async (repoPath, _ticketId, branchSlug) => ({
+          ...(await opts.prepareBranchFn(repoPath, branchSlug)),
+          mode: 'branch',
+          workDir: repoPath,
+        })
+      : prepareTicketWorkspace);
+  const discoverCandidatesFn = opts.discoverCandidatesFn || discoverCandidateModuleFiles;
+  const skillsStore = opts.skillsStore || createSkillsStore(rootDir);
+  const idleTimeoutMs = opts.idleTimeoutMs ?? readNonNegInt(process.env.EXECUTOR_IDLE_TIMEOUT_MS, 180_000);
+  const hardTimeoutMs = opts.hardTimeoutMs ?? readNonNegInt(process.env.EXECUTOR_HARD_TIMEOUT_MS, 900_000);
+  const internalToken = String(opts.internalToken || '').trim();
+  const deduper = createOutputDeduper(opts.dedupWindowMs ?? readNonNegInt(process.env.CLI_OUTPUT_DEDUP_WINDOW_MS, 1500));
+
   let child = null;
+  let activeExecMeta = null;
+  let usageCommittedForRun = false;
+  let activeLogOps = null;
+  let activePromptFile = null;
+  let idleTimer = null;
+  let hardTimer = null;
+  let orphanSweepTimer = null;
+  let runFinished = true;
   let feedSeq = 1;
   let status = {
     status: 'idle', // 'idle' | 'running' | 'done' | 'error'
@@ -287,6 +431,8 @@ export function createTicketExecutor(rootDir, aiStore = null) {
     lastTicketId: null,
     startedAt: null,
     finishedAt: null,
+    pid: null,
+    logFile: null,
     currentAction: null,
     lastMessage: null,
     conversationId: null,
@@ -295,23 +441,196 @@ export function createTicketExecutor(rootDir, aiStore = null) {
     repo: null,
   };
 
+  const clearRunTimers = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (hardTimer) {
+      clearTimeout(hardTimer);
+      hardTimer = null;
+    }
+  };
+
+  const writeActiveRunMarker = (marker) => {
+    try {
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.writeFileSync(activeRunFile, JSON.stringify(marker, null, 2), 'utf8');
+    } catch {
+      /* abaikan gagal tulis penanda non-fatal */
+    }
+  };
+
+  const clearActiveRunMarker = () => {
+    try {
+      if (fs.existsSync(activeRunFile)) fs.unlinkSync(activeRunFile);
+    } catch {
+      /* abaikan */
+    }
+  };
+
+  const cleanupPromptFile = (promptPath = activePromptFile) => {
+    if (!promptPath) return;
+    try {
+      if (fs.existsSync(promptPath)) fs.unlinkSync(promptPath);
+    } catch {
+      /* abaikan */
+    }
+    if (promptPath === activePromptFile) activePromptFile = null;
+  };
+
+  const appendRunLog = (line) => {
+    if (!activeLogOps || !line) return;
+    activeLogOps.safeWrite(`[${hmNow()}] ${redactSecrets(line)}\n`);
+  };
+
+  const closeActiveLog = () => {
+    if (!activeLogOps) return;
+    const ops = activeLogOps;
+    activeLogOps = null;
+    ops.safeEnd();
+  };
+
+  const safeTicketFileId = (ticketId) => String(ticketId || 'TASK').replace(/[^A-Za-z0-9_.-]/g, '') || 'TASK';
+
+  const getExecutionLogs = (ticketId, tailLines = 250) => {
+    const safeId = safeTicketFileId(ticketId);
+    const logsRoot = path.resolve(logsDir);
+    const logPath = path.resolve(logsDir, `${safeId}.log`);
+    const relLog = `server/logs/${safeId}.log`;
+    if (!logPath.startsWith(`${logsRoot}${path.sep}`)) {
+      return { ok: false, ticketId: safeId, exists: false, logFile: relLog, content: '', totalLines: 0, error: 'Path log tidak valid.' };
+    }
+    if (!fs.existsSync(logPath)) {
+      return { ok: true, ticketId: safeId, exists: false, logFile: relLog, content: '', totalLines: 0 };
+    }
+    try {
+      const raw = fs.readFileSync(logPath, 'utf8');
+      const allLines = raw.split(/\r?\n/);
+      while (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop();
+      const limit = Math.max(20, Math.min(2000, Number(tailLines) || 250));
+      const slice = allLines.length > limit ? allLines.slice(-limit) : allLines;
+      return {
+        ok: true,
+        ticketId: safeId,
+        exists: true,
+        logFile: relLog,
+        content: redactSecrets(slice.join('\n')),
+        totalLines: allLines.length,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        ticketId: safeId,
+        exists: false,
+        logFile: relLog,
+        content: '',
+        totalLines: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
   const pushFeed = (icon, title, detail, kind = 'info') => {
-    const item = { id: `feed-${feedSeq++}`, time: hmNow(), icon, title, detail, kind };
+    const safeDetail = detail ? redactSecrets(detail) : '';
+    const item = { id: `feed-${feedSeq++}`, time: hmNow(), icon, title, detail: safeDetail, kind };
+    appendRunLog(`${icon} ${title}${safeDetail ? `: ${safeDetail}` : ''}`);
     // Hindari duplikasi persis berurutan
     const top = status.feed[0];
     if (top && top.title === item.title && top.detail === item.detail) return;
     status = {
       ...status,
       currentAction: `${icon} ${title}${detail ? ` — ${detail}` : ''}`,
-      feed: [item, ...status.feed].slice(0, 25),
+      feed: [item, ...status.feed].slice(0, 60),
     };
+  };
+
+  const recoverOrphans = () => {
+    // 1) Jika proses in-memory mati diam-diam saat masih berstatus running (> 2 dtk setelah spawn)
+    if (
+      status.status === 'running' &&
+      !runFinished &&
+      status.pid &&
+      status.startedAt &&
+      Date.now() - status.startedAt > 2000 &&
+      !isAliveFn(status.pid) &&
+      (!child || child.exitCode !== null || child.killed)
+    ) {
+      runFinished = true;
+      clearRunTimers();
+      const orphanId = status.runningTicketId;
+      if (!usageCommittedForRun && activeExecMeta && status.liveUsage) {
+        usageCommittedForRun = true;
+        aiStore?.recordUsage({
+          ticketId: activeExecMeta.ticketId,
+          title: activeExecMeta.title,
+          model: activeExecMeta.model || 'Default CLI',
+          usage: status.liveUsage,
+        });
+      }
+      pushFeed('⚠', `Pemulihan Proses Terputus (${orphanId || 'Task'})`, 'Proses CLI berhenti di luar siklus normal.', 'warn');
+      closeActiveLog();
+      cleanupPromptFile();
+      clearActiveRunMarker();
+      child = null;
+      activeExecMeta = null;
+      status = {
+        ...status,
+        status: 'error',
+        runningTicketId: null,
+        pid: null,
+        finishedAt: Date.now(),
+        liveUsage: null,
+        lastMessage: `Eksekusi ${orphanId || ''} terhenti tak terduga dan telah dipulihkan otomatis.`,
+      };
+      return true;
+    }
+
+    // 2) Saat restart worker: bersihkan active-run.json bila proses lama sudah mati
+    if (!child && fs.existsSync(activeRunFile)) {
+      try {
+        const marker = JSON.parse(fs.readFileSync(activeRunFile, 'utf8'));
+        if (marker?.pid && isAliveFn(marker.pid)) {
+          return false;
+        }
+        if (marker?.ticketId) {
+          const logPath = path.join(logsDir, `${safeTicketFileId(marker.ticketId)}.log`);
+          fs.mkdirSync(path.dirname(logPath), { recursive: true });
+          fs.appendFileSync(
+            logPath,
+            `[${hmNow()}] [Aurora Executor] ORPHAN RECOVERY: sesi ${marker.ticketId} (PID ${marker.pid || '-'}) terputus sebelum selesai.\n`,
+            'utf8',
+          );
+        }
+      } catch {
+        /* abaikan marker corrupt */
+      }
+      clearActiveRunMarker();
+      return true;
+    }
+    return false;
+  };
+
+  const startOrphanSweep = (intervalMs = 30_000) => {
+    recoverOrphans();
+    if (orphanSweepTimer) clearInterval(orphanSweepTimer);
+    orphanSweepTimer = setInterval(() => {
+      try {
+        recoverOrphans();
+      } catch {
+        /* abaikan error sweep */
+      }
+    }, Math.max(5_000, intervalMs));
+    orphanSweepTimer.unref?.();
+    return orphanSweepTimer;
   };
 
   const getStatus = () => ({ ...status });
 
-  const refreshRepo = async (appKey = 'inventori') => {
-    const app = findApp(appKey);
-    const snap = await readTargetRepoSnapshot(app.repoPath);
+  const refreshRepo = async (appKey = 'inventori', ticketId = null) => {
+    const app = findAppFn(appKey);
+    const resolvedRepo = resolveAppRepoPath(app);
+    const snap = await readTargetRepoSnapshot(resolvedRepo, ticketId || status.runningTicketId || status.lastTicketId);
     if (snap) status = { ...status, repo: snap };
     return getStatus();
   };
@@ -335,7 +654,13 @@ export function createTicketExecutor(rootDir, aiStore = null) {
   const notifyStageProgress = (ticket, actionKind = 'advance') => {
     if (!ticket) return;
     if (actionKind === 'clarify') {
-      pushFeed('🔁', `Klarifikasi ${ticket.id}`, `User memperjelas task: "${ticket.title}"`, 'info');
+      const latestAns = ticket.clarifications?.[ticket.clarifications.length - 1]?.answer;
+      pushFeed(
+        '🔁',
+        `Klarifikasi Lanjutan ${ticket.id}`,
+        latestAns ? `Lanjutan user ("${latestAns}") digabung ke prompt: "${ticket.title}"` : `User melengkapi prompt: "${ticket.title}"`,
+        'info',
+      );
       return;
     }
     const stageMap = {
@@ -347,7 +672,7 @@ export function createTicketExecutor(rootDir, aiStore = null) {
       qa_rework: ['↩️', `Revisi QA #${ticket.reworkCount} (${ticket.id})`, `Tester mengembalikan temuan ke Developer untuk diperbaiki.`],
       tech_doc: ['📝', `Technical Writer (${ticket.id})`, 'Menyusun dokumentasi & laporan penyelesaian untuk PM.'],
       pm_approve: ['📋', `PM Review Laporan ${ticket.id}`, 'Menyetujui hasil Technical Writer sebelum selesai.'],
-      done: ['✅', `Task ${ticket.id} Selesai`, `Branch ${ticket.devBranch || '-'} siap di-review & merge manual.`],
+      done: ['✅', `Task ${ticket.id} Selesai`, `Branch ${ticket.devBranch || '-'} selesai dikerjakan & terdokumentasi.`],
     };
     const [icon, title, detail] = stageMap[ticket.stage] || ['📌', `Update ${ticket.id}`, `Tahap: ${ticket.stage}`];
     pushFeed(icon, title, detail, ticket.stage === 'done' ? 'success' : ticket.stage === 'pm_clarify' || ticket.stage === 'qa_rework' ? 'warn' : 'info');
@@ -356,8 +681,60 @@ export function createTicketExecutor(rootDir, aiStore = null) {
     }
   };
 
+  const resetExecution = () => {
+    runFinished = true;
+    clearRunTimers();
+    const pid = child?.pid || status.pid;
+    if (pid) {
+      killFn(pid);
+    } else if (child && !child.killed) {
+      try {
+        child.kill();
+      } catch {
+        /* abaikan */
+      }
+    }
+    child = null;
+    activeExecMeta = null;
+    usageCommittedForRun = false;
+    closeActiveLog();
+    cleanupPromptFile();
+    clearActiveRunMarker();
+    if (status.lastTicketId) deduper.clear(status.lastTicketId);
+    status = {
+      status: 'idle',
+      runningTicketId: null,
+      lastTicketId: null,
+      startedAt: null,
+      finishedAt: null,
+      pid: null,
+      logFile: null,
+      currentAction: null,
+      lastMessage: null,
+      conversationId: null,
+      liveUsage: null,
+      feed: [],
+      repo: null,
+    };
+    return getStatus();
+  };
+
   const stopExecution = () => {
-    if (child && !child.killed) {
+    runFinished = true;
+    clearRunTimers();
+    if (!usageCommittedForRun && activeExecMeta && status.liveUsage) {
+      aiStore?.recordUsage({
+        ticketId: activeExecMeta.ticketId,
+        title: activeExecMeta.title,
+        model: activeExecMeta.model || 'Default CLI',
+        usage: status.liveUsage,
+      });
+      usageCommittedForRun = true;
+    }
+    const pid = child?.pid || status.pid;
+    if (pid) {
+      killFn(pid);
+    } else if (child && !child.killed) {
       try {
         child.kill();
       } catch {
@@ -366,12 +743,21 @@ export function createTicketExecutor(rootDir, aiStore = null) {
     }
     child = null;
     const prevId = status.runningTicketId;
-    if (prevId) pushFeed('🛑', `Eksekusi ${prevId} Dihentikan`, 'Proses dihentikan manual oleh user.', 'warn');
+    if (prevId) {
+      pushFeed('🛑', `Eksekusi ${prevId} Dihentikan`, 'Proses & sub-proses dihentikan manual oleh user.', 'warn');
+      deduper.clear(prevId);
+    }
+    activeExecMeta = null;
+    closeActiveLog();
+    cleanupPromptFile();
+    clearActiveRunMarker();
     status = {
       ...status,
       status: 'idle',
       runningTicketId: null,
+      pid: null,
       finishedAt: Date.now(),
+      liveUsage: null,
       currentAction: prevId ? `Eksekusi ${prevId} dihentikan` : null,
       lastMessage: prevId ? `Eksekusi ${prevId} dihentikan manual.` : status.lastMessage,
     };
@@ -393,38 +779,86 @@ export function createTicketExecutor(rootDir, aiStore = null) {
       };
     }
 
-    const app = findApp(ticket.appKey);
-    if (!app.repoPath || !fs.existsSync(app.repoPath)) {
+    const app = findAppFn(ticket.appKey);
+    const resolvedRepoPath = resolveAppRepoPath(app);
+    if (!resolvedRepoPath || !fs.existsSync(resolvedRepoPath)) {
       return {
         ok: false,
-        error: `Folder codebase ${app.nama} belum tersedia di "${app.repoPath}". Siapkan/clone repositori terlebih dahulu sebelum eksekusi AI.`,
+        error: `Folder codebase ${app.nama} belum tersedia di "${resolvedRepoPath}". Siapkan/clone repositori terlebih dahulu sebelum eksekusi AI.`,
         execution: getStatus(),
       };
     }
     const agyBin = resolveAgyBin();
-    const teamSummary = readTeamStandardsSummary(rootDir);
     const aiCfg = aiStore?.get() || {};
     const execProfile = classifyExecutionProfile(ticket, aiCfg.executionSpeed || 'auto');
     const branchSlug = ticket.devBranch || `${ticket.kind === 'request' ? 'feat' : 'fix'}/${ticket.id.toLowerCase()}-${app.key}`;
-    const [branchPrep, candidates] = await Promise.all([
-      prepareTicketBranch(app.repoPath, branchSlug),
-      Promise.resolve(discoverCandidateModuleFiles(app.repoPath, ticket.title)),
-    ]);
-    const prompt = buildExecutionPrompt(ticket, baseUrl, rootDir, { profile: execProfile, candidates, branchPrep });
-    const selectedModel = (aiStore?.resolveModelForProfile?.(execProfile) || aiCfg.model || process.env.AGY_MODEL || '').trim();
+    const workMode = getWorktreeMode();
+    const branchPrep = await prepareWorkspaceFn(resolvedRepoPath, ticket.id, branchSlug, workMode);
+    const workDir = branchPrep?.workDir && fs.existsSync(branchPrep.workDir) ? branchPrep.workDir : resolvedRepoPath;
+    const candidates = await Promise.resolve(discoverCandidatesFn(workDir, ticket.title));
+    const skillsBlock = skillsStore.buildSkillsPromptBlock(app.key, { profile: execProfile });
+    const prompt = buildExecutionPrompt(ticket, baseUrl, rootDir, {
+      profile: execProfile,
+      workDir,
+      candidates,
+      branchPrep,
+      skillsBlock,
+    });
+    const requestedModel = (aiStore?.resolveModelForProfile?.(execProfile) || aiCfg.model || process.env.AGY_MODEL || '').trim();
+    const failedAttempts = [];
+    const initialSel = aiStore?.selectExecutionCandidate?.({
+      requestedModel,
+      profile: execProfile,
+      failedAttempts,
+    });
+    if (initialSel && !initialSel.ok && initialSel.needsOAuthSwitchAccount) {
+      return {
+        ok: false,
+        error: `Kuota/grup aktif terkendala (${initialSel.reason}). Akun cadangan "${initialSel.needsOAuthSwitchAccount.label}" tersedia — silakan klik Swap & Login di Setting AI.`,
+        needsOAuthSwitchAccount: initialSel.needsOAuthSwitchAccount,
+        execution: getStatus(),
+      };
+    }
+
+    const firstTarget = initialSel?.ok
+      ? initialSel.target
+      : {
+          kind: 'antigravity_oauth',
+          accountId: aiCfg.activeAccountId || 'oauth',
+          accountLabel: aiCfg.account?.email || 'Akun Antigravity',
+          model: requestedModel,
+          group: aiStore?.getModelQuotaGroup?.(requestedModel) || 'gemini',
+          customBin: '',
+          swappedReason: null,
+        };
+
+    const selectedModel = firstTarget.model || requestedModel;
     const profileLabel = execProfile === 'fast' ? 'Mode Cepat · Fast-Track' : 'Standar Lengkap';
     const startedAt = Date.now();
-    const { cwd, args } = buildAgySpawnConfig({
-      prompt,
-      app,
-      profile: execProfile,
-      model: selectedModel,
-      teamSummary,
-    });
+    const safeId = safeTicketFileId(ticket.id);
+    const logPath = path.join(logsDir, `${safeId}.log`);
+    const relLogFile = `server/logs/${safeId}.log`;
+    const promptPath = path.join(logsDir, `${safeId}.prompt.txt`);
+    const cliPrompt = prompt.length > 24000 ? `${prompt.slice(0, 23800)}\n[Prompt penuh tersimpan di "${promptPath}"]` : prompt;
 
     const prepNotes = [];
-    if (branchPrep?.prepared) prepNotes.push(`branch ${branchSlug} siap`);
+    if (branchPrep?.prepared) {
+      prepNotes.push(branchPrep.mode === 'worktree' ? `worktree ${branchSlug} siap` : `branch ${branchSlug} siap`);
+    }
     if (candidates.length > 0) prepNotes.push(`${candidates.length} kandidat file terpetakan`);
+
+    deduper.clear(ticket.id);
+    closeActiveLog();
+    activeLogOps = createSafeLogStreamOps(logPath);
+    activeLogOps.safeWrite(
+      `\n===== eksekusi ${ticket.id} mulai ${new Date(startedAt).toISOString()} | profil=${profileLabel} | model=${selectedModel || 'Default CLI'} | cwd=${workDir} =====\n`,
+    );
+    try {
+      fs.writeFileSync(promptPath, prompt, 'utf8');
+      activePromptFile = promptPath;
+    } catch {
+      activePromptFile = null;
+    }
 
     status = {
       status: 'running',
@@ -432,6 +866,8 @@ export function createTicketExecutor(rootDir, aiStore = null) {
       lastTicketId: ticket.id,
       startedAt,
       finishedAt: null,
+      pid: null,
+      logFile: relLogFile,
       currentAction: `🚀 Menyiapkan AI Antigravity (${profileLabel}) untuk ${ticket.id}`,
       lastMessage: `AI Antigravity (${profileLabel}${selectedModel ? ` · ${selectedModel}` : ''}) mulai memproses ${ticket.id}...`,
       conversationId: null,
@@ -448,116 +884,321 @@ export function createTicketExecutor(rootDir, aiStore = null) {
       ],
       repo: status.repo,
     };
-    refreshRepo(ticket.appKey).catch(() => undefined);
+    if (firstTarget.swappedReason) {
+      pushFeed('🔄', `Auto-Swap Pra-Eksekusi (${ticket.id})`, firstTarget.swappedReason, 'info');
+    }
+    appendRunLog(`🚀 Mulai ${ticket.id} (${profileLabel}): "${ticket.title}"`);
+    refreshRepo(ticket.appKey, ticket.id).catch(() => undefined);
 
-    try {
-      const spawned = spawn(agyBin, args, { cwd, env: process.env, windowsHide: true });
+    const maxSwapAttempts = 2;
+    const launchAttempt = (target, attemptIdx) => {
+      const attemptBin = (target?.customBin || '').trim() || agyBin;
+      const attemptModel = target?.model ?? selectedModel;
+      const { cwd, args } = buildAgySpawnConfig({
+        prompt: cliPrompt,
+        app,
+        cwdOverride: workDir,
+        profile: execProfile,
+        model: attemptModel,
+        skillsDir: execProfile === 'full' && skillsStore.getSummary().activeCount > 0 ? skillsStore.skillsDir : null,
+      });
+
+      runFinished = false;
+      const childEnv = buildCleanCliEnv(
+        internalToken ? { ...process.env, AURORA_INTERNAL_TOKEN: internalToken } : process.env,
+      );
+      if (target?.apiKey) childEnv.GEMINI_API_KEY = target.apiKey;
+      const spawned = spawnFn(attemptBin, args, {
+        cwd,
+        env: childEnv,
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+      });
       child = spawned;
+      activeExecMeta = { ticketId: ticket.id, title: ticket.title, model: attemptModel || '', accountId: target?.accountId || null };
+      usageCommittedForRun = false;
+      status = { ...status, pid: spawned.pid ?? null };
+      writeActiveRunMarker({
+        ticketId: ticket.id,
+        pid: spawned.pid ?? null,
+        startedAt,
+        logFile: relLogFile,
+      });
+
       let stdoutBuf = '';
       let stderrText = '';
       let finalResult = null;
+      let stdoutListener = null;
+      let stderrListener = null;
 
-      spawned.stdout?.on('data', (chunk) => {
-        stdoutBuf += chunk.toString('utf8');
-        const parts = stdoutBuf.split(/\r?\n/);
-        stdoutBuf = parts.pop() ?? '';
-        for (const line of parts) {
-          const parsed = parseAgyStreamLine(line);
-          if (!parsed) continue;
-          if (parsed.conversationId) {
-            status = { ...status, conversationId: parsed.conversationId };
-          }
-          if (parsed.usage) {
-            status = { ...status, liveUsage: parsed.usage };
-          }
-          if (parsed.kind === 'result_ok' || parsed.kind === 'result_error') {
-            finalResult = parsed;
-          }
-          if (parsed.kind !== 'usage') {
-            pushFeed(parsed.icon, parsed.title, parsed.detail, parsed.kind === 'result_error' ? 'warn' : parsed.kind === 'result_ok' ? 'success' : 'info');
-            status = { ...status, lastMessage: `${parsed.icon} ${parsed.title}: ${parsed.detail}` };
+      const detachListeners = () => {
+        if (stdoutListener) {
+          spawned.stdout?.off('data', stdoutListener);
+          stdoutListener = null;
+        }
+        if (stderrListener) {
+          spawned.stderr?.off('data', stderrListener);
+          stderrListener = null;
+        }
+      };
+
+      const triggerTimeout = (kind) => {
+        if (runFinished) return;
+        runFinished = true;
+        clearRunTimers();
+        detachListeners();
+        const limitMs = kind === 'idle' ? idleTimeoutMs : hardTimeoutMs;
+        const limitSec = Math.max(1, Math.round(limitMs / 1000));
+        const reason =
+          kind === 'idle'
+            ? `tidak ada output CLI selama ${limitSec} detik (idle timeout)`
+            : `melebihi batas waktu maksimal ${limitSec} detik (hard timeout)`;
+        appendRunLog(`[Aurora Executor] RUN TIMEOUT (${reason})`);
+        pushFeed('⏱️', `Timeout Eksekusi ${ticket.id}`, reason, 'warn');
+        const pidToKill = spawned.pid;
+        if (pidToKill) killFn(pidToKill);
+        else {
+          try {
+            spawned.kill('SIGTERM');
+          } catch {
+            /* abaikan */
           }
         }
-      });
-
-      spawned.stderr?.on('data', (chunk) => {
-        const text = chunk.toString('utf8');
-        stderrText += text;
-        const firstErr = text.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('{'));
-        if (firstErr && firstErr.length > 3 && !firstErr.startsWith('[agy]')) {
-          pushFeed('ℹ️', 'Log Proses CLI', firstErr.slice(0, 120), 'info');
+        if (!usageCommittedForRun && activeExecMeta && status.liveUsage) {
+          usageCommittedForRun = true;
+          aiStore?.recordUsage({
+            ticketId: activeExecMeta.ticketId,
+            title: activeExecMeta.title,
+            model: activeExecMeta.model || 'Default CLI',
+            usage: status.liveUsage,
+          });
         }
-      });
-
-      spawned.on('error', (err) => {
-        if (child === spawned) child = null;
-        pushFeed('⚠', 'Gagal Memulai Antigravity', err.message, 'warn');
+        if (child === spawned) {
+          child = null;
+          activeExecMeta = null;
+        }
+        deduper.clear(ticket.id);
+        closeActiveLog();
+        cleanupPromptFile(promptPath);
+        clearActiveRunMarker();
         status = {
           ...status,
           status: 'error',
           runningTicketId: null,
+          pid: null,
+          finishedAt: Date.now(),
+          liveUsage: null,
+          currentAction: `⏱️ Eksekusi ${ticket.id} timeout`,
+          lastMessage: `Eksekusi ${ticket.id} dihentikan karena ${reason}.`,
+        };
+      };
+
+      const touchIdleTimer = () => {
+        if (runFinished || idleTimeoutMs <= 0) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => triggerTimeout('idle'), idleTimeoutMs);
+        idleTimer.unref?.();
+      };
+
+      touchIdleTimer();
+      if (hardTimeoutMs > 0) {
+        clearTimeout(hardTimer);
+        hardTimer = setTimeout(() => triggerTimeout('hard'), hardTimeoutMs);
+        hardTimer.unref?.();
+      }
+
+      stdoutListener = (chunk) => {
+        if (runFinished) return;
+        touchIdleTimer();
+        stdoutBuf += chunk.toString('utf8');
+        const parts = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = parts.pop() ?? '';
+        for (const line of parts) {
+          if (deduper.shouldSkip(ticket.id, 'stdout', line)) continue;
+          const events = parseAgyStreamEvents(line);
+          for (const parsed of events) {
+            if (parsed.conversationId) {
+              status = { ...status, conversationId: parsed.conversationId };
+            }
+            if (parsed.model && activeExecMeta && !activeExecMeta.model) {
+              activeExecMeta.model = parsed.model;
+            }
+            if (parsed.usage) {
+              status = { ...status, liveUsage: parsed.usage };
+            }
+            if (parsed.kind === 'result_ok' || parsed.kind === 'result_error') {
+              finalResult = parsed;
+            }
+            if (parsed.kind !== 'usage') {
+              const feedKind =
+                parsed.kind === 'result_error'
+                  ? 'warn'
+                  : parsed.kind === 'result_ok'
+                    ? 'success'
+                    : parsed.kind;
+              pushFeed(parsed.icon, parsed.title, parsed.detail, feedKind);
+              status = { ...status, lastMessage: `${parsed.icon} ${parsed.title}: ${parsed.detail}` };
+            }
+          }
+        }
+      };
+
+      stderrListener = (chunk) => {
+        if (runFinished) return;
+        touchIdleTimer();
+        const text = chunk.toString('utf8');
+        stderrText += text;
+        for (const rawLine of text.split(/\r?\n/)) {
+          const firstErr = rawLine.trim();
+          if (!firstErr || firstErr.length <= 3 || firstErr.startsWith('{') || firstErr.startsWith('[agy]')) continue;
+          if (deduper.shouldSkip(ticket.id, 'stderr', firstErr)) continue;
+          pushFeed('ℹ️', 'Log Proses CLI', firstErr.slice(0, 180), 'info');
+        }
+      };
+
+      spawned.stdout?.on('data', stdoutListener);
+      spawned.stderr?.on('data', stderrListener);
+
+      spawned.on('error', (err) => {
+        if (runFinished) return;
+        runFinished = true;
+        clearRunTimers();
+        detachListeners();
+        if (child === spawned) {
+          child = null;
+          activeExecMeta = null;
+        }
+        pushFeed('⚠', 'Gagal Memulai Antigravity', err.message, 'warn');
+        closeActiveLog();
+        cleanupPromptFile(promptPath);
+        clearActiveRunMarker();
+        deduper.clear(ticket.id);
+        status = {
+          ...status,
+          status: 'error',
+          runningTicketId: null,
+          pid: null,
           finishedAt: Date.now(),
           lastMessage: `Gagal menjalankan agy (${err.message}).`,
         };
       });
 
       spawned.on('close', (code) => {
-        if (stdoutBuf.trim()) {
-          const tail = parseAgyStreamLine(stdoutBuf);
-          if (tail) {
+        if (runFinished) return;
+        runFinished = true;
+        clearRunTimers();
+        detachListeners();
+        if (stdoutBuf.trim() && !deduper.shouldSkip(ticket.id, 'stdout', stdoutBuf)) {
+          const events = parseAgyStreamEvents(stdoutBuf);
+          for (const tail of events) {
             if (tail.kind === 'result_ok' || tail.kind === 'result_error') finalResult = tail;
-            pushFeed(tail.icon, tail.title, tail.detail);
+            if (tail.kind !== 'usage') pushFeed(tail.icon, tail.title, tail.detail, tail.kind === 'result_error' ? 'warn' : tail.kind);
           }
         }
-        if (child === spawned) child = null;
-        refreshRepo(ticket.appKey).catch(() => undefined);
+        const resolvedModel = activeExecMeta?.model || attemptModel || 'Default CLI';
+        if (child === spawned) {
+          child = null;
+          activeExecMeta = null;
+        }
+        refreshRepo(ticket.appKey, ticket.id).catch(() => undefined);
         const usageToRecord = finalResult?.usage || status.liveUsage;
-        if (usageToRecord) {
+        if (usageToRecord && !usageCommittedForRun) {
+          usageCommittedForRun = true;
           aiStore?.recordUsage({
             ticketId: ticket.id,
             title: ticket.title,
-            model: selectedModel || 'Default CLI',
+            model: resolvedModel,
             usage: usageToRecord,
           });
         }
-        status = { ...status, liveUsage: null };
         aiStore?.getQuota?.(true).catch(() => undefined);
+
+        const isFail = code !== 0 || finalResult?.kind === 'result_error';
+        const baseErr = finalResult?.error || stderrText.trim() || `Proses agy keluar dengan kode ${code}.`;
+        if (isFail && isRateLimitError(baseErr) && attemptIdx < maxSwapAttempts && aiStore?.selectExecutionCandidate) {
+          const usedGroup = target?.group || aiStore?.getModelQuotaGroup?.(resolvedModel) || 'gemini';
+          failedAttempts.push(`${target?.accountId || 'oauth'}:${usedGroup}`);
+          aiStore.markExecutionLimit?.({ accountId: target?.accountId, group: usedGroup, reason: baseErr });
+          const nextSel = aiStore.selectExecutionCandidate({
+            requestedModel,
+            profile: execProfile,
+            failedAttempts,
+          });
+          if (nextSel?.ok && nextSel.target) {
+            const swapMsg = nextSel.target.swappedReason || `Beralih ke ${nextSel.target.accountLabel} · ${nextSel.target.model}`;
+            pushFeed('🔄', `Auto-Swap Akun/Model (${ticket.id})`, swapMsg, 'info');
+            appendRunLog(`🔄 AUTO-SWAP (percobaan #${attemptIdx + 2}): ${swapMsg}`);
+            return launchAttempt(nextSel.target, attemptIdx + 1);
+          }
+          if (nextSel?.needsOAuthSwitchAccount) {
+            pushFeed(
+              '🔄',
+              `Perlu Swap OAuth Cadangan (${ticket.id})`,
+              `Seluruh grup kuota akun aktif mencapai limit. Akun cadangan "${nextSel.needsOAuthSwitchAccount.label}" tersedia di Setting AI.`,
+              'warn',
+            );
+          }
+        }
 
         const curTicket = store?.get().tickets.find((t) => t.id === ticket.id);
         const durSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-        if (code === 0 && finalResult?.kind !== 'result_error') {
+        if (!isFail) {
+          aiStore?.markExecutionSuccess?.(target?.accountId);
           const msg =
             curTicket?.stage === 'pm_clarify'
               ? `${ticket.id} dikembalikan PM untuk klarifikasi: ${curTicket.pmNotes?.[curTicket.pmNotes.length - 1] || ''}`
               : curTicket?.stage === 'done'
                 ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${profileLabel}).`
                 : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
+          appendRunLog(`✅ SELESAI (${durSec} dtk): ${msg}`);
           status = {
             ...status,
             status: 'done',
             runningTicketId: null,
+            pid: null,
+            liveUsage: null,
             finishedAt: Date.now(),
             currentAction: `✅ ${msg}`,
             lastMessage: msg,
           };
         } else {
-          const errMsg = finalResult?.error || stderrText.trim() || `Proses agy keluar dengan kode ${code}.`;
+          const errHint = classifyCliErrorHint(baseErr);
+          const cleanErr = `${baseErr.slice(0, 220)}${errHint}`;
+          appendRunLog(`⚠ GAGAL (kode ${code}): ${cleanErr}`);
           status = {
             ...status,
             status: 'error',
             runningTicketId: null,
+            pid: null,
+            liveUsage: null,
             finishedAt: Date.now(),
             currentAction: `⚠ Gagal mengeksekusi ${ticket.id}`,
-            lastMessage: `Eksekusi ${ticket.id} gagal: ${errMsg.slice(0, 220)}`,
+            lastMessage: `Eksekusi ${ticket.id} gagal: ${cleanErr}`,
           };
         }
+        deduper.clear(ticket.id);
+        closeActiveLog();
+        cleanupPromptFile(promptPath);
+        clearActiveRunMarker();
       });
+    };
+
+    try {
+      launchAttempt(firstTarget, 0);
     } catch (err) {
+      runFinished = true;
+      clearRunTimers();
       child = null;
+      activeExecMeta = null;
+      closeActiveLog();
+      cleanupPromptFile(promptPath);
+      clearActiveRunMarker();
+      deduper.clear(ticket.id);
       status = {
         ...status,
         status: 'error',
         runningTicketId: null,
+        pid: null,
         finishedAt: Date.now(),
         currentAction: '⚠ Executor gagal berjalan',
         lastMessage: `Gagal memulai executor Antigravity: ${err instanceof Error ? err.message : String(err)}`,
@@ -568,5 +1209,17 @@ export function createTicketExecutor(rootDir, aiStore = null) {
     return { ok: true, execution: getStatus() };
   };
 
-  return { getStatus, refreshRepo, notifyStageProgress, notifyDeskPreparation, notifyQaResult, startExecution, stopExecution };
+  return {
+    getStatus,
+    getExecutionLogs,
+    refreshRepo,
+    notifyStageProgress,
+    notifyDeskPreparation,
+    notifyQaResult,
+    startExecution,
+    stopExecution,
+    resetExecution,
+    recoverOrphans,
+    startOrphanSweep,
+  };
 }

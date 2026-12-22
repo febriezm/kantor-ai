@@ -19,20 +19,37 @@ const hmNow = () => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-export function createWorkflowStore(rootDir, customStateFile) {
-  const stateFile = customStateFile || path.join(rootDir, 'server', 'state.json');
+export function createWorkflowStore(rootDir, optsOrFile) {
+  const opts = typeof optsOrFile === 'string' ? { stateFile: optsOrFile } : optsOrFile || {};
+  const stateFile = opts.stateFile || path.join(rootDir, 'server', 'state.json');
+  const db = opts.db || null;
+
+  const normalizeState = (parsed, fallbackDate) => ({
+    ...parsed,
+    anomalies: parsed.anomalies.map((a) => ({
+      ...a,
+      reportedDate: a.reportedDate || fallbackDate,
+    })),
+  });
 
   const load = () => {
     try {
+      if (db) {
+        const fromDb = db.getJson('workflow_state', null);
+        if (fromDb && Array.isArray(fromDb.tickets) && Array.isArray(fromDb.anomalies)) {
+          return normalizeState(fromDb, formatIndoDateShort(new Date()));
+        }
+      }
       if (fs.existsSync(stateFile)) {
         const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
         if (parsed && Array.isArray(parsed.tickets) && Array.isArray(parsed.anomalies)) {
           const fallbackDate = formatIndoDateShort(fs.statSync(stateFile).mtime);
-          parsed.anomalies = parsed.anomalies.map((a) => ({
-            ...a,
-            reportedDate: a.reportedDate || fallbackDate,
-          }));
-          return parsed;
+          const normalized = normalizeState(parsed, fallbackDate);
+          if (db) {
+            db.setJson('workflow_state', normalized);
+            db.logSecurityEvent?.('store', 'migrate_json', path.basename(stateFile));
+          }
+          return normalized;
         }
       }
     } catch {
@@ -46,8 +63,12 @@ export function createWorkflowStore(rootDir, customStateFile) {
   const save = (next) => {
     state = next;
     try {
-      fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-      fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+      if (db) {
+        db.setJson('workflow_state', state);
+      } else {
+        fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+        fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+      }
     } catch {
       /* abaikan gagal tulis non-fatal */
     }
@@ -80,7 +101,8 @@ export function createWorkflowStore(rootDir, customStateFile) {
       return save(markNextPmReject({ ...state, enabled: true }, !(cur?.forcePmReject)));
     },
     confirmDb: (note) => save(confirmDbAdjusted(state, note, hmNow())),
-    mergeBranch: (branch) => save(mergeTicketBranch(state, branch === 'production' ? 'production' : 'development', hmNow())),
+    mergeBranch: (branch, ticketId, fallbackBranch) =>
+      save(mergeTicketBranch(state, branch === 'production' ? 'production' : 'development', hmNow(), ticketId, fallbackBranch)),
     toggleNextBug: () => {
       const cur = state.tickets.find((x) => x.id === state.activeTicketId);
       return save(markNextQaFail({ ...state, enabled: true }, !(cur?.forceQaFail)));

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,10 +9,35 @@ import { getMcpConfigStatus, runRealMcpAudit } from './mcp.mjs';
 import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks } from './amora.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
 import { createTicketExecutor } from './executor.mjs';
+import { createSkillsStore } from './skills.mjs';
 import { createWorkflowStore } from './store.mjs';
-import { readTeamStandardsSummary } from './team-standards.mjs';
-import { commitTicketBranch, runRepoQaVerification } from './repo-tools.mjs';
-import { OWNER_LABEL, STAGE_INFO, findApp, formatIndoDateShort, roleKeyForApp } from '../src/workflow.ts';
+import { createAppDatabase } from './storage.mjs';
+import {
+  SECURITY_HEADERS,
+  SESSION_COOKIE_NAME,
+  authorizeApiRequest,
+  buildSessionCookieHeader,
+  createLoginThrottle,
+  createRateLimiter,
+  createSessionToken,
+  getAuthConfig,
+  parseCookies,
+  resolveCorsOrigin,
+  resolveMasterKey,
+  shouldUseSecureCookie,
+  verifyAuthCredentials,
+  verifySessionToken,
+} from './security.mjs';
+import {
+  cleanupTicketWorktrees,
+  commitTicketBranch,
+  getTicketDiffSnapshot,
+  mergeTicketWorktreeToBase,
+  resolveAppRepoPath,
+  resolveTicketWorkDir,
+  runRepoQaVerification,
+} from './repo-tools.mjs';
+import { APP_CATALOG, OWNER_LABEL, STAGE_INFO, findApp, formatIndoDateShort, roleKeyForApp } from '../src/workflow.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -18,11 +45,25 @@ const rootDir = path.resolve(__dirname, '..');
 loadEnv(rootDir);
 
 const PORT = Number(process.env.WORKER_PORT || 3001);
-const defaultStore = createWorkflowStore(rootDir);
-const defaultAiStore = createAiSettingsStore(rootDir);
-const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore);
-defaultAiStore.getModels(false).catch(() => undefined);
-defaultAiStore.getQuota(false).catch(() => undefined);
+const WORKER_HOST = (process.env.WORKER_HOST || '127.0.0.1').trim();
+const internalApiToken = crypto.randomBytes(24).toString('hex');
+const defaultDb = createAppDatabase(rootDir);
+const defaultStore = createWorkflowStore(rootDir, { db: defaultDb });
+const defaultAiStore = createAiSettingsStore(rootDir, { db: defaultDb });
+const defaultSkillsStore = createSkillsStore(rootDir);
+const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore, {
+  skillsStore: defaultSkillsStore,
+  internalToken: internalApiToken,
+});
+defaultAiStore
+  .getAccountStatus?.(false)
+  .then((acct) => {
+    if (acct?.signedIn) {
+      defaultAiStore.getModels(false).catch(() => undefined);
+      defaultAiStore.getQuota(false).catch(() => undefined);
+    }
+  })
+  .catch(() => undefined);
 
 export function createDeskCoordinator() {
   let lastUiSeenAt = 0;
@@ -93,15 +134,60 @@ export function createDeskCoordinator() {
 
 const defaultCoordinator = createDeskCoordinator();
 
-const json = (res, status, data) => {
-  res.writeHead(status, {
+const sendJson = (req, res, status, data, extraHeaders = {}) => {
+  const corsOrigin = resolveCorsOrigin(req, process.env);
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Webhook-Secret',
-  });
+    ...SECURITY_HEADERS,
+    Vary: 'Origin',
+    'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type,Authorization,X-Api-Token,X-Webhook-Secret',
+    ...extraHeaders,
+  };
+  if (corsOrigin) headers['Access-Control-Allow-Origin'] = corsOrigin;
+  res.writeHead(status, headers);
   res.end(JSON.stringify(data));
 };
+
+const MIME_BY_EXT = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function resolveSafeStaticFile(distDir, pathname) {
+  let decoded = '';
+  try {
+    decoded = decodeURIComponent(pathname || '/');
+  } catch {
+    return null;
+  }
+  const rel = decoded.replace(/^\/+/, '');
+  if (rel.includes('\0')) return null;
+  const distRoot = path.resolve(distDir);
+  const candidate = path.resolve(distRoot, rel || 'index.html');
+  if (candidate !== distRoot && !candidate.startsWith(`${distRoot}${path.sep}`)) {
+    return null;
+  }
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    return candidate;
+  }
+  if (!path.extname(rel)) {
+    const fallbackHtml = path.join(distRoot, 'index.html');
+    if (fs.existsSync(fallbackHtml)) return fallbackHtml;
+  }
+  return null;
+}
+
+// Wrapper kompatibel agar seluruh handler memakai sendJson dengan guard CORS & header keamanan.
+const makeJsonResponder = (req) => (res, status, data, extraHeaders) => sendJson(req, res, status, data, extraHeaders);
 
 const readBody = (req) => {
   if (typeof req.__rawBody === 'string') {
@@ -153,31 +239,178 @@ async function executeAudit(targetStore, appKey = 'inventori') {
 }
 
 export function createApiHandler(opts = {}) {
-  const store = opts.stateFile ? createWorkflowStore(rootDir, opts.stateFile) : defaultStore;
-  const aiStore = opts.aiStore ?? defaultAiStore;
+  const ownDb = opts.dbPath ? createAppDatabase(rootDir, { dbPath: opts.dbPath }) : null;
+  const db = opts.db ?? ownDb ?? (!opts.stateFile && !opts.aiStore ? defaultDb : null);
+  const masterKey = db?.masterKey ?? opts.masterKey ?? resolveMasterKey(rootDir);
+  const internalToken = opts.internalToken ?? internalApiToken;
+  const distDir = opts.distDir ?? path.join(rootDir, 'dist');
+  const store = opts.stateFile ? createWorkflowStore(rootDir, { stateFile: opts.stateFile, db }) : db && db !== defaultDb ? createWorkflowStore(rootDir, { db }) : defaultStore;
+  const aiStore = opts.aiStore ?? (db && db !== defaultDb ? createAiSettingsStore(rootDir, { db }) : defaultAiStore);
+  const skillsStore = opts.skillsStore ?? defaultSkillsStore;
   const executor = opts.executor ?? defaultExecutor;
   const coordinator = opts.coordinator ?? createDeskCoordinator();
+  const rateLimiter = opts.rateLimiter ?? createRateLimiter({ maxRequests: 180, windowMs: 60_000 });
+  const loginThrottle = opts.loginThrottle ?? createLoginThrottle();
   return async (req, res) => {
-    if (req.method === 'OPTIONS') return json(res, 204, {});
+    const json = makeJsonResponder(req);
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
     const p = url.pathname;
+    if (req.method === 'OPTIONS') {
+      const origin = String(req.headers?.origin || '').trim();
+      if (origin && !resolveCorsOrigin(req, process.env)) {
+        return json(res, 403, { ok: false, error: 'Origin tidak diizinkan oleh CORS policy.' });
+      }
+      return json(res, 204, {});
+    }
+
+    if (!p.startsWith('/api/')) {
+      if ((req.method === 'GET' || req.method === 'HEAD') && fs.existsSync(distDir)) {
+        const filePath = resolveSafeStaticFile(distDir, p);
+        if (filePath) {
+          const ext = path.extname(filePath).toLowerCase();
+          const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
+          const cacheCtrl = ext === '.html' ? 'no-store' : 'public, max-age=3600';
+          res.writeHead(200, {
+            'Content-Type': mime,
+            'Cache-Control': cacheCtrl,
+            ...SECURITY_HEADERS,
+          });
+          if (req.method === 'HEAD') return res.end();
+          return res.end(fs.readFileSync(filePath));
+        }
+      }
+      return json(res, 404, { error: `Halaman/endpoint tidak ditemukan: ${p}` });
+    }
+
+    const auth = authorizeApiRequest(req, p, process.env, { masterKey, internalToken });
+    if (!auth.ok) {
+      db?.logSecurityEvent?.('http', 'auth_denied', `${auth.status} ${req.method} ${p}`);
+      return json(res, auth.status, { ok: false, error: auth.error });
+    }
+
+    if (req.method && !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) {
+      const clientKey = req.socket?.remoteAddress || 'local';
+      const rl = rateLimiter.check(clientKey);
+      if (!rl.allowed) {
+        db?.logSecurityEvent?.('http', 'rate_limited', `${clientKey} ${p}`);
+        return json(res, 429, { ok: false, error: 'Terlalu banyak permintaan mutasi. Coba lagi sebentar.' });
+      }
+    }
 
     try {
+      if (req.method === 'GET' && p === '/api/auth/session') {
+        const cfg = getAuthConfig(process.env);
+        const cookies = parseCookies(req);
+        const sess = cfg.enabled
+          ? verifySessionToken(cookies[SESSION_COOKIE_NAME], masterKey)
+          : { valid: true, username: 'operator', expiresAt: null };
+        return json(res, 200, {
+          ok: true,
+          authRequired: cfg.enabled,
+          authenticated: !cfg.enabled || Boolean(sess.valid),
+          usernameRequired: cfg.usernameRequired,
+          username: sess.valid ? sess.username : null,
+          expiresAt: sess.expiresAt || null,
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/auth/login') {
+        const clientKey = req.socket?.remoteAddress || 'local';
+        const lockState = loginThrottle.isLocked(clientKey);
+        if (lockState.locked) {
+          return json(res, 429, {
+            ok: false,
+            locked: true,
+            retryAfterSec: lockState.retryAfterSec,
+            error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${lockState.retryAfterSec} detik.`,
+          });
+        }
+        const body = await readBody(req);
+        const ver = verifyAuthCredentials(body.username, body.password ?? body.token, process.env);
+        if (!ver.ok) {
+          const fail = loginThrottle.recordFailure(clientKey);
+          db?.logSecurityEvent?.('auth', fail.locked ? 'login_locked' : 'login_failed', clientKey);
+          return json(res, fail.locked ? 429 : 401, {
+            ok: false,
+            locked: fail.locked,
+            remainingAttempts: fail.remainingAttempts,
+            retryAfterSec: fail.retryAfterSec,
+            error: fail.locked
+              ? `Terlalu banyak percobaan salah. Login dikunci sementara ${fail.retryAfterSec} detik.`
+              : `${ver.error} (Sisa ${fail.remainingAttempts} percobaan)`,
+          });
+        }
+        loginThrottle.reset(clientKey);
+        const cfg = getAuthConfig(process.env);
+        const issued = createSessionToken({ username: ver.username, ttlMs: cfg.sessionTtlMs, masterKey });
+        const cookieHeader = buildSessionCookieHeader({
+          token: issued.token,
+          maxAgeSec: Math.floor(cfg.sessionTtlMs / 1000),
+          secure: shouldUseSecureCookie(req, process.env),
+        });
+        db?.logSecurityEvent?.('auth', 'login_success', `${ver.username} @ ${clientKey}`);
+        return json(
+          res,
+          200,
+          {
+            ok: true,
+            authRequired: cfg.enabled,
+            authenticated: true,
+            usernameRequired: cfg.usernameRequired,
+            username: ver.username,
+            expiresAt: issued.expiresAt,
+          },
+          { 'Set-Cookie': cookieHeader },
+        );
+      }
+
+      if (req.method === 'POST' && p === '/api/auth/logout') {
+        const cookieHeader = buildSessionCookieHeader({
+          token: '',
+          maxAgeSec: 0,
+          secure: shouldUseSecureCookie(req, process.env),
+        });
+        db?.logSecurityEvent?.('auth', 'session_logout', req.socket?.remoteAddress || 'local');
+        return json(
+          res,
+          200,
+          { ok: true, authenticated: false },
+          { 'Set-Cookie': cookieHeader },
+        );
+      }
+
       if (req.method === 'GET' && p === '/api/health') {
         reloadMcpEnv(rootDir);
-        const ts = readTeamStandardsSummary(rootDir);
+        const authCfg = getAuthConfig(process.env);
         return json(res, 200, {
           ok: true,
           mode: 'tahap_2_worker',
           amora: getAmoraStatus(process.env),
           mcp: getMcpConfigStatus(process.env),
-          teamStandards: {
-            available: ts.available,
-            rulesCount: ts.rules.length,
-            skillsCount: ts.skills.length,
-          },
+          skills: skillsStore.getSummary(),
           knowledgeCount: readKnowledgeDocs(rootDir).length,
           auditDailyTime: process.env.AUDIT_DAILY_TIME || '09:00',
+          security: {
+            sqliteWal: Boolean(db),
+            journalMode: db?.getJournalMode?.() || 'json',
+            encryption: 'aes-256-gcm',
+            authEnabled: authCfg.enabled,
+          },
+        });
+      }
+
+      if (req.method === 'GET' && p === '/api/security/status') {
+        const authCfg = getAuthConfig(process.env);
+        return json(res, 200, {
+          ok: true,
+          sqliteWal: Boolean(db),
+          journalMode: db?.getJournalMode?.() || 'json',
+          dbFile: db ? path.basename(db.dbPath) : null,
+          encryption: 'aes-256-gcm',
+          corsRestricted: !(process.env.ALLOWED_ORIGINS || '').includes('*'),
+          authEnabled: authCfg.enabled,
+          usernameRequired: authCfg.usernameRequired,
+          recentEvents: db?.listSecurityEvents?.(15) || [],
         });
       }
 
@@ -186,17 +419,12 @@ export function createApiHandler(opts = {}) {
         const execStatus = executor.getStatus();
         if (execStatus.status === 'running') executor.refreshRepo?.().catch(() => undefined);
         aiStore.getQuota(false).catch(() => undefined);
-        const ts = readTeamStandardsSummary(rootDir);
         return json(res, 200, {
           state: store.get(),
           integrations: {
             amora: getAmoraStatus(process.env),
             mcp: getMcpConfigStatus(process.env),
-            teamStandards: {
-              available: ts.available,
-              rulesCount: ts.rules.length,
-              skillsCount: ts.skills.length,
-            },
+            skills: skillsStore.getSummary(),
           },
           execution: execStatus,
           ai: aiStore.get(),
@@ -210,8 +438,14 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'GET' && p === '/api/ai/settings') {
-        const refresh = url.searchParams.get('refresh') === '1';
-        const [models] = await Promise.all([aiStore.getModels(refresh), aiStore.getQuota(refresh)]);
+        const refreshQuota = url.searchParams.get('refresh') === '1';
+        const refreshModels = url.searchParams.get('models') === '1';
+        const acct = await (aiStore.getAccountStatus?.(refreshQuota) ?? Promise.resolve(aiStore.get().account));
+        const curSession = aiStore.get().loginSession;
+        const canFetch = Boolean(acct?.signedIn) && !curSession?.active;
+        const [models] = canFetch
+          ? await Promise.all([aiStore.getModels(refreshModels), aiStore.getQuota(refreshQuota)])
+          : [[]];
         return json(res, 200, { ok: true, ai: aiStore.get(), models });
       }
 
@@ -220,10 +454,148 @@ export function createApiHandler(opts = {}) {
         return json(res, 200, { ok: true, ai: aiStore.updateSettings(body) });
       }
 
+      if (req.method === 'GET' && p === '/api/ai/accounts') {
+        const ai = aiStore.get();
+        return json(res, 200, {
+          ok: true,
+          accounts: ai.accounts || [],
+          activeAccountId: ai.activeAccountId || null,
+          autoSwap: ai.autoSwap || null,
+          ai,
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/accounts') {
+        const body = await readBody(req);
+        const out = aiStore.upsertAccount?.(body) ?? { ok: false, error: 'Pool akun belum didukung.', ai: aiStore.get() };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'DELETE' && p === '/api/ai/accounts') {
+        const id = url.searchParams.get('id') || '';
+        const out = aiStore.deleteAccount?.(id) ?? { ok: false, error: 'Pool akun belum didukung.', ai: aiStore.get() };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/accounts/activate') {
+        const body = await readBody(req);
+        executor.stopExecution?.();
+        const out = await (aiStore.activateAccount?.(body.id, { mode: body.mode }) ?? {
+          ok: false,
+          error: 'Pool akun belum didukung.',
+          ai: aiStore.get(),
+        });
+        const models = out.ai?.account?.signedIn && !out.ai?.loginSession?.active ? await aiStore.getModels(false) : [];
+        return json(res, out.ok ? 200 : 400, { ...out, models });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/accounts/auto-swap') {
+        const body = await readBody(req);
+        const ai = aiStore.updateAutoSwap?.(body) ?? aiStore.get();
+        return json(res, 200, { ok: true, autoSwap: ai.autoSwap, ai });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/account/login') {
+        const body = await readBody(req);
+        executor.stopExecution?.();
+        const out = await (aiStore.startLogin?.({ mode: body.mode, switchAccount: Boolean(body.switchAccount) }) ?? {
+          ok: false,
+          error: 'Fitur login belum tersedia.',
+          ai: aiStore.get(),
+        });
+        const models = out.ai?.account?.signedIn && !out.ai?.loginSession?.active ? await aiStore.getModels(false) : [];
+        return json(res, out.ok ? 200 : 400, { ...out, models });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/account/code') {
+        const body = await readBody(req);
+        const out = await (aiStore.submitLoginCode?.(body.code) ?? {
+          ok: false,
+          error: 'Fitur login kode belum tersedia.',
+          ai: aiStore.get(),
+        });
+        const models = out.ai?.account?.signedIn && !out.ai?.loginSession?.active ? await aiStore.getModels(true) : [];
+        return json(res, out.ok ? 200 : 400, { ...out, models });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/account/login/cancel') {
+        const ai = aiStore.cancelLogin?.() ?? aiStore.get();
+        return json(res, 200, { ok: true, ai, models: [] });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/account/logout') {
+        executor.stopExecution?.();
+        db?.logSecurityEvent?.('auth', 'account_logout', 'Logout akun Antigravity');
+        const out = await (aiStore.logoutAccount?.() ?? {
+          ok: false,
+          error: 'Fitur logout belum tersedia.',
+          ai: aiStore.get(),
+        });
+        return json(res, out.ok ? 200 : 400, { ...out, models: [] });
+      }
+
       if (req.method === 'GET' && p === '/api/knowledge') {
         return json(res, 200, {
           docs: readKnowledgeDocs(rootDir),
-          teamStandards: readTeamStandardsSummary(rootDir),
+        });
+      }
+
+      if (req.method === 'GET' && p === '/api/skills') {
+        return json(res, 200, {
+          ok: true,
+          skillsDir: 'skills',
+          summary: skillsStore.getSummary(),
+          skills: skillsStore.list(),
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/skills') {
+        const body = await readBody(req);
+        const out = skillsStore.create(body);
+        if (!out.ok) return json(res, out.status || 400, out);
+        return json(res, 201, {
+          ok: true,
+          skill: out.skill,
+          summary: skillsStore.getSummary(),
+          skills: skillsStore.list(),
+        });
+      }
+
+      if (req.method === 'PUT' && p === '/api/skills') {
+        const body = await readBody(req);
+        const id = body.id || url.searchParams.get('id') || '';
+        const out = skillsStore.update(id, body);
+        if (!out.ok) return json(res, out.status || 400, out);
+        return json(res, 200, {
+          ok: true,
+          skill: out.skill,
+          summary: skillsStore.getSummary(),
+          skills: skillsStore.list(),
+        });
+      }
+
+      if ((req.method === 'PATCH' || req.method === 'POST') && p === '/api/skills/toggle') {
+        const body = await readBody(req);
+        const id = body.id || url.searchParams.get('id') || '';
+        const out = skillsStore.toggle(id, body.enabled);
+        if (!out.ok) return json(res, out.status || 400, out);
+        return json(res, 200, {
+          ok: true,
+          skill: out.skill,
+          summary: skillsStore.getSummary(),
+          skills: skillsStore.list(),
+        });
+      }
+
+      if (req.method === 'DELETE' && p === '/api/skills') {
+        const id = url.searchParams.get('id') || '';
+        const out = skillsStore.remove(id);
+        if (!out.ok) return json(res, out.status || 400, out);
+        return json(res, 200, {
+          ok: true,
+          deletedId: out.deletedId,
+          summary: skillsStore.getSummary(),
+          skills: skillsStore.list(),
         });
       }
 
@@ -254,7 +626,8 @@ export function createApiHandler(opts = {}) {
         if (body.autoCommit && prevTk && (prevTk.stage === 'dev_work' || prevTk.stage === 'qa_rework')) {
           const prevApp = findApp(prevTk.appKey);
           const slug = prevTk.devBranch || `${prevTk.kind === 'request' ? 'feat' : 'fix'}/${prevTk.id.toLowerCase()}-${prevApp.key}`;
-          commitResult = await commitTicketBranch(prevApp.repoPath, slug, body.commitMessage);
+          const workDir = resolveTicketWorkDir(resolveAppRepoPath(prevApp), prevTk.id);
+          commitResult = await commitTicketBranch(workDir, slug, body.commitMessage);
         }
 
         const nextState = store.advance({
@@ -270,7 +643,7 @@ export function createApiHandler(opts = {}) {
           tk && tk.stage !== 'done' && tk.stage !== 'pm_clarify'
             ? roleKeyForApp(STAGE_INFO[tk.stage].owner, tk.appKey)
             : null;
-        executor.refreshRepo?.(tk?.appKey).catch(() => undefined);
+        executor.refreshRepo?.(tk?.appKey, tk?.id).catch(() => undefined);
         if (nextOwnerKey && nextOwnerKey !== prevOwnerKey && coordinator.isUiActive()) {
           coordinator.invalidateActor(nextOwnerKey);
           executor.notifyDeskPreparation?.(tk, OWNER_LABEL[nextOwnerKey] || nextOwnerKey);
@@ -280,7 +653,8 @@ export function createApiHandler(opts = {}) {
         let qaResult = null;
         if (body.autoQa && tk) {
           const tkApp = findApp(tk.appKey);
-          qaResult = await runRepoQaVerification(tkApp.repoPath, tk.devBranch || '');
+          const workDir = resolveTicketWorkDir(resolveAppRepoPath(tkApp), tk.id);
+          qaResult = await runRepoQaVerification(workDir, tk.devBranch || '');
           executor.notifyQaResult?.(tk, qaResult, commitResult?.commitHash || null);
         }
         return json(res, 200, {
@@ -292,7 +666,11 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/clarify') {
         const body = await readBody(req);
-        const nextState = store.clarify({ ticketId: body.ticketId, title: body.title });
+        const nextState = store.clarify({
+          ticketId: body.ticketId,
+          title: body.title,
+          clarification: body.clarification,
+        });
         const targetId = body.ticketId || nextState.activeTicketId;
         const tk = nextState.tickets.find((t) => t.id === targetId);
         executor.notifyStageProgress?.(tk, 'clarify');
@@ -301,6 +679,15 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/execute') {
         const body = await readBody(req);
+        const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
+        if (!acct?.signedIn || aiStore.get().loginSession?.active) {
+          return json(res, 400, {
+            ok: false,
+            error: 'Akun Antigravity belum login atau sedang ganti akun. Login terlebih dahulu di Setting AI.',
+            execution: executor.getStatus(),
+            state: store.get(),
+          });
+        }
         const curState = store.get();
         const targetId = String(body.ticketId || curState.activeTicketId || '');
         const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
@@ -315,9 +702,98 @@ export function createApiHandler(opts = {}) {
             }
           }
         }
-        const baseUrl = `http://${req.headers.host || `127.0.0.1:${PORT}`}`;
+        const localPort = req.socket?.localPort || PORT;
+        const baseUrl = `http://127.0.0.1:${localPort}`;
         const out = await executor.startExecution(ticket, baseUrl, store);
         return json(res, out.ok ? 200 : 400, { ...out, state: store.get() });
+      }
+
+      if (req.method === 'GET' && p === '/api/tickets/diff') {
+        const ticketId = url.searchParams.get('ticketId') || store.get().activeTicketId || '';
+        if (!ticketId) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId wajib diisi.' });
+        }
+        const tk = store.get().tickets.find((t) => t.id === ticketId);
+        if (!tk) {
+          return json(res, 404, { ok: false, error: `Tiket ${ticketId} tidak ditemukan.` });
+        }
+        const app = findApp(tk.appKey);
+        const repoPath = resolveAppRepoPath(app);
+        const diff = await getTicketDiffSnapshot(repoPath, tk.id, tk.devBranch || '');
+        return json(res, diff.ok ? 200 : 400, {
+          ticketId: tk.id,
+          appKey: tk.appKey,
+          appName: app.nama,
+          mergeStatus: tk.mergeStatus || null,
+          ...diff,
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/git-merge') {
+        const body = await readBody(req);
+        const targetId = String(body.ticketId || store.get().activeTicketId || '');
+        if (!targetId) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId wajib diisi.' });
+        }
+        const tk = store.get().tickets.find((t) => t.id === targetId);
+        if (!tk) {
+          return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
+        }
+        const app = findApp(tk.appKey);
+        const repoPath = resolveAppRepoPath(app);
+        const slug = tk.devBranch || `${tk.kind === 'request' ? 'feat' : 'fix'}/${tk.id.toLowerCase()}-${app.key}`;
+        const out = await mergeTicketWorktreeToBase(repoPath, tk.id, slug, {
+          cleanupAfter: body.cleanupAfter !== false,
+          targetBranch: typeof body.targetBranch === 'string' ? body.targetBranch : '',
+        });
+        if (!out.ok) {
+          return json(res, 400, { ...out, state: store.get() });
+        }
+        const targetKind = out.baseBranch === 'production' ? 'production' : 'development';
+        const nextState = store.mergeBranch(targetKind, tk.id, out.branch || slug);
+        db?.logSecurityEvent?.('git', 'merge_branch', `${out.branch || slug} -> ${out.baseBranch} (${out.mergeCommitHash || '-'})`);
+        executor.refreshRepo?.(tk.appKey, tk.id).catch(() => undefined);
+        return json(res, 200, { ...out, state: nextState });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/worktree-cleanup') {
+        const body = await readBody(req);
+        const targetId = String(body.ticketId || store.get().activeTicketId || '');
+        if (!targetId) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId wajib diisi.' });
+        }
+        const tk = store.get().tickets.find((t) => t.id === targetId);
+        if (!tk) {
+          return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
+        }
+        const app = findApp(tk.appKey);
+        const repoPath = resolveAppRepoPath(app);
+        const out = await cleanupTicketWorktrees(repoPath, tk.id, {
+          requireClean: !body.force,
+          force: Boolean(body.force),
+        });
+        if (!out.ok) {
+          return json(res, 400, { ...out, state: store.get() });
+        }
+        executor.refreshRepo?.(tk.appKey, tk.id).catch(() => undefined);
+        return json(res, 200, { ...out, state: store.get() });
+      }
+
+      if (req.method === 'GET' && p === '/api/execution/logs') {
+        const ticketId = url.searchParams.get('ticketId') || store.get().activeTicketId || '';
+        if (!ticketId) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId wajib diisi.' });
+        }
+        const tail = Number(url.searchParams.get('tail') || 250);
+        const logOut = executor.getExecutionLogs?.(ticketId, tail) ?? {
+          ok: true,
+          ticketId,
+          exists: false,
+          logFile: `server/logs/${ticketId}.log`,
+          content: '',
+          totalLines: 0,
+        };
+        return json(res, 200, logOut);
       }
 
       if (req.method === 'POST' && p === '/api/tickets/execute/stop') {
@@ -345,6 +821,14 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/anomalies/audit') {
         const body = await readBody(req);
+        const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
+        if (!acct?.signedIn || aiStore.get().loginSession?.active) {
+          return json(res, 400, {
+            ok: false,
+            error: 'Akun Antigravity belum login atau sedang ganti akun. Cek anomali dinonaktifkan sementara.',
+            state: store.get(),
+          });
+        }
         const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
         const anomKey = roleKeyForApp('anomali', appKey);
         if (coordinator.isUiActive() && coordinator.getPhases()[anomKey] !== 'ready') {
@@ -386,7 +870,10 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/reset') {
-        return json(res, 200, { state: store.reset() });
+        const execState = executor.resetExecution?.() ?? executor.getStatus?.() ?? null;
+        const uniqueRepos = [...new Set(APP_CATALOG.map((a) => resolveAppRepoPath(a)).filter(Boolean))];
+        await Promise.all(uniqueRepos.map((rp) => cleanupTicketWorktrees(rp).catch(() => undefined)));
+        return json(res, 200, { state: store.reset(), ...(execState ? { execution: execState } : {}) });
       }
 
       return json(res, 404, { error: `Endpoint tidak ditemukan: ${p}` });
@@ -409,6 +896,8 @@ export function startAuditScheduler(targetStore = defaultStore, coord = defaultC
     const target = process.env.AUDIT_DAILY_TIME || '09:00';
     if (hm === target && lastAuditDay !== day) {
       lastAuditDay = day;
+      const acct = await defaultAiStore.getAccountStatus?.(false).catch(() => null);
+      if (!acct?.signedIn || defaultAiStore.get().loginSession?.active) return;
       if (coord.isUiActive()) await coord.waitForReady('anomali', 6500);
       executeAudit(targetStore).catch((err) => console.error('[Audit 09:00 gagal]', err));
     }
@@ -418,8 +907,9 @@ export function startAuditScheduler(targetStore = defaultStore, coord = defaultC
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const server = createWorkerServer({ coordinator: defaultCoordinator });
-  server.listen(PORT, () => {
-    console.log(`[Aurora Worker Tahap 2] Aktif di http://localhost:${PORT}`);
+  server.listen(PORT, WORKER_HOST, () => {
+    console.log(`[Aurora Worker Tahap 2] Aktif di http://${WORKER_HOST}:${PORT}`);
   });
+  defaultExecutor.startOrphanSweep?.();
   startAuditScheduler(defaultStore, defaultCoordinator);
 }

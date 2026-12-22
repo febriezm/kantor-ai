@@ -34,12 +34,27 @@ t('timelapse empat babak, berulang', () => {
 });
 t('agen santai pergi dan kembali', () => {
   const seen = new Set();
-  for (let x = 0; x < 64; x += 0.5) seen.add(O.idleAt('pm', x).spot);
-  assert.ok(seen.has('meja') && seen.has('ibadah') && seen.size === 5);
+  for (let x = 0; x < 96; x += 0.5) seen.add(O.idleAt('pm', x).spot);
+  assert.ok(seen.has('meja') && seen.has('ibadah') && seen.has('rapat') && seen.size === 6);
+
+  const seenDev = new Set();
+  for (let x = 0; x < 96; x += 0.5) seenDev.add(O.idleAt('developer', x).spot);
+  assert.ok(seenDev.has('server') && seenDev.has('rapat'));
 
   const seenF2 = new Set();
-  for (let x = 0; x < 64; x += 0.5) seenF2.add(O.idleAt('pm_ak', x).spot);
-  assert.ok(seenF2.has('meja') && seenF2.has('rooftop') && seenF2.has('lounge') && seenF2.has('pantry') && !seenF2.has('ibadah') && seenF2.size === 5);
+  for (let x = 0; x < 96; x += 0.5) seenF2.add(O.idleAt('pm_ak', x).spot);
+  assert.ok(seenF2.has('meja') && seenF2.has('rooftop') && seenF2.has('lounge') && seenF2.has('arsip') && seenF2.has('rapat') && !seenF2.has('ibadah'));
+
+  const seenDevAk = new Set();
+  for (let x = 0; x < 96; x += 0.5) seenDevAk.add(O.idleAt('developer_ak', x).spot);
+  assert.ok(seenDevAk.has('pantry') && seenDevAk.has('rapat'));
+
+  // Detik 36 (jendela 32..48): seluruh tim di Lantai 1 & Lantai 2 serentak rapat bersama di Ruang Rapat
+  for (const k of ['pm', 'anomali', 'developer', 'tester', 'techwriter', 'pm_ak', 'anomali_ak', 'developer_ak', 'tester_ak', 'techwriter_ak']) {
+    const res = O.idleAt(k, 36);
+    assert.equal(res.spot, 'rapat');
+    assert.equal(res.k, 1);
+  }
 });
 t('meja dan Mission Board', () => {
   const desks = O.officeDesks(1, '10:00');
@@ -113,33 +128,47 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
     title: 'Stok opname gudang selisih',
     time: '08:20',
   });
-  assert.equal(sim.activeTicketId, 'AMR-102');
-  // Tanpa klik ON/OFF: hanya PM (pemilik intake_pm) otomatis ke meja; role lain tetap bebas santai
-  const intakeDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
-  assert.equal(intakeDesks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
-  assert.equal(intakeDesks.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
-  assert.equal(intakeDesks.find((d) => d.desk.key === 'tester').doing.activity, 'siaga');
-  assert.equal(intakeDesks.find((d) => d.desk.key === 'techwriter').doing.activity, 'siaga');
-  assert.equal(intakeDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'siaga');
+  // Task baru masuk antrian (activeTicketId = null): PM dan seluruh actor lain tetap santai sampai task dipilih & klik Eksekusi
+  assert.equal(sim.activeTicketId, null);
+  assert.equal(sim.handoff, null);
+  const queuedDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
+  assert.ok(queuedDesks.every((d) => d.doing.activity === 'siaga'));
+
+  // Walau task dipilih pada Mission Board tapi belum klik Eksekusi, PM tetap santai
+  sim = { ...sim, activeTicketId: 'AMR-102' };
+  const selectedNotExecDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
+  assert.equal(selectedNotExecDesks.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
+
+  // Saat klik Eksekusi (preparingActors: ['pm'] / executingTicketId: 'AMR-102'), PM menuju meja dan mulai langkah 1
+  const execStartDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim, false, Date.now(), {
+    phases: { pm: 'walking_to_desk' },
+    preparingActors: ['pm'],
+    executingTicketId: 'AMR-102',
+  });
+  assert.equal(execStartDesks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
+  assert.ok(execStartDesks.find((d) => d.desk.key === 'pm').doing.label.includes('menuju meja'));
+  assert.equal(execStartDesks.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
   assert.equal(sim.tickets[0].stage, 'intake_pm');
   sim = W.advanceSimulation(sim, { rejectPm: true, reason: 'Modul tujuan belum disebutkan' }); // 1b. PM belum paham -> kembalikan
   assert.equal(sim.tickets[0].stage, 'pm_clarify');
   assert.equal(sim.tickets[0].pmClarifyCount, 1);
   assert.equal(sim.tickets[0].pmNotes[0], 'Modul tujuan belum disebutkan');
-  sim = W.clarifyTicket(sim, { ticketId: 'AMR-102', title: 'Stok opname gudang selisih pada module Opname' }); // diperjelas user
+  sim = W.clarifyTicket(sim, { ticketId: 'AMR-102', clarification: 'khusus pada module Opname' }); // lanjutkan prompt sebelumnya
   assert.equal(sim.tickets[0].stage, 'intake_pm');
-  assert.equal(sim.tickets[0].title, 'Stok opname gudang selisih pada module Opname');
+  assert.equal(sim.tickets[0].originalTitle, 'Stok opname gudang selisih');
+  assert.equal(sim.tickets[0].clarifications.length, 1);
+  assert.equal(sim.tickets[0].title, 'Stok opname gudang selisih — Klarifikasi: khusus pada module Opname');
   sim = W.advanceSimulation(sim); // 2. mapping_pm (PM sudah paham)
   assert.equal(sim.tickets[0].stage, 'mapping_pm');
   const step2Desks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
   assert.equal(step2Desks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
   assert.equal(step2Desks.find((d) => d.desk.key === 'developer').doing.activity, 'siaga');
-  sim = W.advanceSimulation(sim); // 3-5. dev_work (Developer bertugas, PM tetap di meja karena AMR-101 masih di intake_pm)
+  sim = W.advanceSimulation(sim); // 3-5. dev_work (Developer bertugas, PM santai karena AMR-101 belum dieksekusi)
   assert.equal(sim.tickets[0].stage, 'dev_work');
   assert.equal(sim.tickets[0].devBranch, 'fix/amr-102-inventori');
   const multiRoleDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
   assert.equal(multiRoleDesks.find((d) => d.desk.key === 'developer').doing.activity, 'kerja');
-  assert.equal(multiRoleDesks.find((d) => d.desk.key === 'pm').doing.activity, 'kerja');
+  assert.equal(multiRoleDesks.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
   sim = W.advanceSimulation(sim); // 6. qa_test (Developer bebas santai, Tester otomatis bertugas)
   assert.equal(sim.tickets[0].stage, 'qa_test');
   const qaDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), sim);
@@ -261,19 +290,39 @@ t('parseTabularMcp mengurai output sp_simentor_anomali', () => {
   assert.equal(parsed[1].keterangan, 'Jumlah stok yang minus');
   assert.equal(parsed[1].jumlah, '3');
 });
-const { parseAgyStreamLine, createTicketExecutor, buildExecutionPrompt, classifyExecutionProfile, buildAgySpawnConfig } = await import(
+const { parseAgyStreamLine, parseAgyStreamEvents, createTicketExecutor, buildExecutionPrompt, classifyExecutionProfile, buildAgySpawnConfig } = await import(
   '../server/executor.mjs'
 );
-const { readTeamStandardsSummary } = await import('../server/team-standards.mjs');
-const { discoverCandidateModuleFiles, prepareTicketBranch, commitTicketBranch, runRepoQaVerification } = await import(
-  '../server/repo-tools.mjs'
-);
-t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt eksekusi + Fast-Track task ringan', () => {
-  const ts = readTeamStandardsSummary(root);
-  assert.equal(ts.available, true);
-  assert.ok(ts.rules.some((r) => r.id === 'database-write-guard'));
-  assert.ok(ts.skills.some((s) => s.id === 'ajax-preloader-loading-state'));
-
+const { buildCleanCliEnv, createOutputDeduper, createSafeLogStreamOps } = await import('../server/process-tools.mjs');
+const {
+  authorizeApiRequest,
+  createLoginThrottle,
+  createRateLimiter,
+  createSessionToken,
+  decryptSecret,
+  encryptSecret,
+  hashPassword,
+  isEncryptedSecret,
+  redactSecrets,
+  resolveCorsOrigin,
+  resolveMasterKey,
+  verifyPassword,
+  verifySessionToken,
+} = await import('../server/security.mjs');
+const { createAppDatabase } = await import('../server/storage.mjs');
+const {
+  cleanupTicketWorktrees,
+  commitTicketBranch,
+  discoverCandidateModuleFiles,
+  getTicketDiffSnapshot,
+  getWorktreeMode,
+  prepareTicketBranch,
+  prepareTicketWorkspace,
+  resolveAppRepoPath,
+  resolveTicketWorkDir,
+  runRepoQaVerification,
+} = await import('../server/repo-tools.mjs');
+t('executor: Fast-Track task ringan, spawn args, & kelanjutan klarifikasi prompt', () => {
   const lightTicket = {
     id: 'AMR-200',
     pdam: 'PDAM Tirta Sukapura',
@@ -288,15 +337,12 @@ t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt ekse
   assert.ok(fastPrompt.includes('"toStage":"dev_work"'));
   assert.ok(fastPrompt.includes('"toStage":"done"'));
   assert.ok(fastPrompt.includes('"autoCommit":true'));
-  assert.ok(fastPrompt.includes('database-write-guard'));
-  assert.ok(fastPrompt.includes('kebab-case'));
 
   const fastSpawn = buildAgySpawnConfig({
     prompt: fastPrompt,
     app: { repoPath: root },
     profile: 'fast',
     model: 'gemini-4-hydrogen-low',
-    teamSummary: ts,
   });
   assert.equal(fastSpawn.cwd, root);
   assert.ok(fastSpawn.args.includes('--disable-slash-commands'));
@@ -309,10 +355,9 @@ t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt ekse
     app: { repoPath: root },
     profile: 'full',
     model: '',
-    teamSummary: ts,
   });
   assert.ok(fullSpawn.args.includes('--disable-slash-commands'));
-  assert.ok(fullSpawn.args.includes('--add-dir'));
+  assert.equal(fullSpawn.args.includes('--add-dir'), false);
 
   const heavyTicket = {
     id: 'AMR-201',
@@ -324,11 +369,24 @@ t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt ekse
   };
   assert.equal(classifyExecutionProfile(heavyTicket, 'auto'), 'full');
   const prompt = buildExecutionPrompt(heavyTicket, 'http://127.0.0.1:3001', root);
-  assert.ok(prompt.includes('antigravity-team'));
-  assert.ok(prompt.includes('database-write-guard'));
-  assert.ok(prompt.includes('ajax-preloader-loading-state'));
-  assert.ok(prompt.includes('FETCH_ASSOC'));
-  assert.ok(prompt.includes('kebab-case'));
+  assert.ok(prompt.includes('ATURAN EKSEKUSI WAJIB'));
+  assert.ok(prompt.includes('Read-Only'));
+
+  const clarifiedPrompt = buildExecutionPrompt(
+    {
+      ...lightTicket,
+      originalTitle: 'Ubah label judul',
+      title: 'Ubah label judul — Klarifikasi: pada Master Jenis Barang',
+      pmNotes: ['Sebutkan modul & nama label yang dimaksud'],
+      clarifications: [{ question: 'Sebutkan modul & nama label yang dimaksud', answer: 'pada Master Jenis Barang', at: '12:12' }],
+    },
+    'http://127.0.0.1:3001',
+    root,
+  );
+  assert.ok(clarifiedPrompt.includes('LANJUTAN KLARIFIKASI PROMPT SEBELUMNYA'));
+  assert.ok(clarifiedPrompt.includes('Sebutkan modul & nama label yang dimaksud'));
+  assert.ok(clarifiedPrompt.includes('pada Master Jenis Barang'));
+  assert.ok(clarifiedPrompt.includes('Ubah label judul — Klarifikasi: pada Master Jenis Barang'));
 
   // Uji toStage loncat cepat PM->Dev & TechWriter->Done
   let fastSim = W.createTicket(W.createInitialSimState(), {
@@ -339,11 +397,11 @@ t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt ekse
     title: lightTicket.title,
     time: '09:10',
   });
-  fastSim = W.advanceSimulation(fastSim, { toStage: 'dev_work' });
+  fastSim = W.advanceSimulation(fastSim, { ticketId: fastSim.tickets[0].id, toStage: 'dev_work' });
   assert.equal(fastSim.tickets[0].stage, 'dev_work');
-  fastSim = W.advanceSimulation(fastSim); // qa_test
-  fastSim = W.advanceSimulation(fastSim, { failQa: false }); // tech_doc
-  fastSim = W.advanceSimulation(fastSim, { toStage: 'done', summary: 'Ringkasan: ubah label' });
+  fastSim = W.advanceSimulation(fastSim, { ticketId: fastSim.tickets[0].id }); // qa_test
+  fastSim = W.advanceSimulation(fastSim, { ticketId: fastSim.tickets[0].id, failQa: false }); // tech_doc
+  fastSim = W.advanceSimulation(fastSim, { ticketId: fastSim.tickets[0].id, toStage: 'done', summary: 'Ringkasan: ubah label' });
   assert.equal(fastSim.tickets[0].stage, 'done');
   assert.equal(fastSim.tickets[0].mergeStatus, 'ready_for_merge');
 });
@@ -404,7 +462,7 @@ t('integrasi antigravity-team: standar rules & skills otomatis masuk prompt ekse
     fsSync.rmSync(tmpRepo, { recursive: true, force: true });
   }
 }
-t('parseAgyStreamLine mengurai event stream-json agy', () => {
+t('parseAgyStreamLine & parseAgyStreamEvents mengurai event stream-json agy', () => {
   const initEv = parseAgyStreamLine(JSON.stringify({ event: 'init', conversation_id: 'abc12345-6789' }));
   assert.equal(initEv.kind, 'init');
   assert.equal(initEv.conversationId, 'abc12345-6789');
@@ -415,6 +473,24 @@ t('parseAgyStreamLine mengurai event stream-json agy', () => {
   assert.equal(toolEv.kind, 'tool');
   assert.ok(toolEv.detail.includes('Controller.php'));
 
+  const multiEv = parseAgyStreamEvents(
+    JSON.stringify({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'thinking', thinking: 'Mengecek file Master Barang terlebih dahulu.' },
+          { type: 'tool_use', name: 'run_command', input: { CommandLine: 'php -l app/Modules/Defaults/Master/Barang/Controller.php' } },
+          { type: 'text', text: 'Perubahan label selesai diterapkan.' },
+        ],
+      },
+    }),
+  );
+  assert.equal(multiEv.length, 3);
+  assert.equal(multiEv[0].kind, 'thinking');
+  assert.equal(multiEv[1].kind, 'cmd');
+  assert.ok(multiEv[1].detail.startsWith('$ php -l'));
+  assert.equal(multiEv[2].kind, 'message');
+
   const resEv = parseAgyStreamLine(JSON.stringify({ event: 'result', result: { status: 'OK', num_turns: 3, duration_seconds: 12 } }));
   assert.equal(resEv.kind, 'result_ok');
 
@@ -424,8 +500,162 @@ t('parseAgyStreamLine mengurai event stream-json agy', () => {
   assert.equal(st.feed.length, 1);
   assert.ok(st.currentAction.includes('AMR-102'));
 });
+const { EventEmitter } = await import('node:events');
+const fsSyncMod = await import('node:fs');
+const { execFileSync: execFileSyncMod } = await import('node:child_process');
+{
+  // Uji process-tools, idle timeout, dedup stream, log persisten, dan orphan recovery (Poin 1)
+  const cleanEnv = buildCleanCliEnv({ PATH: '/usr/bin', CLAUDECODE: '1', CLAUDE_CODE: '1' });
+  assert.equal(cleanEnv.CLAUDECODE, undefined);
+  assert.equal(cleanEnv.CLAUDE_CODE, undefined);
+  assert.equal(cleanEnv.NO_COLOR, '1');
+  assert.equal(cleanEnv.FORCE_COLOR, '0');
+  assert.equal(cleanEnv.CI, '1');
+
+  const deduper = createOutputDeduper(1500);
+  assert.equal(deduper.shouldSkip('AMR-1', 'stdout', 'baris sama', 1000), false);
+  assert.equal(deduper.shouldSkip('AMR-1', 'stdout', 'baris sama', 1500), true);
+  assert.equal(deduper.shouldSkip('AMR-1', 'stdout', 'baris sama', 3000), false);
+
+  const tmpLogsDir = fsSyncMod.mkdtempSync(path.join(os.tmpdir(), 'aurora-exec-logs-'));
+  const tmpTargetRepo = fsSyncMod.mkdtempSync(path.join(os.tmpdir(), 'aurora-exec-repo-'));
+  try {
+    const safeOps = createSafeLogStreamOps(path.join(tmpLogsDir, 'safe-ops.log'));
+    assert.equal(safeOps.safeWrite('baris pertama\n'), true);
+    await new Promise((r) => safeOps.safeEnd(r));
+    assert.equal(safeOps.safeWrite('setelah ditutup\n'), false);
+
+    execFileSyncMod('git', ['init', '-b', 'development'], { cwd: tmpTargetRepo, windowsHide: true });
+    execFileSyncMod('git', ['config', 'user.email', 'test@aurora.local'], { cwd: tmpTargetRepo, windowsHide: true });
+    execFileSyncMod('git', ['config', 'user.name', 'Test'], { cwd: tmpTargetRepo, windowsHide: true });
+    fsSyncMod.writeFileSync(path.join(tmpTargetRepo, 'README.md'), 'init\n');
+    execFileSyncMod('git', ['add', '-A'], { cwd: tmpTargetRepo, windowsHide: true });
+    execFileSyncMod('git', ['commit', '-m', 'init'], { cwd: tmpTargetRepo, windowsHide: true });
+
+    // Siapkan marker orphan seolah worker sebelumnya mati paksa
+    fsSyncMod.writeFileSync(
+      path.join(tmpLogsDir, 'active-run.json'),
+      JSON.stringify({ ticketId: 'AMR-098', pid: 999999, startedAt: Date.now() - 10000 }),
+    );
+
+    let killedPid = null;
+    let spawnedChild = null;
+    const fakeSpawn = () => {
+      const ch = new EventEmitter();
+      ch.pid = 424242;
+      ch.stdout = new EventEmitter();
+      ch.stderr = new EventEmitter();
+      ch.kill = () => undefined;
+      spawnedChild = ch;
+      return ch;
+    };
+
+    const exTest = createTicketExecutor(root, null, {
+      logsDir: tmpLogsDir,
+      idleTimeoutMs: 70,
+      hardTimeoutMs: 5000,
+      dedupWindowMs: 1500,
+      spawnFn: fakeSpawn,
+      killFn: (pid) => {
+        killedPid = pid;
+      },
+      isPidAliveFn: () => false,
+      findAppFn: () => ({
+        key: 'inventori',
+        floor: 1,
+        nama: 'Inventori Test',
+        knowledgeFile: 'knowledge/inventori.md',
+        repoPath: tmpTargetRepo,
+        mcpDb: 'db_test',
+      }),
+      prepareBranchFn: async (_rp, slug) => ({ prepared: true, branch: slug }),
+      discoverCandidatesFn: () => [],
+    });
+
+    assert.equal(exTest.recoverOrphans(), true);
+    assert.equal(fsSyncMod.existsSync(path.join(tmpLogsDir, 'active-run.json')), false);
+    const orphanLog = exTest.getExecutionLogs('AMR-098', 50);
+    assert.equal(orphanLog.exists, true);
+    assert.ok(orphanLog.content.includes('ORPHAN RECOVERY'));
+
+    // Jalankan simulasi eksekusi + dedup stdout + idle timeout pada repo sementara terisolasi
+    const startOut = await exTest.startExecution(
+      {
+        id: 'AMR-950',
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'inventori',
+        kind: 'request',
+        title: 'Ubah label testing timeout',
+        stage: 'intake_pm',
+      },
+      'http://127.0.0.1:3001',
+      null,
+    );
+    assert.equal(startOut.ok, true);
+    assert.equal(exTest.getStatus().status, 'running');
+    assert.equal(exTest.getStatus().pid, 424242);
+
+    const dupLine = `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Memproses baris sama' }] } })}\n`;
+    spawnedChild.stdout.emit('data', Buffer.from(dupLine));
+    spawnedChild.stdout.emit('data', Buffer.from(dupLine));
+    const midFeed = exTest.getStatus().feed.filter((f) => f.detail.includes('Memproses baris sama'));
+    assert.equal(midFeed.length, 1);
+
+    // Tunggu idle timeout (~70ms) memicu killFn & status error + bersihkan active-run.json
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(killedPid, 424242);
+    assert.equal(exTest.getStatus().status, 'error');
+    assert.equal(exTest.getStatus().runningTicketId, null);
+    assert.ok(exTest.getStatus().lastMessage.includes('idle timeout'));
+    assert.equal(fsSyncMod.existsSync(path.join(tmpLogsDir, 'active-run.json')), false);
+    assert.equal(fsSyncMod.existsSync(path.join(tmpLogsDir, 'AMR-950.prompt.txt')), false);
+
+    const runLog = exTest.getExecutionLogs('AMR-950', 100);
+    assert.equal(runLog.exists, true);
+    assert.ok(runLog.content.includes('RUN TIMEOUT'));
+    assert.ok(runLog.content.includes('Memproses baris sama'));
+
+    // Uji hard timeout terpisah
+    let hardKilled = null;
+    const exHard = createTicketExecutor(root, null, {
+      logsDir: tmpLogsDir,
+      idleTimeoutMs: 5000,
+      hardTimeoutMs: 60,
+      spawnFn: fakeSpawn,
+      killFn: (pid) => {
+        hardKilled = pid;
+      },
+      isPidAliveFn: () => false,
+      findAppFn: () => ({
+        key: 'inventori',
+        floor: 1,
+        nama: 'Inventori Test',
+        knowledgeFile: 'knowledge/inventori.md',
+        repoPath: tmpTargetRepo,
+        mcpDb: 'db_test',
+      }),
+      prepareBranchFn: async (_rp, slug) => ({ prepared: true, branch: slug }),
+      discoverCandidatesFn: () => [],
+    });
+    await exHard.startExecution(
+      { id: 'AMR-951', pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', kind: 'bug', title: 'Test hard timeout', stage: 'intake_pm' },
+      'http://127.0.0.1:3001',
+      null,
+    );
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(hardKilled, 424242);
+    assert.equal(exHard.getStatus().status, 'error');
+    assert.ok(exHard.getStatus().lastMessage.includes('hard timeout'));
+    n++;
+  } finally {
+    fsSyncMod.rmSync(tmpLogsDir, { recursive: true, force: true });
+    fsSyncMod.rmSync(tmpTargetRepo, { recursive: true, force: true });
+  }
+}
 const fs = await import('node:fs');
-const { parseAgyModels, parseAgyUsage, createAiSettingsStore } = await import('../server/ai-settings.mjs');
+const { parseAgyModels, parseAgyUsage, parseAgyLoginStatus, extractLoginAuthUrl, createAiSettingsStore } = await import(
+  '../server/ai-settings.mjs'
+);
 t('Setting AI: parse models, quota, dan pelacakan token harian serta per task', () => {
   const models = parseAgyModels('gemini-4-neon-medium\tGemini 4 Neon (Medium)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)');
   assert.equal(models.length, 2);
@@ -434,6 +664,16 @@ t('Setting AI: parse models, quota, dan pelacakan token harian serta per task', 
   const quota = parseAgyUsage('Gemini Models\tWeekly Limit Remaining\t20%\t2026-12-20T02:05:26Z\nClaude and GPT models\tFive Hour Limit Remaining\t98%\t2026-12-18T07:10:03Z');
   assert.equal(quota.length, 2);
   assert.equal(quota[0].remainingPct, 20);
+
+  const authOk = parseAgyLoginStatus('Signed in as user@aurora.co.id (Google OAuth).', 0);
+  assert.equal(authOk.signedIn, true);
+  assert.equal(authOk.email, 'user@aurora.co.id');
+  assert.equal(authOk.provider, 'Google OAuth');
+  assert.equal(parseAgyLoginStatus('Not signed in.', 1).signedIn, false);
+  assert.equal(
+    extractLoginAuthUrl('Open URL: https://accounts.google.com/o/oauth2/v2/auth?client_id=123&scope=email'),
+    'https://accounts.google.com/o/oauth2/v2/auth?client_id=123&scope=email',
+  );
 
   const tmpAi = path.join(os.tmpdir(), `aurora-ai-${Date.now()}.json`);
   try {
@@ -447,34 +687,152 @@ t('Setting AI: parse models, quota, dan pelacakan token harian serta per task', 
       model: 'gemini-4-neon-medium',
       usage: { input_tokens: 1200, output_tokens: 350, thinking_tokens: 200, cache_read_tokens: 500, total_tokens: 1750 },
     });
+    aiStore.recordUsage({
+      ticketId: 'AMR-102',
+      title: 'Ubah label jenis barang',
+      model: 'gemini-4-hydrogen-low',
+      usage: { input_tokens: 900, output_tokens: 250, thinking_tokens: 100, cache_read_tokens: 300, total_tokens: 1250 },
+    });
+    // Task baru setelah Reset yang kebetulan memakai ID AMR-101 lagi pada hari yang sama tidak boleh menimpa AMR-101 sebelumnya
+    aiStore.recordUsage({
+      ticketId: 'AMR-101',
+      title: 'Tambah kolom status aktif',
+      model: 'gemini-4-hydrogen-low',
+      usage: { input_tokens: 500, output_tokens: 100, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 600 },
+    });
+    // Catat juga tanggal berbeda untuk memastikan riwayat per hari terpisah rapi
+    aiStore.recordUsage({
+      ticketId: 'AMR-099',
+      title: 'Perbaiki export PDF kemarin',
+      model: 'gemini-4-neon-medium',
+      date: '2026-01-15',
+      usage: { input_tokens: 2000, output_tokens: 400, thinking_tokens: 100, cache_read_tokens: 0, total_tokens: 2500 },
+    });
     const st = aiStore.get();
     assert.equal(st.model, 'gemini-4-neon-medium');
-    assert.equal(st.daily.totalTokens, 1750);
-    assert.equal(st.remainingTokens, 50000 - 1750);
-    assert.equal(st.tasks.length, 1);
-    assert.equal(st.tasks[0].ticketId, 'AMR-101');
+    assert.equal(st.daily.totalTokens, 3600);
+    assert.equal(st.remainingTokens, 50000 - 3600);
+    assert.equal(st.tasks.length, 3);
+    assert.equal(st.historyByDate['2026-01-15'].daily.totalTokens, 2500);
+    assert.equal(st.historyByDate['2026-01-15'].tasks.length, 1);
+    assert.ok(st.availableDates.includes('2026-01-15'));
+
+    // Reset hari ini tidak menghapus riwayat tanggal lain
+    const afterReset = aiStore.updateSettings({ resetUsage: true, resetDate: st.today });
+    assert.equal(afterReset.daily.totalTokens, 0);
+    assert.equal(afterReset.tasks.length, 0);
+    assert.equal(afterReset.historyByDate['2026-01-15'].tasks.length, 1);
   } finally {
     if (fs.existsSync(tmpAi)) fs.unlinkSync(tmpAi);
   }
 });
 const { readKnowledgeDocs } = await import('../server/knowledge.mjs');
+const { createSkillsStore, normalizeSkillId } = await import('../server/skills.mjs');
 const { createWorkerServer } = await import('../server/index.mjs');
 const tmpState = path.join(os.tmpdir(), `aurora-state-${Date.now()}.json`);
 const tmpAiSrv = path.join(os.tmpdir(), `aurora-ai-srv-${Date.now()}.json`);
+const tmpSkillsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurora-skills-'));
 const srvAiStore = createAiSettingsStore(root, tmpAiSrv);
+const srvSkillsStore = createSkillsStore(root, tmpSkillsDir);
+
+// Uji CRUD Skills Manager + injeksi prompt terprioritas (Poin 2)
+assert.equal(normalizeSkillId('Standar Phalcon 5!'), 'standar-phalcon-5');
+assert.equal(normalizeSkillId('***'), '');
+{
+  const invalidEmpty = srvSkillsStore.create({ name: 'Kosong', content: '   ' });
+  assert.equal(invalidEmpty.ok, false);
+  const c1 = srvSkillsStore.create({
+    id: 'phalcon-db-guard',
+    name: 'Phalcon DB Read-Only',
+    content: '# DB Guard\nSelalu pakai query READ ONLY via MCP dan LoggableModelTrait.',
+    appKeys: ['inventori'],
+    roles: ['developer', 'tester'],
+    priority: 120,
+    fastTrackIncluded: false,
+  });
+  assert.equal(c1.ok, true);
+  assert.equal(fs.existsSync(path.join(tmpSkillsDir, 'phalcon-db-guard', 'skills.md')), true);
+  const c2 = srvSkillsStore.create({
+    id: 'ui-indo-baku',
+    name: 'Bahasa Indonesia Baku',
+    content: '# Label UI\nGunakan istilah awam Bahasa Indonesia tanpa null/kode teknis.',
+    appKeys: ['all'],
+    roles: ['developer'],
+    priority: 200,
+    fastTrackIncluded: true,
+  });
+  assert.equal(c2.ok, true);
+  const listAll = srvSkillsStore.list();
+  assert.equal(listAll[0].id, 'ui-indo-baku'); // prio 200 di atas 120
+
+  const fullBlock = srvSkillsStore.buildSkillsPromptBlock('inventori', { profile: 'full' }).join('\n');
+  assert.ok(fullBlock.includes('Phalcon DB Read-Only'));
+  assert.ok(fullBlock.includes('Bahasa Indonesia Baku'));
+  const akBlock = srvSkillsStore.buildSkillsPromptBlock('akuntansi', { profile: 'full' }).join('\n');
+  assert.equal(akBlock.includes('Phalcon DB Read-Only'), false);
+  assert.ok(akBlock.includes('Bahasa Indonesia Baku'));
+  const fastBlock = srvSkillsStore.buildSkillsPromptBlock('inventori', { profile: 'fast' }).join('\n');
+  assert.equal(fastBlock.includes('Phalcon DB Read-Only'), false);
+  assert.ok(fastBlock.includes('Bahasa Indonesia Baku'));
+
+  const fastPromptWithSkill = buildExecutionPrompt(
+    { id: 'AMR-301', pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', kind: 'request', title: 'Ubah label', stage: 'intake_pm' },
+    'http://127.0.0.1:3001',
+    root,
+    { profile: 'fast', skillsBlock: srvSkillsStore.buildSkillsPromptBlock('inventori', { profile: 'fast' }) },
+  );
+  assert.ok(fastPromptWithSkill.includes('Bahasa Indonesia Baku'));
+  const spawnWithSkills = buildAgySpawnConfig({ prompt: 'full', app: { repoPath: root }, profile: 'full', skillsDir: tmpSkillsDir });
+  assert.ok(spawnWithSkills.args.includes('--add-dir'));
+  n++;
+}
+let mockSignedIn = true;
+const srvAiWrapped = {
+  ...srvAiStore,
+  getAccountStatus: async () =>
+    mockSignedIn
+      ? { signedIn: true, email: 'test@aurora.local', provider: 'Google OAuth', raw: 'Signed in as test@aurora.local' }
+      : { signedIn: false, email: null, provider: null, raw: 'Not signed in.' },
+  getModels: async () => (mockSignedIn ? [{ id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' }] : []),
+};
 let execStartedFor = null;
+let capturedExecBaseUrl = null;
 const mockExecutor = {
   getStatus: () => ({ status: execStartedFor ? 'running' : 'idle', runningTicketId: execStartedFor, lastTicketId: execStartedFor, startedAt: null, finishedAt: null, lastMessage: null, conversationId: null }),
-  startExecution: (tk) => {
+  startExecution: (tk, baseUrl) => {
     execStartedFor = tk?.id ?? null;
+    capturedExecBaseUrl = baseUrl;
     return { ok: Boolean(tk), execution: mockExecutor.getStatus() };
   },
+  getExecutionLogs: (ticketId) => ({
+    ok: true,
+    ticketId,
+    exists: true,
+    logFile: `server/logs/${ticketId}.log`,
+    content: `[14:00:00] Test persistent log for ${ticketId}`,
+    totalLines: 1,
+  }),
   stopExecution: () => {
     execStartedFor = null;
     return mockExecutor.getStatus();
   },
+  resetExecution: () => {
+    execStartedFor = null;
+    return { status: 'idle', runningTicketId: null, lastTicketId: null, startedAt: null, finishedAt: null, lastMessage: null, conversationId: null, feed: [], repo: null };
+  },
 };
-const srv = createWorkerServer({ stateFile: tmpState, aiStore: srvAiStore, executor: mockExecutor });
+const prevSrvAuth = {
+  AUTH_ENABLED: process.env.AUTH_ENABLED,
+  AUTH_PASSWORD: process.env.AUTH_PASSWORD,
+  AUTH_USERNAME: process.env.AUTH_USERNAME,
+  API_AUTH_TOKEN: process.env.API_AUTH_TOKEN,
+};
+process.env.AUTH_ENABLED = 'false';
+process.env.AUTH_PASSWORD = '';
+process.env.AUTH_USERNAME = '';
+process.env.API_AUTH_TOKEN = '';
+
+const srv = createWorkerServer({ stateFile: tmpState, aiStore: srvAiWrapped, skillsStore: srvSkillsStore, executor: mockExecutor });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 try {
   const port = srv.address().port;
@@ -489,11 +847,13 @@ try {
     title: 'Tambah filter periode neraca saldo',
     time: '10:00',
   });
-  const akDesks1 = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), akSim);
+  const akDesksIdle = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), akSim);
+  assert.equal(akDesksIdle.find((d) => d.desk.key === 'pm_ak').doing.activity, 'siaga');
+  const akDesks1 = W.applyWorkflowToDesks(O.officeDesks(1, '10:00'), akSim, false, Date.now(), { executingTicketId: 'AMR-101' });
   assert.equal(akDesks1.find((d) => d.desk.key === 'pm_ak').doing.activity, 'kerja');
   assert.equal(akDesks1.find((d) => d.desk.key === 'pm').doing.activity, 'siaga');
-  akSim = W.advanceSimulation(akSim, { time: '10:01' }); // intake -> mapping_pm
-  akSim = W.advanceSimulation(akSim, { time: '10:02' }); // mapping -> dev_work
+  akSim = W.advanceSimulation(akSim, { ticketId: 'AMR-101', time: '10:01' }); // intake -> mapping_pm
+  akSim = W.advanceSimulation(akSim, { ticketId: 'AMR-101', time: '10:02' }); // mapping -> dev_work
   assert.equal(akSim.tickets[0].devBranch, 'feat/amr-101-akuntansi');
   assert.equal(akSim.handoff.from, 'pm_ak');
   assert.equal(akSim.handoff.to, 'developer_ak');
@@ -519,16 +879,12 @@ try {
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
   assert.equal(health.knowledgeCount, 4);
-  assert.equal(health.teamStandards.available, true);
-  assert.ok(health.teamStandards.rulesCount >= 5);
-  assert.ok(health.teamStandards.skillsCount >= 4);
   assert.equal(health.mcp.http.name, 'MCP HTTP');
   assert.equal(health.mcp.akuntansi.database, 'db_akuntansi_sukapura');
   assert.equal('kpi' in health.mcp, false);
 
   const kb = await (await fetch(`${base}/api/knowledge`)).json();
-  assert.equal(kb.teamStandards.available, true);
-  assert.ok(kb.teamStandards.digestText.includes('database-write-guard'));
+  assert.equal(Array.isArray(kb.docs), true);
 
   const hook = await (
     await fetch(`${base}/api/amora/webhook`, {
@@ -542,19 +898,62 @@ try {
   assert.equal(hook.state.tickets[0].appKey, 'inventori');
   assert.equal(hook.state.tickets[0].title, 'Kartu stok mutasi selisih');
 
+  await fetch(`${base}/api/advance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticketId: hook.state.tickets[0].id, rejectPm: true, reason: 'Sebutkan modul & gudang' }),
+  });
+  const clarifyRes = await (
+    await fetch(`${base}/api/tickets/clarify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketId: hook.state.tickets[0].id, clarification: 'modul Opname Gudang Pusat' }),
+    })
+  ).json();
+  assert.equal(clarifyRes.ok, true);
+  assert.equal(clarifyRes.state.tickets[0].originalTitle, 'Kartu stok mutasi selisih');
+  assert.equal(clarifyRes.state.tickets[0].title, 'Kartu stok mutasi selisih — Klarifikasi: modul Opname Gudang Pusat');
+  assert.equal(clarifyRes.state.tickets[0].stage, 'intake_pm');
+
   const adv = await (await fetch(`${base}/api/advance`, { method: 'POST', body: '{}' })).json();
   assert.equal(adv.state.tickets[0].stage, 'mapping_pm');
 
   const execRes = await (
     await fetch(`${base}/api/tickets/execute`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Host: 'proxy.example.com' },
       body: JSON.stringify({ ticketId: hook.state.tickets[0].id }),
     })
   ).json();
   assert.equal(execRes.ok, true);
   assert.equal(execRes.execution.status, 'running');
   assert.equal(execRes.execution.runningTicketId, hook.state.tickets[0].id);
+  assert.equal(capturedExecBaseUrl, base);
+
+  const execLogsRes = await (await fetch(`${base}/api/execution/logs?ticketId=${hook.state.tickets[0].id}`)).json();
+  assert.equal(execLogsRes.ok, true);
+  assert.equal(execLogsRes.exists, true);
+  assert.ok(execLogsRes.content.includes(hook.state.tickets[0].id));
+
+  // Saat akun logout / ganti akun, eksekusi task, audit anomali, dan daftar model terkunci / kosong
+  mockSignedIn = false;
+  const lockedExec = await fetch(`${base}/api/tickets/execute`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticketId: hook.state.tickets[0].id }),
+  });
+  assert.equal(lockedExec.status, 400);
+  assert.equal((await lockedExec.json()).ok, false);
+  const lockedAnom = await fetch(`${base}/api/anomalies/audit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ appKey: 'inventori' }),
+  });
+  assert.equal(lockedAnom.status, 400);
+  assert.equal((await lockedAnom.json()).ok, false);
+  const lockedAi = await (await fetch(`${base}/api/ai/settings`)).json();
+  assert.equal(lockedAi.models.length, 0);
+  mockSignedIn = true;
 
   const stopRes = await (await fetch(`${base}/api/tickets/execute/stop`, { method: 'POST', body: '{}' })).json();
   assert.equal(stopRes.ok, true);
@@ -587,11 +986,13 @@ try {
   const walkDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:15'), prepSim, false, Date.now(), {
     phases: { pm: 'walking_to_desk' },
     preparingActors: ['anomali'],
+    executingTicketId: 'AMR-101',
   });
   assert.equal(walkDesks.find((d) => d.desk.key === 'pm').doing.label, 'menuju meja kerja…');
   assert.equal(walkDesks.find((d) => d.desk.key === 'anomali').doing.activity, 'kerja');
   const settleDesks = W.applyWorkflowToDesks(O.officeDesks(1, '10:15'), prepSim, false, Date.now(), {
     phases: { pm: 'settling' },
+    executingTicketId: 'AMR-101',
   });
   assert.equal(settleDesks.find((d) => d.desk.key === 'pm').doing.label, 'diam & bersiap di meja…');
 
@@ -624,10 +1025,612 @@ try {
   const advWaited = await advWait;
   assert.equal(advDone, true);
   assert.equal(advWaited.state.tickets[0].stage, 'dev_work');
+
+  const rst = await (await fetch(`${base}/api/reset`, { method: 'POST', body: '{}' })).json();
+  assert.equal(rst.state.tickets.length, 0);
+  assert.equal(rst.execution.status, 'idle');
+  assert.equal(rst.execution.lastTicketId, null);
+
+  // Uji HTTP API /api/skills CRUD + toggle + delete
+  const skList1 = await (await fetch(`${base}/api/skills`)).json();
+  assert.equal(skList1.ok, true);
+  assert.equal(skList1.skills.length, 2);
+  const skCreate = await (
+    await fetch(`${base}/api/skills`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Checklist QA Volt',
+        description: 'Validasi JS dan Volt',
+        content: '# QA Volt\nPastikan tidak ada error JS di index.volt.',
+        appKeys: ['inventori'],
+        priority: 150,
+      }),
+    })
+  ).json();
+  assert.equal(skCreate.ok, true);
+  assert.equal(skCreate.skill.id, 'checklist-qa-volt');
+
+  const skUpd = await (
+    await fetch(`${base}/api/skills`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'checklist-qa-volt', priority: 300, fastTrackIncluded: true }),
+    })
+  ).json();
+  assert.equal(skUpd.ok, true);
+  assert.equal(skUpd.skill.priority, 300);
+  assert.equal(skUpd.skill.fastTrackIncluded, true);
+
+  const skTog = await (
+    await fetch(`${base}/api/skills/toggle`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'checklist-qa-volt', enabled: false }),
+    })
+  ).json();
+  assert.equal(skTog.ok, true);
+  assert.equal(skTog.skill.enabled, false);
+
+  const skDel = await (await fetch(`${base}/api/skills?id=checklist-qa-volt`, { method: 'DELETE' })).json();
+  assert.equal(skDel.ok, true);
+  assert.equal(skDel.deletedId, 'checklist-qa-volt');
+  assert.equal(skDel.skills.length, 2);
+
+  // Uji Poin 3: resolveAppRepoPath, git worktree terisolasi, diff viewer API, dan cleanup worktree
+  const tmpWtRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'aurora-wt-repo-'));
+  const prevRepoEnv = process.env.REPO_PATH_INVENTORI;
+  const prevWtMode = process.env.GIT_WORKTREE_MODE;
+  try {
+    fs.mkdirSync(path.join(tmpWtRepo, 'app', 'views'), { recursive: true });
+    fs.writeFileSync(path.join(tmpWtRepo, 'app', 'views', 'index.js'), 'const judul = "Lama";\n');
+    const { execFileSync: execGit } = await import('node:child_process');
+    execGit('git', ['init', '-b', 'development'], { cwd: tmpWtRepo, windowsHide: true });
+    execGit('git', ['config', 'user.email', 'test@aurora.local'], { cwd: tmpWtRepo, windowsHide: true });
+    execGit('git', ['config', 'user.name', 'Test'], { cwd: tmpWtRepo, windowsHide: true });
+    execGit('git', ['add', '-A'], { cwd: tmpWtRepo, windowsHide: true });
+    execGit('git', ['commit', '-m', 'init dev'], { cwd: tmpWtRepo, windowsHide: true });
+
+    process.env.REPO_PATH_INVENTORI = tmpWtRepo;
+    process.env.GIT_WORKTREE_MODE = 'worktree';
+    assert.equal(resolveAppRepoPath({ key: 'inventori', repoPath: '/fallback' }), path.resolve(tmpWtRepo));
+    assert.equal(resolveAppRepoPath({ key: 'inventori', repoPath: '/fallback' }, {}), '/fallback');
+    assert.equal(getWorktreeMode(), 'worktree');
+
+    // Buat tiket baru lalu siapkan worktree terisolasi
+    const wtCreate = await (
+      await fetch(`${base}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'amora',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'inventori',
+          kind: 'request',
+          title: 'Ubah judul halaman stok',
+        }),
+      })
+    ).json();
+    const wtTicket = wtCreate.state.tickets[0];
+    const wtBranch = `feat/${wtTicket.id.toLowerCase()}-inventori`;
+    const wtPrep = await prepareTicketWorkspace(tmpWtRepo, wtTicket.id, wtBranch, 'worktree');
+    assert.equal(wtPrep.prepared, true);
+    assert.equal(wtPrep.mode, 'worktree');
+    assert.ok(wtPrep.workDir.includes('.aurora-worktrees'));
+    assert.equal(resolveTicketWorkDir(tmpWtRepo, wtTicket.id), wtPrep.workDir);
+
+    // Repo utama harus tetap bersih di branch development (.git/info/exclude menahan .aurora-worktrees/)
+    const mainBranch = execGit('git', ['-C', tmpWtRepo, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+    const mainStatus = execGit('git', ['-C', tmpWtRepo, 'status', '--porcelain'], { encoding: 'utf8', windowsHide: true }).trim();
+    assert.equal(mainBranch, 'development');
+    assert.equal(mainStatus, '');
+
+    // Ubah file di dalam worktree & commit + QA
+    fs.writeFileSync(path.join(wtPrep.workDir, 'app', 'views', 'index.js'), 'const judul = "Baru";\n');
+    const wtCommit = await commitTicketBranch(wtPrep.workDir, wtBranch, 'feat(inventori): ubah judul');
+    assert.equal(wtCommit.committed, true);
+    const wtQa = await runRepoQaVerification(wtPrep.workDir, wtBranch);
+    assert.equal(wtQa.ok, true);
+
+    // Cek endpoint HTTP GET /api/tickets/diff dalam mode worktree
+    const diffRes1 = await (await fetch(`${base}/api/tickets/diff?ticketId=${encodeURIComponent(wtTicket.id)}`)).json();
+    assert.equal(diffRes1.ok, true);
+    assert.equal(diffRes1.mode, 'worktree');
+    assert.equal(diffRes1.filesChanged, 1);
+    assert.equal(diffRes1.totalAdditions, 1);
+    assert.equal(diffRes1.totalDeletions, 1);
+    assert.ok(diffRes1.diffText.includes('+const judul = "Baru";'));
+
+    // Cleanup worktree -> diff tetap tersedia dari branch commit
+    const cleaned = await cleanupTicketWorktrees(tmpWtRepo, wtTicket.id);
+    assert.equal(cleaned.cleaned, 1);
+    assert.equal(resolveTicketWorkDir(tmpWtRepo, wtTicket.id), tmpWtRepo);
+    const diffSnap2 = await getTicketDiffSnapshot(tmpWtRepo, wtTicket.id, wtBranch);
+    assert.equal(diffSnap2.ok, true);
+    assert.equal(diffSnap2.mode, 'branch');
+    assert.ok(diffSnap2.diffText.includes('+const judul = "Baru";'));
+
+    // Buat worktree kedua + file kotor lalu uji POST /api/tickets/worktree-cleanup & POST /api/tickets/git-merge
+    const wtCreate2 = await (
+      await fetch(`${base}/api/tickets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'amora',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'inventori',
+          kind: 'bug',
+          title: 'Perbaiki footer tabel stok',
+        }),
+      })
+    ).json();
+    const wtTicket2 = wtCreate2.state.tickets[0];
+    const wtBranch2 = `fix/${wtTicket2.id.toLowerCase()}-inventori`;
+    const wtPrep2 = await prepareTicketWorkspace(tmpWtRepo, wtTicket2.id, wtBranch2, 'worktree');
+    assert.equal(wtPrep2.prepared, true);
+    fs.writeFileSync(path.join(wtPrep2.workDir, 'app', 'views', 'index.js'), 'const judul = "Footer Baru";\n');
+
+    // Cleanup tanpa force pada worktree kotor harus ditolak (400 dirty)
+    const dirtyCleanRes = await fetch(`${base}/api/tickets/worktree-cleanup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketId: wtTicket2.id, force: false }),
+    });
+    assert.equal(dirtyCleanRes.status, 400);
+    const dirtyCleanJson = await dirtyCleanRes.json();
+    assert.equal(dirtyCleanJson.dirty, true);
+
+    // Commit lalu gabungkan via HTTP POST /api/tickets/git-merge (otomatis merge ke development + bersihkan worktree)
+    const wtCommit2 = await commitTicketBranch(wtPrep2.workDir, wtBranch2, 'fix(inventori): perbaiki footer');
+    assert.equal(wtCommit2.committed, true);
+    const gitMergeRes = await fetch(`${base}/api/tickets/git-merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticketId: wtTicket2.id, cleanupAfter: true }),
+    });
+    assert.equal(gitMergeRes.status, 200);
+    const gitMergeJson = await gitMergeRes.json();
+    assert.equal(gitMergeJson.ok, true);
+    assert.equal(gitMergeJson.merged, true);
+    assert.equal(gitMergeJson.baseBranch, 'development');
+    assert.equal(gitMergeJson.cleanedWorktree, 1);
+    assert.ok(gitMergeJson.mergeCommitHash);
+    assert.equal(gitMergeJson.state.tickets.find((t) => t.id === wtTicket2.id).mergeStatus, 'merged_dev');
+    assert.ok(fs.readFileSync(path.join(tmpWtRepo, 'app', 'views', 'index.js'), 'utf8').includes('Footer Baru'));
+    assert.equal(resolveTicketWorkDir(tmpWtRepo, wtTicket2.id), tmpWtRepo);
+
+    const missingDiffRes = await fetch(`${base}/api/tickets/diff?ticketId=TIDAK-ADA`);
+    assert.equal(missingDiffRes.status, 404);
+    n++;
+  } finally {
+    if (prevRepoEnv === undefined) delete process.env.REPO_PATH_INVENTORI;
+    else process.env.REPO_PATH_INVENTORI = prevRepoEnv;
+    if (prevWtMode === undefined) delete process.env.GIT_WORKTREE_MODE;
+    else process.env.GIT_WORKTREE_MODE = prevWtMode;
+    if (fs.existsSync(tmpWtRepo)) fs.rmSync(tmpWtRepo, { recursive: true, force: true });
+  }
   n++;
 } finally {
   await new Promise((r) => srv.close(r));
+  for (const [k, v] of Object.entries(prevSrvAuth)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   if (fs.existsSync(tmpState)) fs.unlinkSync(tmpState);
   if (fs.existsSync(tmpAiSrv)) fs.unlinkSync(tmpAiSrv);
+  if (fs.existsSync(tmpSkillsDir)) fs.rmSync(tmpSkillsDir, { recursive: true, force: true });
+}
+
+// Uji Poin 4: Keamanan (AES-256-GCM, redaction, CORS/Bearer auth, rate limiter) & SQLite WAL + migrasi JSON
+{
+  const fsSync = await import('node:fs');
+  const httpMod = await import('node:http');
+  const tmpSecDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'aurora-sec-db-'));
+  const keyFile = path.join(tmpSecDir, '.aurora-master.key');
+  const dbPath = path.join(tmpSecDir, 'kantor-test.db');
+  const legacyStatePath = path.join(tmpSecDir, 'legacy-state.json');
+  const legacyAiPath = path.join(tmpSecDir, 'legacy-ai.json');
+  let db1 = null;
+  let db2 = null;
+  let srvSec = null;
+  const prevAuthEnv = process.env.API_AUTH_TOKEN;
+  const prevSecPass = process.env.AUTH_PASSWORD;
+  const prevSecUser = process.env.AUTH_USERNAME;
+  const prevSecEnabled = process.env.AUTH_ENABLED;
+  process.env.AUTH_PASSWORD = '';
+  process.env.AUTH_USERNAME = '';
+  process.env.AUTH_ENABLED = 'false';
+
+  try {
+    // 1. Master key & AES-256-GCM
+    const k1 = resolveMasterKey(tmpSecDir, { keyFile });
+    const k2 = resolveMasterKey(tmpSecDir, { keyFile });
+    assert.equal(k1.length, 32);
+    assert.equal(k1.equals(k2), true);
+    const cipher = encryptSecret('rahasia-super-aman', k1);
+    assert.equal(isEncryptedSecret(cipher), true);
+    assert.equal(decryptSecret(cipher, k1), 'rahasia-super-aman');
+    assert.throws(() => decryptSecret(`${cipher.slice(0, -2)}AA`, k1));
+
+    // 2. Redaksi secret pada log
+    const rawLog = 'postgres://admin:Rahasia123@db.local:5432/inv Bearer abcdefghijkl12345 api_key=secretvalue99';
+    const masked = redactSecrets(rawLog, { API_AUTH_TOKEN: 'secretvalue99' });
+    assert.ok(!masked.includes('Rahasia123'));
+    assert.ok(!masked.includes('abcdefghijkl12345'));
+    assert.ok(!masked.includes('secretvalue99'));
+    assert.ok(masked.includes('[REDACTED]'));
+
+    // 3. CORS & Rate Limiter
+    assert.equal(resolveCorsOrigin({ headers: { origin: 'http://localhost:5173' } }, {}), 'http://localhost:5173');
+    assert.equal(resolveCorsOrigin({ headers: { origin: 'https://evil.example' } }, {}), null);
+    assert.equal(authorizeApiRequest({ method: 'GET', headers: { origin: 'https://evil.example' } }, '/api/state', {}).status, 403);
+    const rl = createRateLimiter({ maxRequests: 10, windowMs: 60_000 });
+    for (let i = 0; i < 10; i++) assert.equal(rl.check('1.2.3.4', 1000).allowed, true);
+    assert.equal(rl.check('1.2.3.4', 1000).allowed, false);
+
+    // 4. SQLite WAL + migrasi otomatis JSON + secret table + audit log
+    const seedState = W.createTicket(W.createInitialSimState(), {
+      source: 'amora',
+      pdam: 'PDAM Tirta Sukapura',
+      appKey: 'inventori',
+      kind: 'bug',
+      title: 'Migrasi SQLite test',
+      time: '08:30',
+    });
+    fsSync.writeFileSync(legacyStatePath, JSON.stringify(seedState));
+    fsSync.writeFileSync(legacyAiPath, JSON.stringify({ model: 'gemini-4-neon-medium', tokenBudget: 500_000 }));
+
+    const { createWorkflowStore } = await import('../server/store.mjs');
+    const { createAiSettingsStore } = await import('../server/ai-settings.mjs');
+    db1 = createAppDatabase(tmpSecDir, { dbPath, masterKey: k1 });
+    assert.equal(db1.getJournalMode().toLowerCase(), 'wal');
+
+    db1.setSecret('amora_token', 'tok-rahasia-xyz');
+    assert.equal(db1.getSecret('amora_token'), 'tok-rahasia-xyz');
+
+    const wfStore1 = createWorkflowStore(tmpSecDir, { stateFile: legacyStatePath, db: db1 });
+    const aiStore1 = createAiSettingsStore(tmpSecDir, { settingsFile: legacyAiPath, db: db1 });
+    assert.equal(wfStore1.get().tickets[0].title, 'Migrasi SQLite test');
+    assert.equal(aiStore1.get().model, 'gemini-4-neon-medium');
+    assert.equal(aiStore1.get().tokenBudget, 500_000);
+    wfStore1.addTicket({ source: 'amora', pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', kind: 'request', title: 'Disimpan di SQLite' });
+    db1.close();
+    db1 = null;
+
+    // Buka ulang DB di instance baru -> data tetap ada meski file JSON tidak dibaca
+    db2 = createAppDatabase(tmpSecDir, { dbPath, masterKey: k1 });
+    const wfStore2 = createWorkflowStore(tmpSecDir, { stateFile: path.join(tmpSecDir, 'tidak-ada.json'), db: db2 });
+    assert.equal(wfStore2.get().tickets.length, 2);
+    assert.equal(wfStore2.get().tickets[0].title, 'Disimpan di SQLite');
+    assert.ok(db2.listSecurityEvents(10).some((e) => e.action === 'migrate_json'));
+
+    // 5. HTTP Server Security Guard (Bearer Auth + CORS + /api/security/status)
+    const { createApiHandler } = await import('../server/index.mjs');
+    process.env.AUTH_ENABLED = '';
+    process.env.API_AUTH_TOKEN = 'aurora-secret-token-2026';
+    const secHandler = createApiHandler({ db: db2, aiStore: createAiSettingsStore(tmpSecDir, { settingsFile: legacyAiPath, db: db2 }) });
+    srvSec = httpMod.createServer(secHandler);
+    await new Promise((r) => srvSec.listen(0, '127.0.0.1', r));
+    const secPort = srvSec.address().port;
+    const secBase = `http://127.0.0.1:${secPort}`;
+
+    // /api/health terbuka & menyertakan status security
+    const healthRes = await (await fetch(`${secBase}/api/health`)).json();
+    assert.equal(healthRes.ok, true);
+    assert.equal(healthRes.security.sqliteWal, true);
+    assert.equal(healthRes.security.encryption, 'aes-256-gcm');
+    assert.equal(healthRes.security.authEnabled, true);
+
+    // /api/security/status tanpa token harus 401
+    const unauthRes = await fetch(`${secBase}/api/security/status`);
+    assert.equal(unauthRes.status, 401);
+
+    // Dengan Bearer token valid harus 200
+    const authRes = await fetch(`${secBase}/api/security/status`, {
+      headers: { Authorization: 'Bearer aurora-secret-token-2026', Origin: 'http://localhost:5173' },
+    });
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+    const secStatus = await authRes.json();
+    assert.equal(secStatus.sqliteWal, true);
+    assert.equal(secStatus.journalMode, 'wal');
+    assert.ok(secStatus.recentEvents.some((e) => e.action === 'auth_denied'));
+
+    // 6. Auth Sederhana VPS (scrypt hash, session HMAC cookie, brute-force throttle, static dist/, & logout)
+    const hashed = hashPassword('rahasia-vps-2026');
+    assert.ok(hashed.startsWith('scrypt:'));
+    assert.equal(verifyPassword('rahasia-vps-2026', hashed), true);
+    assert.equal(verifyPassword('salah', hashed), false);
+
+    const tok = createSessionToken({ username: 'admin', ttlMs: 60_000, masterKey: k1 });
+    const verTok = verifySessionToken(tok.token, k1);
+    assert.equal(verTok.valid, true);
+    assert.equal(verTok.username, 'admin');
+    assert.equal(verifySessionToken(`${tok.token}x`, k1).valid, false);
+
+    const throttle = createLoginThrottle({ maxAttempts: 5, windowMs: 60_000, lockMs: 30_000 });
+    for (let i = 0; i < 4; i++) assert.equal(throttle.recordFailure('9.9.9.9', 1000).locked, false);
+    assert.equal(throttle.recordFailure('9.9.9.9', 1000).locked, true);
+    assert.equal(throttle.isLocked('9.9.9.9', 1500).locked, true);
+    throttle.reset('9.9.9.9');
+    assert.equal(throttle.isLocked('9.9.9.9', 1500).locked, false);
+
+    const tmpDist = path.join(tmpSecDir, 'dist');
+    fsSync.mkdirSync(tmpDist, { recursive: true });
+    fsSync.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html><body>KantorVPS</body></html>');
+
+    const prevAuthUser = process.env.AUTH_USERNAME;
+    const prevAuthPass = process.env.AUTH_PASSWORD;
+    const prevApiTok = process.env.API_AUTH_TOKEN;
+    let srvVps = null;
+    try {
+      process.env.AUTH_ENABLED = '';
+      process.env.API_AUTH_TOKEN = '';
+      process.env.AUTH_USERNAME = 'admin';
+      process.env.AUTH_PASSWORD = hashed;
+      const vpsHandler = createApiHandler({
+        db: db2,
+        distDir: tmpDist,
+        aiStore: createAiSettingsStore(tmpSecDir, { settingsFile: legacyAiPath, db: db2 }),
+        internalToken: 'internal-worker-secret-test',
+      });
+      srvVps = httpMod.createServer(vpsHandler);
+      await new Promise((r) => srvVps.listen(0, '127.0.0.1', r));
+      const vpsBase = `http://127.0.0.1:${srvVps.address().port}`;
+
+      // Static root disajikan + anti path traversal
+      const htmlRes = await fetch(`${vpsBase}/`);
+      assert.equal(htmlRes.status, 200);
+      assert.equal(htmlRes.headers.get('x-frame-options'), 'DENY');
+      assert.ok((await htmlRes.text()).includes('KantorVPS'));
+      const travRes = await fetch(`${vpsBase}/../legacy-state.json`);
+      assert.equal(travRes.status, 404);
+
+      // Session awal belum terautentikasi & endpoint terlindungi harus 401
+      const sess0 = await (await fetch(`${vpsBase}/api/auth/session`)).json();
+      assert.equal(sess0.authRequired, true);
+      assert.equal(sess0.authenticated, false);
+      assert.equal(sess0.usernameRequired, true);
+      assert.equal((await fetch(`${vpsBase}/api/state`)).status, 401);
+
+      // Internal worker token tetap diterima untuk CLI callback
+      const intRes = await fetch(`${vpsBase}/api/state`, {
+        headers: { Authorization: 'Bearer internal-worker-secret-test' },
+      });
+      assert.equal(intRes.status, 200);
+
+      // Login gagal -> 401, lalu login valid -> Set-Cookie aurora_session HttpOnly
+      const badLogin = await fetch(`${vpsBase}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'wrong' }),
+      });
+      assert.equal(badLogin.status, 401);
+
+      const goodLogin = await fetch(`${vpsBase}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: 'rahasia-vps-2026' }),
+      });
+      assert.equal(goodLogin.status, 200);
+      const setCookie = goodLogin.headers.get('set-cookie') || '';
+      assert.ok(setCookie.includes('aurora_session='));
+      assert.ok(setCookie.includes('HttpOnly'));
+      const cookiePair = setCookie.split(';')[0];
+
+      // Cookie sesi bisa mengakses endpoint terlindungi
+      const stateWithCookie = await fetch(`${vpsBase}/api/state`, { headers: { Cookie: cookiePair } });
+      assert.equal(stateWithCookie.status, 200);
+
+      // Logout mengosongkan sesi
+      const logoutRes = await fetch(`${vpsBase}/api/auth/logout`, { method: 'POST', headers: { Cookie: cookiePair }, body: '{}' });
+      assert.equal(logoutRes.status, 200);
+      assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
+    } finally {
+      if (srvVps) await new Promise((r) => srvVps.close(r));
+      if (prevAuthUser === undefined) delete process.env.AUTH_USERNAME;
+      else process.env.AUTH_USERNAME = prevAuthUser;
+      if (prevAuthPass === undefined) delete process.env.AUTH_PASSWORD;
+      else process.env.AUTH_PASSWORD = prevAuthPass;
+      if (prevApiTok === undefined) delete process.env.API_AUTH_TOKEN;
+      else process.env.API_AUTH_TOKEN = prevApiTok;
+    }
+    n++;
+
+    // 7. Poin 1 Baru: Multi-Account Pool, JSON Quota, Cooldown Recovery, & Auto-Swap 429 Failover
+    const {
+      parseAgyUsageOutput,
+      recoverExpiredCooldowns,
+      selectBestExecutionCandidate,
+      getModelQuotaGroup,
+    } = await import('../server/accounts.mjs');
+
+    assert.equal(getModelQuotaGroup('gemini-4-neon-medium'), 'gemini');
+    assert.equal(getModelQuotaGroup('claude-sonnet-5-5-medium'), 'claude');
+
+    const jsonUsageSample = JSON.stringify({
+      status: 'SUCCESS',
+      command: {
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { window: 'weekly', name: 'Weekly Limit Remaining', remaining_fraction: 0.6894, reset_time: '2026-12-27T02:05:26Z' },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [
+                { window: '5h', name: 'Five Hour Limit Remaining', remaining_fraction: 0.7511, reset_time: '2026-12-22T12:08:57Z' },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const parsedJsonUsage = parseAgyUsageOutput(jsonUsageSample);
+    assert.equal(parsedJsonUsage.length, 2);
+    assert.equal(parsedJsonUsage[0].remainingPct, 68.9);
+    assert.equal(parsedJsonUsage[1].remainingPct, 75.1);
+
+    // Uji Pool Akun via HTTP API /api/ai/accounts* & rahasia AES-256-GCM terenkripsi di SQLite
+    process.env.AUTH_ENABLED = 'false';
+    process.env.API_AUTH_TOKEN = '';
+    process.env.AUTH_PASSWORD = '';
+    process.env.AUTH_USERNAME = '';
+    const poolSrv = httpMod.createServer(
+      createApiHandler({
+        db: db2,
+        aiStore: createAiSettingsStore(tmpSecDir, { settingsFile: legacyAiPath, db: db2 }),
+      }),
+    );
+    await new Promise((r) => poolSrv.listen(0, '127.0.0.1', r));
+    const poolBase = `http://127.0.0.1:${poolSrv.address().port}`;
+    try {
+      const addBackupRes = await (
+        await fetch(`${poolBase}/api/ai/accounts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            label: 'Backup CLI Node',
+            kind: 'custom_cli',
+            customBin: 'C:\\tools\\backup-agy.exe',
+            apiKey: 'AIzaTestSecretKey123456',
+            preferredModel: 'claude-sonnet-5-5-medium',
+            priority: 80,
+          }),
+        })
+      ).json();
+      assert.equal(addBackupRes.ok, true);
+      const savedBackup = addBackupRes.ai.accounts.find((a) => a.label === 'Backup CLI Node');
+      assert.ok(savedBackup);
+      assert.equal(savedBackup.hasSecret, true);
+      assert.ok(savedBackup.secretMask.includes('AIza'));
+      assert.ok(!JSON.stringify(addBackupRes).includes('AIzaTestSecretKey123456'));
+      assert.equal(db2.getSecret(`ai_account_secret_${savedBackup.id}`), 'AIzaTestSecretKey123456');
+
+      const swapPolicyRes = await (
+        await fetch(`${poolBase}/api/ai/accounts/auto-swap`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true, minQuotaPct: 10, allowCrossGroupModelSwap: true }),
+        })
+      ).json();
+      assert.equal(swapPolicyRes.ok, true);
+      assert.equal(swapPolicyRes.autoSwap.minQuotaPct, 10);
+
+      // Uji cooldown recovery & cross-group selection (Gemini < 10% -> Claude)
+      const crossSel = selectBestExecutionCandidate({
+        accounts: [{ id: 'utama', label: 'Utama', kind: 'antigravity_oauth', email: 'u@test.local', priority: 100, enabled: true, status: 'ready' }],
+        activeAccountId: 'utama',
+        cachedAccount: { signedIn: true, email: 'u@test.local' },
+        cachedQuota: [
+          { group: 'Gemini Models', window: '5h', remainingPct: 4, resetAt: null },
+          { group: 'Claude and GPT models', window: '5h', remainingPct: 80, resetAt: null },
+        ],
+        requestedModel: 'gemini-4-neon-medium',
+      });
+      assert.equal(crossSel.ok, true);
+      assert.equal(crossSel.target.group, 'claude');
+      assert.ok(crossSel.target.model.includes('claude'));
+
+      const pastCooldown = recoverExpiredCooldowns([
+        { id: 'c1', label: 'C1', kind: 'custom_cli', customBin: 'x', status: 'cooldown', cooldownUntil: new Date(Date.now() - 5000).toISOString() },
+      ]);
+      assert.equal(pastCooldown.changed, true);
+      assert.equal(pastCooldown.accounts[0].status, 'ready');
+
+      const actRes = await (
+        await fetch(`${poolBase}/api/ai/accounts/activate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: savedBackup.id }),
+        })
+      ).json();
+      assert.equal(actRes.ok, true);
+      assert.equal(actRes.ai.activeAccountId, savedBackup.id);
+
+      const delPoolRes = await (await fetch(`${poolBase}/api/ai/accounts?id=${encodeURIComponent(savedBackup.id)}`, { method: 'DELETE' })).json();
+      assert.equal(delPoolRes.ok, true);
+    } finally {
+      await new Promise((r) => poolSrv.close(r));
+    }
+
+    // Uji auto-swap 429 end-to-end di executor: percobaan 1 (gemini) gagal 429 -> otomatis retry percobaan 2 (claude) sukses!
+    const swapAiStore = createAiSettingsStore(tmpSecDir, { settingsFile: path.join(tmpSecDir, 'swap-ai.json'), db: db2 });
+    swapAiStore.updateSettings({ model: 'gemini-4-neon-medium' });
+    swapAiStore.upsertAccount({ label: 'Akun Utama', kind: 'antigravity_oauth', email: 'utama@aurora.local' });
+
+    const swapRepoDir = path.join(tmpSecDir, 'swap-repo');
+    fsSync.mkdirSync(swapRepoDir, { recursive: true });
+    let callNum = 0;
+    const spawnedModels = [];
+    const mockSpawnSwap = (_bin, args) => {
+      callNum++;
+      const modelIdx = args.indexOf('--model');
+      spawnedModels.push(modelIdx >= 0 ? args[modelIdx + 1] : '');
+      const child = new EventEmitter();
+      child.pid = 77000 + callNum;
+      child.killed = false;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {
+        child.killed = true;
+      };
+      setTimeout(() => {
+        if (callNum === 1) {
+          child.stdout.emit(
+            'data',
+            `${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'HTTP 429 RESOURCE_EXHAUSTED quota limit' } })}\n`,
+          );
+          child.emit('close', 1);
+        } else {
+          child.stdout.emit(
+            'data',
+            `${JSON.stringify({ event: 'result', result: { status: 'OK', num_turns: 1, duration_seconds: 1, usage: { total_tokens: 120 } } })}\n`,
+          );
+          child.emit('close', 0);
+        }
+      }, 25);
+      return child;
+    };
+
+    const swapExec = createTicketExecutor(root, swapAiStore, {
+      logsDir: path.join(tmpSecDir, 'swap-logs'),
+      spawnFn: mockSpawnSwap,
+      findAppFn: () => ({ key: 'inventori', nama: 'Aplikasi Inventori', floor: 1, knowledgeFile: 'knowledge/inventori.md', mcpDb: 'mcp', repoPath: swapRepoDir }),
+      prepareBranchFn: async () => ({ prepared: true, branch: 'feat/amr-888-inventori' }),
+      discoverCandidatesFn: () => [],
+      killFn: () => {},
+    });
+    const origSelect = swapAiStore.selectExecutionCandidate;
+    swapAiStore.selectExecutionCandidate = (arg) => origSelect({ ...arg, cachedAccountOverride: { signedIn: true, email: 'utama@aurora.local' } });
+
+    const swapTicket = { id: 'AMR-888', pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', kind: 'request', title: 'Uji auto-swap 429', stage: 'dev_work' };
+    const startSwap = await swapExec.startExecution(swapTicket, 'http://127.0.0.1:3001', { get: () => ({ tickets: [swapTicket] }) });
+    assert.equal(startSwap.ok, true);
+    await new Promise((r) => setTimeout(r, 200));
+    const endSwapStatus = swapExec.getStatus();
+    assert.equal(endSwapStatus.status, 'done');
+    assert.equal(callNum, 2);
+    assert.equal(spawnedModels[0], 'gemini-4-neon-medium');
+    assert.ok(spawnedModels[1].includes('claude'));
+    assert.ok(endSwapStatus.feed.some((f) => f.title.includes('Auto-Swap')));
+    n++;
+  } finally {
+    if (prevAuthEnv === undefined) delete process.env.API_AUTH_TOKEN;
+    else process.env.API_AUTH_TOKEN = prevAuthEnv;
+    if (prevSecPass === undefined) delete process.env.AUTH_PASSWORD;
+    else process.env.AUTH_PASSWORD = prevSecPass;
+    if (prevSecUser === undefined) delete process.env.AUTH_USERNAME;
+    else process.env.AUTH_USERNAME = prevSecUser;
+    if (prevSecEnabled === undefined) delete process.env.AUTH_ENABLED;
+    else process.env.AUTH_ENABLED = prevSecEnabled;
+    if (srvSec) await new Promise((r) => srvSec.close(r));
+    db1?.close();
+    db2?.close();
+    if (fsSync.existsSync(tmpSecDir)) fsSync.rmSync(tmpSecDir, { recursive: true, force: true });
+  }
 }
 console.log(`${n} tes lulus`);

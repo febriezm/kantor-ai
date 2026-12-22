@@ -3,13 +3,14 @@ import { flushSync } from 'react-dom';
 import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from './config';
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, isoDay, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
-import AiSettingCard, { type AiModelOption, type AiSettingsState } from './AiSettingCard';
+import AiSettingCard, { type AiAutoSwapConfig, type AiModelOption, type AiSettingsState } from './AiSettingCard';
+import AuthGate, { type AuthSessionState } from './AuthGate';
 import SimPanel, {
   type ExecutionStatus,
   type IntegrationStatus,
   type KnowledgeDoc,
-  type TeamStandardsSummary,
 } from './SimPanel';
+import type { CustomSkillItem, SkillFormPayload } from './SkillsTab';
 import {
   APP_CATALOG,
   OWNER_LABEL,
@@ -22,7 +23,6 @@ import {
   findApp,
   formatAnomalyDateTime,
   getAnomalyRoomTarget,
-  mergeTicketBranch,
   parseReportSections,
   roleKeyForApp,
   simulationBoard,
@@ -67,7 +67,9 @@ export default function App() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>([]);
-  const [teamStandards, setTeamStandards] = useState<TeamStandardsSummary | null>(null);
+  const [skills, setSkills] = useState<CustomSkillItem[]>([]);
+  const [skillsBusy, setSkillsBusy] = useState(false);
+  const [skillsNotice, setSkillsNotice] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
@@ -77,6 +79,13 @@ export default function App() {
   const [preparingActors, setPreparingActors] = useState<string[]>([]);
   const [backendPendingActors, setBackendPendingActors] = useState<string[]>([]);
   const [pendingExecTicketId, setPendingExecTicketId] = useState<string | null>(null);
+  const [authSession, setAuthSession] = useState<AuthSessionState>({
+    checked: false,
+    authRequired: false,
+    authenticated: true,
+    usernameRequired: false,
+    username: null,
+  });
   const readyWaitersRef = useRef<Map<string, Set<() => void>>>(new Map());
   const sceneMountedRef = useRef(false);
   const effectivePreparing = useMemo(
@@ -145,12 +154,58 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+    if (res.status === 401) {
+      setAuthSession((prev) => ({ ...prev, checked: true, authRequired: true, authenticated: false }));
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   };
 
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/auth/session')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!alive) return;
+        if (d && typeof d.authRequired === 'boolean') {
+          setAuthSession({
+            checked: true,
+            authRequired: d.authRequired,
+            authenticated: Boolean(d.authenticated),
+            usernameRequired: Boolean(d.usernameRequired),
+            username: d.username ?? null,
+            expiresAt: d.expiresAt ?? null,
+          });
+        } else {
+          setAuthSession((prev) => ({ ...prev, checked: true, authRequired: false, authenticated: true }));
+        }
+      })
+      .catch(() => {
+        if (alive) setAuthSession((prev) => ({ ...prev, checked: true, authRequired: false, authenticated: true }));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleAuthLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    } catch {
+      /* abaikan error jaringan */
+    }
+    setAuthSession((prev) => ({ ...prev, checked: true, authenticated: false }));
+  };
+
+  const aiLockedNow = Boolean(
+    workerOnline && aiSettings && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
+  );
+
   const handleAuditAnomali = async (targetAppKey?: string) => {
-    if (auditBusy) return;
+    if (auditBusy || aiLockedNow) {
+      if (aiLockedNow) setSyncNotice('Akun Antigravity belum login. Cek anomali dikunci sampai login selesai.');
+      return;
+    }
     const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
     const anomActor = roleKeyForApp('anomali', key);
     const anomLabel = OWNER_LABEL[anomActor] ?? 'Anomali';
@@ -204,6 +259,7 @@ export default function App() {
 
   useEffect(() => {
     if (p.lapse || p.rec) return;
+    if (!authSession.checked || (authSession.authRequired && !authSession.authenticated)) return;
     let alive = true;
     const syncOnce = async () => {
       try {
@@ -233,7 +289,13 @@ export default function App() {
       .then((k) => {
         if (!alive || !k) return;
         if (k.docs) setKnowledgeDocs(k.docs);
-        if (k.teamStandards) setTeamStandards(k.teamStandards);
+      })
+      .catch(() => undefined);
+    fetch('/api/skills')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((sk) => {
+        if (!alive || !sk) return;
+        if (Array.isArray(sk.skills)) setSkills(sk.skills);
       })
       .catch(() => undefined);
     const pollMs = execution?.status === 'running' || effectivePreparing.length > 0 ? 350 : 2000;
@@ -242,7 +304,7 @@ export default function App() {
       alive = false;
       window.clearInterval(id);
     };
-  }, [p.lapse, p.rec, execution?.status, effectivePreparing.length]);
+  }, [p.lapse, p.rec, execution?.status, effectivePreparing.length, authSession.checked, authSession.authRequired, authSession.authenticated]);
 
   useEffect(() => {
     if (!aiOpen || p.lapse || p.rec) return;
@@ -258,12 +320,13 @@ export default function App() {
         .catch(() => undefined);
     };
     syncQuota();
-    const id = window.setInterval(syncQuota, 8000);
+    const ms = aiSettings?.loginSession?.active ? 1000 : 8000;
+    const id = window.setInterval(syncQuota, ms);
     return () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [aiOpen, p.lapse, p.rec]);
+  }, [aiOpen, p.lapse, p.rec, aiSettings?.loginSession?.active]);
   const gantiGaya = (id: GayaId) => {
     setGaya(id);
     setPilihBuka(false);
@@ -299,12 +362,13 @@ export default function App() {
 
   const lapse = p.lapse ? lapseAt(t) : null;
   const time = lapse?.time ?? p.time ?? hm(now);
+  const executingTicketId = pendingExecTicketId ?? (execution?.status === 'running' ? execution.runningTicketId : null);
   const desks = applyWorkflowToDesks(
     officeDesks(isoDay(now), time, p.alwaysWork),
     sim,
     p.lapse || p.rec,
     now.getTime(),
-    !p.lapse && !p.rec ? { phases: actorDeskPhases, preparingActors: effectivePreparing } : undefined,
+    !p.lapse && !p.rec ? { phases: actorDeskPhases, preparingActors: effectivePreparing, executingTicketId } : undefined,
   );
   const floorApp = floorView === 2 ? findApp('akuntansi') : floorView === 1 ? findApp('inventori') : null;
   const floorScopeShort = floorApp ? `Lt. ${floorApp.floor} · ${floorApp.key === 'akuntansi' ? 'Akuntansi' : 'Inventori'}` : 'Semua Lantai';
@@ -336,6 +400,22 @@ export default function App() {
   const latar = g.latar && (night ? g.latar.malam : g.latar.siang);
   const boardCountF1 = simBoard ? Math.min(simBoard.tickets.filter((tk) => tk.floor === 1).length, 8) : Math.min(board.items.length, 8);
   const boardCountF2 = simBoard ? Math.min(simBoard.tickets.filter((tk) => tk.floor === 2).length, 8) : Math.min(board.items.length, 8);
+
+  if (!authSession.checked && !p.rec) {
+    return (
+      <div className="ko" data-night={night || !!g.malam || undefined} data-gaya={gaya}>
+        <div className="ko-loading">Memeriksa keamanan sesi…</div>
+      </div>
+    );
+  }
+
+  if (authSession.authRequired && !authSession.authenticated) {
+    return (
+      <div className="ko" data-night={night || !!g.malam || undefined} data-gaya={gaya}>
+        <AuthGate usernameRequired={authSession.usernameRequired} onAuthenticated={(next) => setAuthSession(next)} />
+      </div>
+    );
+  }
 
   return (
     <div className="ko" data-night={night || !!g.malam || undefined} data-gaya={gaya} style={latar ? { background: latar } : undefined}>
@@ -611,8 +691,8 @@ export default function App() {
                       );
                     })}
                     <div className="ko-anomali-footer">
-                      <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={() => handleAuditAnomali()}>
-                        {auditBusy ? '⏳ Memeriksa...' : '↻ Audit Ulang'}
+                      <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
+                        {aiLockedNow ? '🔒 Login Akun Dulu' : auditBusy ? '⏳ Memeriksa...' : '↻ Audit Ulang'}
                       </button>
                       <button type="button" className="ko-anomali-clear-btn" disabled={auditBusy} onClick={handleClearAnomali}>
                         🗑 Clear Data
@@ -624,9 +704,12 @@ export default function App() {
                     <p>
                       Belum ada laporan audit untuk <b>{floorApp ? `${floorApp.nama} (Lt. ${floorApp.floor})` : 'PDAM Tirta Sukapura'}</b>. Pengecekan otomatis berjalan setiap pukul <b>09:00 WIB</b>.
                     </p>
+                    {aiLockedNow && (
+                      <p className="ko-anomali-note">🔒 Login akun Antigravity di Setting AI untuk menjalankan cek anomali.</p>
+                    )}
                     {syncNotice && <p className="ko-anomali-note">{syncNotice}</p>}
-                    <button type="button" className="ko-anomali-audit" disabled={auditBusy} onClick={() => handleAuditAnomali()}>
-                      {auditBusy ? '⏳ Memeriksa database...' : '🔍 Cek Anomali Sekarang'}
+                    <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
+                      {aiLockedNow ? '🔒 Login Akun Dulu' : auditBusy ? '⏳ Memeriksa database...' : '🔍 Cek Anomali Sekarang'}
                     </button>
                   </div>
                 )}
@@ -735,10 +818,8 @@ export default function App() {
         const shortModel = curModelObj ? curModelObj.name : aiSettings?.model || 'Default AI';
         const isClaude = (aiSettings?.model || '').toLowerCase().includes('claude');
         const activeQuotaRow =
-          aiSettings?.quota?.find(
-            (q) =>
-              (isClaude ? q.group.toLowerCase().includes('claude') : q.group.toLowerCase().includes('gemini')) &&
-              q.window.toLowerCase().includes('five'),
+          aiSettings?.quota?.find((q) =>
+            isClaude ? q.group.toLowerCase().includes('claude') : q.group.toLowerCase().includes('gemini'),
           ) ?? aiSettings?.quota?.[0];
         const liveExtraTok = execution?.status === 'running' ? (execution.liveUsage?.total_tokens ?? 0) : 0;
         const usedTok = (aiSettings?.daily?.totalTokens ?? 0) + liveExtraTok;
@@ -749,7 +830,7 @@ export default function App() {
         const refreshAiQuota = () => {
           if (aiBusy) return;
           setAiBusy(true);
-          fetch('/api/ai/settings?refresh=1')
+          fetch('/api/ai/settings?refresh=1&models=1')
             .then((r) => r.json())
             .then((a) => {
               if (a?.ai) setAiSettings(a.ai);
@@ -766,6 +847,7 @@ export default function App() {
           executionSpeed?: 'auto' | 'fast' | 'full';
           tokenBudget?: number;
           resetUsage?: boolean;
+          resetDate?: string;
         }) => {
           if (aiBusy) return;
           setAiBusy(true);
@@ -788,9 +870,163 @@ export default function App() {
             .finally(() => setAiBusy(false));
         };
 
+        const loginAccount = (opts: { mode: 'browser' | 'no-browser'; switchAccount?: boolean }) => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          if (opts.switchAccount) {
+            setAiModels([]);
+            setAiSettings((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    account: { signedIn: false, email: null, provider: null },
+                    quota: [],
+                    quotaUpdatedAt: null,
+                    loginSession: {
+                      active: true,
+                      status: 'waiting',
+                      mode: opts.mode,
+                      authUrl: null,
+                      message: 'Logout akun lama & menyiapkan sesi login baru...',
+                      updatedAt: new Date().toISOString(),
+                    },
+                  }
+                : prev,
+            );
+          }
+          callWorker('/api/ai/account/login', opts)
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              if (Array.isArray(d?.models)) setAiModels(d.models);
+              setAiNotice(
+                d?.ai?.loginSession?.message ||
+                  (opts.mode === 'no-browser'
+                    ? 'Buka tautan login Google lalu tempel kodenya.'
+                    : 'Selesaikan login akun di browser yang terbuka.'),
+              );
+            })
+            .catch(() => setAiNotice('Gagal memulai proses login Antigravity.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const submitLoginCode = (code: string) => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          callWorker('/api/ai/account/code', { code })
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              if (Array.isArray(d?.models)) setAiModels(d.models);
+              setAiNotice(d?.ai?.loginSession?.message || 'Kode otorisasi dikirim ke CLI.');
+            })
+            .catch(() => setAiNotice('Gagal mengirim kode otorisasi.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const cancelLogin = () => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          callWorker('/api/ai/account/login/cancel', {})
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              if (Array.isArray(d?.models)) setAiModels(d.models);
+              setAiNotice('Proses login dibatalkan.');
+            })
+            .catch(() => undefined)
+            .finally(() => setAiBusy(false));
+        };
+
+        const logoutAccount = () => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          setAiModels([]);
+          setAiSettings((prev) =>
+            prev ? { ...prev, account: { signedIn: false, email: null, provider: null }, quota: [], quotaUpdatedAt: null } : prev,
+          );
+          callWorker('/api/ai/account/logout', {})
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              if (Array.isArray(d?.models)) setAiModels(d.models);
+              setAiNotice('Akun Antigravity berhasil logout.');
+            })
+            .catch(() => setAiNotice('Gagal logout akun Antigravity.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const savePoolAccount = (payload: {
+          label: string;
+          kind: 'antigravity_oauth' | 'custom_cli';
+          email?: string;
+          customBin?: string;
+          apiKey?: string;
+          preferredModel?: string;
+          priority?: number;
+        }) => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          callWorker('/api/ai/accounts', payload)
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              setAiNotice(`Profil cadangan "${payload.label}" disimpan ke SQLite.`);
+            })
+            .catch(() => setAiNotice('Gagal menyimpan profil cadangan.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const activatePoolAccount = (id: string, mode?: 'browser' | 'no-browser') => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          callWorker('/api/ai/accounts/activate', { id, mode })
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              if (Array.isArray(d?.models)) setAiModels(d.models);
+              setAiNotice(
+                d?.requiresOAuthLogin
+                  ? `Menyiapkan login OAuth untuk ${d.targetEmail || id}...`
+                  : `Profil aktif dipindah ke ${id}.`,
+              );
+            })
+            .catch(() => setAiNotice('Gagal mengaktifkan profil akun.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const deletePoolAccount = (id: string) => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          fetch(`/api/ai/accounts?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+            .then((r) => r.json())
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              setAiNotice(`Profil "${id}" dihapus dari pool.`);
+            })
+            .catch(() => setAiNotice('Gagal menghapus profil akun.'))
+            .finally(() => setAiBusy(false));
+        };
+
+        const updateAutoSwapPolicy = (patch: Partial<AiAutoSwapConfig>) => {
+          if (aiBusy) return;
+          setAiBusy(true);
+          callWorker('/api/ai/accounts/auto-swap', patch)
+            .then((d) => {
+              if (d?.ai) setAiSettings(d.ai);
+              setAiNotice('Aturan Auto-Swap diperbarui.');
+            })
+            .catch(() => setAiNotice('Gagal memperbarui aturan Auto-Swap.'))
+            .finally(() => setAiBusy(false));
+        };
+
         return (
           <div className="ko-right-dock">
             <div className="ko-right-pills">
+              {authSession.authRequired && authSession.authenticated && (
+                <button
+                  type="button"
+                  className="ko-sim-toggle ko-auth-lock"
+                  onClick={handleAuthLogout}
+                  title={`Keluar & kunci dashboard (${authSession.username || 'operator'})`}
+                >
+                  🔒 Kunci
+                </button>
+              )}
               <button
                 type="button"
                 className={`ko-sim-toggle ko-ai-toggle${aiOpen ? ' is-open' : ''}`}
@@ -804,7 +1040,7 @@ export default function App() {
                 <span>🤖</span>
                 Setting AI
                 <small>
-                  {shortModel} · {pillQuota} · {usedTok.toLocaleString('id-ID')} token
+                  {aiLockedNow ? 'Belum Login' : `${shortModel} · ${pillQuota} · ${usedTok.toLocaleString('id-ID')} token`}
                 </small>
               </button>
 
@@ -833,10 +1069,23 @@ export default function App() {
               ai={aiSettings}
               models={aiModels}
               liveTicketId={execution?.status === 'running' ? execution.runningTicketId : null}
+              liveTicketTitle={
+                execution?.status === 'running'
+                  ? (sim.tickets.find((t) => t.id === execution.runningTicketId)?.title ?? null)
+                  : null
+              }
               liveUsage={execution?.status === 'running' ? execution.liveUsage : null}
               busy={aiBusy}
               notice={aiNotice}
               onRefreshQuota={refreshAiQuota}
+              onLoginAccount={loginAccount}
+              onSubmitLoginCode={submitLoginCode}
+              onCancelLogin={cancelLogin}
+              onLogoutAccount={logoutAccount}
+              onSaveAccount={savePoolAccount}
+              onActivateAccount={activatePoolAccount}
+              onDeleteAccount={deletePoolAccount}
+              onUpdateAutoSwap={updateAutoSwapPolicy}
               onSaveSettings={saveAiSettings}
             />
 
@@ -845,12 +1094,80 @@ export default function App() {
               hideToggle
               onToggleOpen={() => setSimOpen((o) => !o)}
               state={sim}
+              onSyncState={(nextState) => setSim(nextState)}
               workerOnline={workerOnline}
+              aiLocked={aiLockedNow}
               integrations={integrations}
               execution={execution}
               knowledgeDocs={knowledgeDocs}
-              teamStandards={teamStandards}
+              skills={skills}
+              skillsBusy={skillsBusy}
+              skillsNotice={skillsNotice}
               syncNotice={syncNotice}
+              onRefreshSkills={() => {
+                if (skillsBusy) return;
+                setSkillsBusy(true);
+                fetch('/api/skills')
+                  .then((r) => r.json())
+                  .then((d) => {
+                    if (Array.isArray(d?.skills)) setSkills(d.skills);
+                    setSkillsNotice('Daftar skill dimuat ulang.');
+                  })
+                  .catch(() => setSkillsNotice('Gagal memuat daftar skill.'))
+                  .finally(() => setSkillsBusy(false));
+              }}
+              onSaveSkill={async (payload: SkillFormPayload, isEdit: boolean) => {
+                if (skillsBusy) return false;
+                setSkillsBusy(true);
+                try {
+                  const res = await fetch('/api/skills', {
+                    method: isEdit ? 'PUT' : 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  });
+                  const d = await res.json();
+                  if (!res.ok || !d?.ok) {
+                    setSkillsNotice(d?.error || 'Gagal menyimpan skill.');
+                    return false;
+                  }
+                  if (Array.isArray(d.skills)) setSkills(d.skills);
+                  setSkillsNotice(isEdit ? `Skill "${d.skill?.name}" diperbarui.` : `Skill "${d.skill?.name}" ditambahkan.`);
+                  return true;
+                } catch {
+                  setSkillsNotice('Gagal terhubung ke backend worker saat menyimpan skill.');
+                  return false;
+                } finally {
+                  setSkillsBusy(false);
+                }
+              }}
+              onToggleSkill={(id: string, enabled: boolean) => {
+                if (skillsBusy) return;
+                setSkillsBusy(true);
+                fetch('/api/skills/toggle', {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ id, enabled }),
+                })
+                  .then((r) => r.json())
+                  .then((d) => {
+                    if (Array.isArray(d?.skills)) setSkills(d.skills);
+                    setSkillsNotice(enabled ? `Skill "${id}" diaktifkan.` : `Skill "${id}" dinonaktifkan.`);
+                  })
+                  .catch(() => setSkillsNotice('Gagal mengubah status skill.'))
+                  .finally(() => setSkillsBusy(false));
+              }}
+              onDeleteSkill={(id: string) => {
+                if (skillsBusy) return;
+                setSkillsBusy(true);
+                fetch(`/api/skills?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+                  .then((r) => r.json())
+                  .then((d) => {
+                    if (Array.isArray(d?.skills)) setSkills(d.skills);
+                    setSkillsNotice(`Skill "${id}" dihapus.`);
+                  })
+                  .catch(() => setSkillsNotice('Gagal menghapus skill.'))
+                  .finally(() => setSkillsBusy(false));
+              }}
               onSyncAmora={() => {
                 if (!workerOnline) {
                   setSyncNotice('Jalankan "npm run dev" atau "npm start" untuk koneksi Amora & MCP DB.');
@@ -864,6 +1181,7 @@ export default function App() {
                   .catch((e) => setSyncNotice(`Sync Amora gagal: ${e instanceof Error ? e.message : 'Error'}`));
               }}
               onCreateTicket={(inp) => {
+                if (aiLockedNow) return;
                 if (workerOnline) {
                   callWorker('/api/tickets', inp)
                     .then((d) => d?.state && setSim(d.state))
@@ -874,7 +1192,7 @@ export default function App() {
               }}
               pendingExecTicketId={pendingExecTicketId}
               onExecuteTicket={async (ticketId) => {
-                if (pendingExecTicketId) return;
+                if (pendingExecTicketId || aiLockedNow) return;
                 const tk = sim.tickets.find((x) => x.id === ticketId);
                 const ownerStage = tk && tk.stage !== 'done' ? (tk.stage === 'pm_clarify' ? 'intake_pm' : tk.stage) : null;
                 const ownerActor = tk && ownerStage ? roleKeyForApp(STAGE_INFO[ownerStage].owner, tk.appKey) : null;
@@ -911,13 +1229,13 @@ export default function App() {
                   })
                   .catch(() => undefined);
               }}
-              onClarifyTicket={async (ticketId, title) => {
-                if (pendingExecTicketId) return;
+              onClarifyTicket={async (ticketId, clarification) => {
+                if (pendingExecTicketId || aiLockedNow) return;
                 const tk = sim.tickets.find((x) => x.id === ticketId);
                 const pmActor = tk ? roleKeyForApp('pm', tk.appKey) : 'pm';
                 setPendingExecTicketId(ticketId);
                 try {
-                  const clarified = await callWorker('/api/tickets/clarify', { ticketId, title });
+                  const clarified = await callWorker('/api/tickets/clarify', { ticketId, clarification });
                   if (clarified?.state) setSim(clarified.state);
                   await waitForActorDeskReady(pmActor);
                   const d = await callWorker('/api/tickets/execute', { ticketId });
@@ -939,15 +1257,6 @@ export default function App() {
                   setSim((s) => confirmDbAdjusted(s, undefined, hm(now)));
                 }
               }}
-              onMergeBranch={(branch) => {
-                if (workerOnline) {
-                  callWorker('/api/tickets/merge', { branch })
-                    .then((d) => d?.state && setSim(d.state))
-                    .catch(() => undefined);
-                } else {
-                  setSim((s) => mergeTicketBranch(s, branch, hm(now)));
-                }
-              }}
               onTriggerAnomali={handleAuditAnomali}
               activeFloor={floorView}
               onReset={() => {
@@ -956,7 +1265,7 @@ export default function App() {
                     .then(() => callWorker('/api/reset', {}))
                     .then((d) => {
                       if (d?.state) setSim(d.state);
-                      setExecution(null);
+                      setExecution(d?.execution ?? null);
                     })
                     .catch(() => undefined);
                 } else {
@@ -1308,7 +1617,13 @@ function Tag({
                     ? '🕌'
                     : idle === 'rooftop'
                       ? '🌿'
-                      : null;
+                      : idle === 'server'
+                        ? '🖥️'
+                        : idle === 'arsip'
+                          ? '🗂️'
+                          : idle === 'rapat'
+                            ? '👥'
+                            : null;
   return (
     <div className="ko-tag" ref={refFn} data-act={a} style={{ ['--agent' as string]: d.desk.color }}>
       <div className="ko-tag-in">
