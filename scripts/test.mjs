@@ -826,11 +826,19 @@ const prevSrvAuth = {
   AUTH_PASSWORD: process.env.AUTH_PASSWORD,
   AUTH_USERNAME: process.env.AUTH_USERNAME,
   API_AUTH_TOKEN: process.env.API_AUTH_TOKEN,
+  FLOOR_KEY_1: process.env.FLOOR_KEY_1,
+  FLOOR_KEY_2: process.env.FLOOR_KEY_2,
+  FLOOR_KEY_INVENTORI: process.env.FLOOR_KEY_INVENTORI,
+  FLOOR_KEY_AKUNTANSI: process.env.FLOOR_KEY_AKUNTANSI,
 };
 process.env.AUTH_ENABLED = 'false';
 process.env.AUTH_PASSWORD = '';
 process.env.AUTH_USERNAME = '';
 process.env.API_AUTH_TOKEN = '';
+process.env.FLOOR_KEY_1 = '';
+process.env.FLOOR_KEY_2 = '';
+process.env.FLOOR_KEY_INVENTORI = '';
+process.env.FLOOR_KEY_AKUNTANSI = '';
 
 const srv = createWorkerServer({ stateFile: tmpState, aiStore: srvAiWrapped, skillsStore: srvSkillsStore, executor: mockExecutor });
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -2082,8 +2090,10 @@ try {
     n++;
 
     // Uji Key per Lantai (Opsi A): lock/unlock Lt.1 & Lt.2, proteksi + Buat Task / Cek Anomali / Reset, sensor log
+    const prevFloorAuthEnabled = process.env.AUTH_ENABLED;
     const prevFk1 = process.env.FLOOR_KEY_1;
     const prevFk2 = process.env.FLOOR_KEY_2;
+    process.env.AUTH_ENABLED = 'false';
     process.env.FLOOR_KEY_1 = 'kunci-lt1-rahasia';
     process.env.FLOOR_KEY_2 = hashPassword('kunci-lt2-scrypt');
     assert.ok(!redactSecrets('Key kunci-lt1-rahasia bocor', process.env).includes('kunci-lt1-rahasia'));
@@ -2123,7 +2133,38 @@ try {
       const cookiePair = rawFloorCookie.split(';')[0];
       assert.ok(cookiePair.startsWith('aurora_floor_keys='));
 
-      // Cookie Lt.2 bisa buat task Lt.2, tetap ditolak di Lt.1
+      // Cookie Lt.2 bisa buat task & upload lampiran Lt.2, tetap ditolak di Lt.1; demikian sebaliknya
+      const upLt1Denied = await fPost(
+        '/api/attachments/upload',
+        { appKey: 'inventori', floor: 1, files: [{ name: 'coba.txt', dataBase64: Buffer.from('halo').toString('base64') }] },
+        { Cookie: cookiePair },
+      );
+      assert.equal(upLt1Denied.status, 403);
+
+      const okUnlock1 = await fPost('/api/floors/unlock', { floor: 1, key: 'kunci-lt1-rahasia', operator: 'Budi' });
+      assert.equal(okUnlock1.status, 200);
+      const cookieLt1Only = (okUnlock1.headers.get('set-cookie') || '').split(';')[0];
+      const upLt1Allowed = await fPost(
+        '/api/attachments/upload',
+        { appKey: 'inventori', floor: 1, files: [{ name: 'contoh_lt1.txt', dataBase64: Buffer.from('isi-lt1').toString('base64') }] },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(upLt1Allowed.status, 201);
+      const upJson = await upLt1Allowed.json();
+      const createWithAtt = await fPost(
+        '/api/tickets',
+        { appKey: 'inventori', pdam: 'PDAM Tirta Sukapura', kind: 'request', title: 'Laporan Stok', attachments: upJson.attachments },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(createWithAtt.status, 201);
+      const createdTicketId = (await createWithAtt.json()).state.tickets[0].id;
+      const dlRes = await fetch(`${fBase}/api/attachments/download?ticketId=${encodeURIComponent(createdTicketId)}&index=0`);
+      assert.equal(dlRes.status, 200);
+      assert.equal(await dlRes.text(), 'isi-lt1');
+      if (upJson.attachments[0]?.localPath && fsSync.existsSync(upJson.attachments[0].localPath)) {
+        fsSync.unlinkSync(upJson.attachments[0].localPath);
+      }
+
       const allowLt2 = await fPost(
         '/api/tickets',
         { appKey: 'akuntansi', pdam: 'PDAM Tirta Sukapura', kind: 'request', title: 'Task Lt 2 Valid' },
@@ -2147,6 +2188,8 @@ try {
       const relockJson = await relock2.json();
       assert.equal(relockJson.floorAccess.floors['2'].unlocked, false);
     } finally {
+      if (prevFloorAuthEnabled === undefined) delete process.env.AUTH_ENABLED;
+      else process.env.AUTH_ENABLED = prevFloorAuthEnabled;
       if (prevFk1 === undefined) delete process.env.FLOOR_KEY_1;
       else process.env.FLOOR_KEY_1 = prevFk1;
       if (prevFk2 === undefined) delete process.env.FLOOR_KEY_2;

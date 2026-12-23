@@ -1405,8 +1405,10 @@ function AppContent() {
                   setSim((s) => createTicket(s, { ...inp, time: hm(now) }));
                 }
               }}
-              onUploadAttachments={async (files) => {
-                const res = await callWorker('/api/attachments/upload', { files });
+              onUploadAttachments={async (files, targetAppKey) => {
+                const effApp = targetAppKey || (floorView === 2 ? 'akuntansi' : 'inventori');
+                const effFloor = findApp(effApp).floor;
+                const res = await callWorker('/api/attachments/upload', { files, appKey: effApp, floor: effFloor });
                 if (!res?.ok || !Array.isArray(res.attachments)) {
                   throw new Error(res?.error || 'Upload lampiran gagal');
                 }

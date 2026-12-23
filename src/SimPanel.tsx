@@ -157,6 +157,7 @@ interface Props {
   }) => void;
   onUploadAttachments?: (
     files: { name: string; dataBase64: string; mimeType?: string; size?: number }[],
+    targetAppKey?: string,
   ) => Promise<TicketAttachment[]>;
   onDeleteTicket?: (ticketId: string) => void;
   onExecuteTicket: (ticketId: string, focusChecklist?: TaskChecklistItem[]) => void;
@@ -743,7 +744,8 @@ export default function SimPanel({
                             }),
                           );
                           if (onUploadAttachments && workerOnline) {
-                            const uploaded = await onUploadAttachments(encoded);
+                            const targetApp = appKey || (activeFloor === 2 ? 'akuntansi' : 'inventori');
+                            const uploaded = await onUploadAttachments(encoded, targetApp);
                             setAttachments((prev) => [...prev, ...uploaded]);
                           } else {
                             setAttachments((prev) => [
@@ -890,10 +892,21 @@ export default function SimPanel({
                         {active.attachments.map((att, idx) => {
                           const label = attachmentDisplayName(att);
                           const url = typeof att === 'string' ? undefined : att.url;
+                          const localPath = typeof att === 'string' ? undefined : att.localPath;
                           const size = typeof att === 'string' ? undefined : att.size;
-                          return url ? (
-                            <a key={`${label}-${idx}`} href={url} target="_blank" rel="noreferrer" className="ko-sim-att-pill">
-                              📎 {label}
+                          const canOpen = Boolean(workerOnline && (localPath || url));
+                          const downloadHref = `/api/attachments/download?ticketId=${encodeURIComponent(active.id)}&index=${idx}`;
+                          return canOpen ? (
+                            <a
+                              key={`${label}-${idx}`}
+                              href={downloadHref}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ko-sim-att-pill"
+                              title={url || localPath}
+                            >
+                              {url ? '📎' : '📄'} {label}
+                              {typeof size === 'number' ? ` (${Math.max(1, Math.round(size / 1024))} KB)` : ''}
                             </a>
                           ) : (
                             <span key={`${label}-${idx}`} className="ko-sim-att-pill">

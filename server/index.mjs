@@ -7,7 +7,7 @@ import { loadEnv, reloadMcpEnv } from './env.mjs';
 import { readKnowledgeDocs } from './knowledge.mjs';
 import { getMcpConfigStatus, runRealMcpAudit, testMcpConnections } from './mcp.mjs';
 import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks, testAmoraConnection, findDeletedAmoraTaskIds } from './amora.mjs';
-import { saveUploadedAttachments } from './attachments.mjs';
+import { prepareTaskAttachmentsContext, resolveAttachmentsDir, saveUploadedAttachments } from './attachments.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
 import { createTicketExecutor } from './executor.mjs';
 import { createSkillsStore } from './skills.mjs';
@@ -164,6 +164,16 @@ const MIME_BY_EXT = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
@@ -798,6 +808,41 @@ export function createApiHandler(opts = {}) {
         if (files.length === 0) return json(res, 400, { ok: false, error: 'Tidak ada file yang dikirim.' });
         const saved = saveUploadedAttachments(rootDir, files);
         return json(res, 201, { ok: true, attachments: saved });
+      }
+
+      if (req.method === 'GET' && p === '/api/attachments/download') {
+        const ticketId = String(url.searchParams.get('ticketId') || '').trim();
+        const index = Number(url.searchParams.get('index') ?? -1);
+        const tk = store.get().tickets.find((t) => t.id === ticketId);
+        if (!tk || !Array.isArray(tk.attachments) || index < 0 || index >= tk.attachments.length) {
+          return json(res, 404, { ok: false, error: 'Lampiran task tidak ditemukan.' });
+        }
+        const att = tk.attachments[index];
+        const ctx = await prepareTaskAttachmentsContext([att], rootDir, tk.id);
+        const item = ctx.items[0];
+        if (!item?.absPath || !fs.existsSync(item.absPath)) {
+          const attUrl = typeof att === 'string' ? att : att?.url;
+          const msg = attUrl
+            ? `Lampiran "${item?.name || 'file'}" gagal dibuka karena server Amora (${attUrl}) mengembalikan ${item?.extractedText || '404 Not Found'}. File path lama "resources/uploads/..." belum diekspos oleh server task-api.erpsystempdam.com.`
+            : `File lampiran "${item?.name || 'file'}" belum tersedia di server.`;
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
+          return res.end(msg);
+        }
+        const allowedBase = resolveAttachmentsDir(rootDir);
+        const resolved = path.resolve(item.absPath);
+        if (!resolved.startsWith(allowedBase)) {
+          return json(res, 403, { ok: false, error: 'Path lampiran di luar folder yang diizinkan.' });
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        const mime = item.mimeType || MIME_BY_EXT[ext] || 'application/octet-stream';
+        const safeName = (item.name || path.basename(resolved)).replace(/["\r\n]/g, '_');
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Disposition': `inline; filename="${safeName}"`,
+          'Cache-Control': 'private, max-age=300',
+          ...SECURITY_HEADERS,
+        });
+        return res.end(fs.readFileSync(resolved));
       }
 
       if (req.method === 'POST' && p === '/api/tickets/delete') {
