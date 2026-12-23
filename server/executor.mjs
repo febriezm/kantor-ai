@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { findApp } from '../src/workflow.ts';
+import { prepareTaskAttachmentsContext } from './attachments.mjs';
 import {
   discoverCandidateModuleFiles,
   getWorktreeMode,
@@ -219,6 +220,7 @@ export function classifyExecutionProfile(ticket, executionSpeed = 'auto') {
   if (executionSpeed === 'fast') return 'fast';
   if (executionSpeed === 'full') return 'full';
   if (!ticket || ticket.requiresDbWrite) return 'full';
+  if (Array.isArray(ticket.attachments) && ticket.attachments.length > 0) return 'full';
   const text = String(ticket.title || '');
   if (LIGHT_UI_RE.test(text) && !HEAVY_TASK_RE.test(text)) return 'fast';
   return 'full';
@@ -310,11 +312,30 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
       ]
     : [];
 
+  const rawFocus = Array.isArray(opts.focusChecklist) ? opts.focusChecklist : [];
+  const checklistList = Array.isArray(ticket.checklist) ? ticket.checklist : [];
+  const pendingChecklist = checklistList.filter((c) => !c.done);
+  const doneChecklistCount = checklistList.length - pendingChecklist.length;
+  const focusChecklist = rawFocus.length > 0 ? rawFocus : pendingChecklist;
+  const metaDetails = [
+    Array.isArray(ticket.categories) && ticket.categories.length ? `- Kategori: ${ticket.categories.join(', ')}` : '',
+    ticket.deadline ? `- Deadline: ${ticket.deadline}` : '',
+    focusChecklist.length > 0
+      ? `- FOKUS CHECKLIST BELUM SELESAI (is_done = 0 — KERJAKAN POIN INI SAJA, ABAIKAN ${doneChecklistCount} ITEM YANG SUDAH SELESAI):\n${focusChecklist.map((c, idx) => `  ${idx + 1}. [ ] ${c.id ? `#${c.id} · ` : ''}${c.text}`).join('\n')}\n  (Catatan laporan Technical Writer: sebutkan ID/judul checklist yang dikerjakan agar PIC bisa mencentang di Amora.)`
+      : '',
+  ].filter(Boolean);
+  const attachmentLines = Array.isArray(opts.attachmentLines) ? opts.attachmentLines : [];
+  const amoraMetaBlock = [
+    ...(metaDetails.length ? [`DETAIL FORM TASK:`, ...metaDetails] : []),
+    ...attachmentLines,
+  ];
+
   if (profile === 'fast') {
     return [
       `Kamu adalah tim eksekutor CEPAT Antigravity (PM -> Dev -> QA -> Tech Writer) untuk ${ticket.pdam} (${app.nama}).`,
       `Repo target (cwd): "${targetDir}". Stage saat ini: "${ticket.stage}". ${postHint}`,
       `Task ${ticket.id} (${ticket.kind.toUpperCase()}): ${ticket.title}`,
+      ...amoraMetaBlock,
       ...clarifyBlock,
       ...candidateBlock,
       ``,
@@ -342,6 +363,7 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
     `Knowledge: "${path.join(rootDir, app.knowledgeFile)}" (pakai grep bila perlu) | Repo target (cwd): "${targetDir}".`,
     `Detail Task ${ticket.id} (${ticket.kind.toUpperCase()} · stage="${ticket.stage}"): ${ticket.title}`,
     `API Kantor AI: ${advanceUrl} (${postHint})`,
+    ...amoraMetaBlock,
     ...clarifyBlock,
     ...candidateBlock,
     ``,
@@ -764,7 +786,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     return getStatus();
   };
 
-  const startExecution = async (ticket, baseUrl, store) => {
+  const startExecution = async (ticket, baseUrl, store, execOpts = {}) => {
     if (!ticket) {
       return { ok: false, error: 'Tiket tidak ditemukan.', execution: getStatus() };
     }
@@ -788,14 +810,36 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         execution: getStatus(),
       };
     }
+    const focusChecklist = Array.isArray(execOpts.focusChecklist)
+      ? execOpts.focusChecklist
+          .map((c) => ({
+            ...(c?.id ? { id: String(c.id).trim() } : {}),
+            text: String(c?.text || '').trim(),
+            done: Boolean(c?.done),
+          }))
+          .filter((c) => c.text && !c.done)
+      : [];
+    const pendingChecklist = Array.isArray(ticket.checklist) ? ticket.checklist.filter((c) => !c.done) : [];
+    const effectiveFocus = focusChecklist.length ? focusChecklist : pendingChecklist;
+    const candidateSearchText = effectiveFocus.length
+      ? `${ticket.title} ${effectiveFocus.map((c) => c.text).join(' ')}`
+      : ticket.title;
+
     const agyBin = resolveAgyBin();
     const aiCfg = aiStore?.get() || {};
-    const execProfile = classifyExecutionProfile(ticket, aiCfg.executionSpeed || 'auto');
+    const execProfile = classifyExecutionProfile(
+      { ...ticket, title: candidateSearchText },
+      aiCfg.executionSpeed || 'auto',
+    );
     const branchSlug = ticket.devBranch || `${ticket.kind === 'request' ? 'feat' : 'fix'}/${ticket.id.toLowerCase()}-${app.key}`;
     const workMode = getWorktreeMode();
     const branchPrep = await prepareWorkspaceFn(resolvedRepoPath, ticket.id, branchSlug, workMode);
     const workDir = branchPrep?.workDir && fs.existsSync(branchPrep.workDir) ? branchPrep.workDir : resolvedRepoPath;
-    const candidates = await Promise.resolve(discoverCandidatesFn(workDir, ticket.title));
+    const candidates = await Promise.resolve(discoverCandidatesFn(workDir, candidateSearchText));
+    const attCtx = await prepareTaskAttachmentsContext(ticket.attachments, rootDir, ticket.id).catch(() => ({
+      items: [],
+      promptLines: [],
+    }));
     const skillsBlock = skillsStore.buildSkillsPromptBlock(app.key, { profile: execProfile });
     const prompt = buildExecutionPrompt(ticket, baseUrl, rootDir, {
       profile: execProfile,
@@ -803,6 +847,8 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       candidates,
       branchPrep,
       skillsBlock,
+      focusChecklist,
+      attachmentLines: attCtx.promptLines,
     });
     const requestedModel = (aiStore?.resolveModelForProfile?.(execProfile) || aiCfg.model || process.env.AGY_MODEL || '').trim();
     const failedAttempts = [];

@@ -97,20 +97,46 @@ export async function callHttpMcp(url, token, toolName, args = {}, timeoutMs = 4
   return parsed;
 }
 
-const getHttpMcpEnv = (env = process.env) => {
+export const getHttpMcpEnv = (env = process.env) => {
   const url = (env.MCP_HTTP_URL || env.MCP_SPI_URL || '').trim();
   const token = (env.MCP_HTTP_TOKEN || env.MCP_SPI_TOKEN || '').trim();
   const database = (env.MCP_HTTP_DATABASE || env.MCP_SPI_DATABASE || 'db_inventori_sukapura').trim();
   return { url, token, database };
 };
 
-const getAkuntansiMcpEnv = (env = process.env) => {
+export const getAkuntansiMcpEnv = (env = process.env) => {
   const url = (env.MCP_AKUNTANSI_URL || '').trim();
   const token = (env.MCP_AKUNTANSI_TOKEN || '').trim();
-  const database = (env.MCP_AKUNTANSI_DATABASE || 'db_akuntansi_sukapura').trim();
+  const database = (env.MCP_AKUNTANSI_DATABASE || 'db_accis_sukapura_tasik').trim();
   const anomaliSp = (env.MCP_AKUNTANSI_ANOMALI_SP || '').trim();
   return { url, token, database, anomaliSp };
 };
+
+/** Ping read-only HTTP MCP Server untuk menguji koneksi Lantai 1 (Inventori) & Lantai 2 (Akuntansi). */
+export async function testMcpConnections(env = process.env) {
+  const probe = async (cfg, toolOverride) => {
+    if (!cfg.url || !cfg.token) {
+      return { ok: false, configured: false, database: cfg.database, message: 'Belum disetel (.env)' };
+    }
+    const queryTool = (toolOverride || `query_${cfg.database}`).trim();
+    try {
+      await callHttpMcp(cfg.url, cfg.token, queryTool, { query: 'SELECT 1 AS ok', mask_pii: true });
+      return { ok: true, configured: true, database: cfg.database, message: `Terhubung (${cfg.database})` };
+    } catch (e) {
+      return {
+        ok: false,
+        configured: true,
+        database: cfg.database,
+        message: e instanceof Error ? e.message : String(e),
+      };
+    }
+  };
+  const [inventori, akuntansi] = await Promise.all([
+    probe(getHttpMcpEnv(env), env.MCP_HTTP_QUERY_TOOL),
+    probe(getAkuntansiMcpEnv(env), env.MCP_AKUNTANSI_QUERY_TOOL),
+  ]);
+  return { inventori, akuntansi };
+}
 
 export function getMcpConfigStatus(env = process.env) {
   const inv = getHttpMcpEnv(env);
@@ -133,7 +159,13 @@ export function parseTabularMcp(raw) {
   const lines = raw.split(/\r?\n/);
   let headerIdx = -1;
   for (let i = 0; i < lines.length - 1; i++) {
-    if (lines[i].includes('\t') && /^-{5,}$/.test(lines[i + 1].trim())) {
+    const hdr = lines[i].trim();
+    if (
+      hdr &&
+      !/^Results:?$/i.test(hdr) &&
+      (lines[i].includes('\t') || /^[A-Za-z0-9_]+$/.test(hdr)) &&
+      /^-{5,}$/.test(lines[i + 1].trim())
+    ) {
       headerIdx = i;
       break;
     }
@@ -419,6 +451,119 @@ function normNomor(raw) {
   return Number.isFinite(n) ? n.toFixed(1) : String(raw || '').trim();
 }
 
+/** Konversi read-only SP cek_anomali(vtahun) di database akuntansi agar lolos query-tool db-mcp-gate tanpa CALL. */
+export function buildAkuntansiCekAnomaliSql(tahun) {
+  const y = Number.isFinite(Number(tahun)) ? Math.trunc(Number(tahun)) : 2026;
+  const date1 = `'${y}-01-01'`;
+  return `SELECT kategori, nama, jml FROM (
+SELECT 'PERSEDIAAN' AS kategori, 'Sisa stok tidak sama dengan jumlah keluar' AS nama, COUNT(*) AS jml
+FROM stok_barang_fifo s
+LEFT JOIN (SELECT id_barang_fifo, SUM(jml_keluar) AS jml_keluar FROM stok_barang_fifo_keluar GROUP BY id_barang_fifo) k ON k.id_barang_fifo = s.id
+WHERE s.tahun = ${y} AND (s.jumlah_barang - s.sisa_stok) <> COALESCE(k.jml_keluar, 0)
+UNION ALL
+SELECT 'PERSEDIAAN' AS kategori, 'Terdapat Jurnal JPBIK yang barangnya tidak masuk' AS nama, COUNT(*) AS jml
+FROM mjournal m LEFT JOIN stok_barang_fifo_keluar s ON m.mjo_id = s.mjo_id
+WHERE m.jt_id = 5 AND m.mjo_yperiod >= ${y} AND s.mjo_id IS NULL
+UNION ALL
+SELECT 'PERSEDIAAN' AS kategori, 'Data stok FIFO minus' AS nama, COUNT(*) AS jml
+FROM stok_barang_fifo WHERE sisa_stok < 0
+UNION ALL
+SELECT 'PERSEDIAAN' AS kategori, 'Selisih Jurnal JPBIK & hitung per item barang tidak sesuai' AS nama, COUNT(*) AS jml
+FROM (
+  SELECT d.acc_code, d.djo_credit, t2.jumlah
+  FROM (
+    SELECT t1.mjo_id, t1.kode_perkiraan, SUM(t1.nominal) AS jumlah
+    FROM (
+      SELECT fk.mjo_id, mk.acc_code AS kode_perkiraan,
+        CAST(fk.harga_fifo AS DECIMAL(18,2)) * CAST(fk.jml_keluar AS DECIMAL(18,4)) AS nominal
+      FROM inventori_sukapura.master_barang r
+      INNER JOIN inventori_sukapura.master_kategori mk ON r.id_kategori = mk.id
+      JOIN stok_barang_fifo s ON s.id_barang = r.id
+      JOIN stok_barang_fifo_keluar fk ON fk.id_barang_fifo = s.id
+      JOIN mjournal m ON m.mjo_id = fk.mjo_id AND m.jt_id = 5
+      WHERE m.mjo_date >= ${date1}
+    ) t1
+    GROUP BY t1.mjo_id, t1.kode_perkiraan
+  ) t2
+  JOIN djournal d ON d.mjo_id = t2.mjo_id AND d.acc_code = t2.kode_perkiraan AND d.jt_id = 5
+  WHERE CAST(d.djo_credit AS DECIMAL(18,2)) <> CAST(t2.jumlah AS DECIMAL(18,2))
+) t3
+UNION ALL
+SELECT 'PERSEDIAAN' AS kategori, 'BPB Jurnal masuk tetapi barang tidak ada' AS nama, COUNT(*) AS jml
+FROM mjournal m LEFT JOIN stok_barang_fifo sb ON sb.mjo_id = m.mjo_id
+WHERE m.jt_id = 6 AND m.is_persediaan = 1 AND sb.mjo_id IS NULL AND m.mjo_yperiod = YEAR(${date1})
+UNION ALL
+SELECT 'AKTIVA' AS kategori, 'Nilai aktiva dan jurnal berbeda' AS nama, COUNT(*) AS jml
+FROM (SELECT a.mjo_id, SUM(a.harga_total) AS total_aktiva FROM aktiva_data a WHERE YEAR(a.tgl_perolehan) = YEAR(${date1}) GROUP BY a.mjo_id) t1
+INNER JOIN (SELECT m.mjo_id, SUM(d.djo_debit) AS total_jurnal FROM mjournal m INNER JOIN djournal d ON d.mjo_id = m.mjo_id AND d.acc_code LIKE '31%' WHERE m.mjo_yperiod = YEAR(${date1}) AND m.jt_id IN (1,5,6) GROUP BY m.mjo_id) t2 ON t2.mjo_id = t1.mjo_id
+WHERE (FLOOR(t1.total_aktiva / 10.0) * 10) <> (FLOOR(t2.total_jurnal / 10.0) * 10)
+UNION ALL
+SELECT 'AKTIVA' AS kategori, 'Ada acc_code yang tidak terdaftar di mapping tarif aktiva' AS nama, COUNT(*) AS jml
+FROM (
+  SELECT t1.acc_code FROM aktiva_temp_jurnal_susut t1
+  LEFT JOIN aktiva_mapping_penyusutan_akun t2 ON t1.acc_code = t2.kode_aktiva
+  WHERE t2.kode_aktiva IS NULL AND t1.susut_bulan_ini > 0
+  GROUP BY t1.acc_code
+) t_acc
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Data periode jurnal mjournal & djournal berbeda' AS nama, COUNT(*) AS jml
+FROM mjournal m INNER JOIN djournal d ON m.mjo_id = d.mjo_id WHERE m.mjo_mperiod <> d.djo_mperiod
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Ada kelompok akun belum terdaftar di format arus kas tidak langsung' AS nama, COUNT(*) AS jml
+FROM (
+  SELECT LEFT(djournal.acc_code, 5) AS acc_code FROM djournal
+  WHERE LEFT(acc_code, 5) IN (
+    SELECT m.acc_code FROM masteraccount_kelompok m
+    LEFT JOIN format_lap_aruskas f ON f.kode_perkiraan = m.acc_code
+    WHERE f.kode_perkiraan IS NULL AND LEFT(m.acc_code, 1) < 8
+  ) AND djo_yperiod = YEAR(${date1})
+  GROUP BY LEFT(djournal.acc_code, 5)
+) t_all
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Ada kode satker hilang dari saldo awal' AS nama, COUNT(*) AS jml
+FROM (
+  SELECT DISTINCT c.kode_satker FROM closedaccount c
+  LEFT JOIN master_satker o ON c.kode_satker = o.kode_satker
+  WHERE o.kode_satker IS NULL AND c.yperiod >= YEAR(${date1})
+) t_satker
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Ada kode satker jurnal tidak terdaftar di master satker' AS nama, COUNT(*) AS jml
+FROM djournal d
+LEFT JOIN (SELECT kode_satker FROM master_satker GROUP BY kode_satker) v ON v.kode_satker = d.kode_satker
+WHERE d.djo_yperiod = YEAR(${date1}) AND d.kode_satker IS NOT NULL AND v.kode_satker IS NULL
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Sudah bayar tetapi is_verify_voucher = 0' AS nama, COUNT(*) AS jml
+FROM mjournal WHERE is_verify_voucher = 0 AND mjo_paymentdate IS NOT NULL AND jt_id = 1 AND mjo_yperiod = YEAR(${date1})
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Ada jbk_id di voucher tidak sesuai dengan mjo_id JBK' AS nama, COUNT(*) AS jml
+FROM mjournal m LEFT JOIN mjournal m2 ON m.mjo_jbkid = m2.mjo_id AND m2.jt_id = 4
+WHERE m2.mjo_id IS NULL AND m.mjo_paymentdate IS NOT NULL AND m.mjo_yperiod >= YEAR(${date1}) AND m.jt_id = 1
+UNION ALL
+SELECT 'JURNAL' AS kategori, 'Ada nilai debit & kredit jurnal tidak sama' AS nama, COUNT(*) AS jml
+FROM (SELECT mjo_id, SUM(djo_debit) AS debit, SUM(djo_credit) AS kredit FROM djournal GROUP BY mjo_id) t
+WHERE debit <> kredit
+) cek_anomali_rekap
+ORDER BY jml DESC`;
+}
+
+function getAkuntansiDetailSql(judul, tahun) {
+  const y = Number.isFinite(Number(tahun)) ? Math.trunc(Number(tahun)) : 2026;
+  const date1 = `'${y}-01-01'`;
+  const map = {
+    'Sisa stok tidak sama dengan jumlah keluar': `SELECT CONCAT('FIFO#', s.id, ' (brg:', s.id_barang, ')') AS ref, (s.jumlah_barang - s.sisa_stok) AS selisih FROM stok_barang_fifo s LEFT JOIN (SELECT id_barang_fifo, SUM(jml_keluar) AS jml_keluar FROM stok_barang_fifo_keluar GROUP BY id_barang_fifo) k ON k.id_barang_fifo = s.id WHERE s.tahun = ${y} AND (s.jumlah_barang - s.sisa_stok) <> COALESCE(k.jml_keluar, 0) LIMIT 3`,
+    'Terdapat Jurnal JPBIK yang barangnya tidak masuk': `SELECT COALESCE(NULLIF(m.mjo_number, ''), CONCAT('MJO#', m.mjo_id)) AS ref, m.mjo_date AS tanggal FROM mjournal m LEFT JOIN stok_barang_fifo_keluar s ON m.mjo_id = s.mjo_id WHERE m.jt_id = 5 AND m.mjo_yperiod >= ${y} AND s.mjo_id IS NULL LIMIT 3`,
+    'Data stok FIFO minus': `SELECT CONCAT('FIFO#', id, ' (brg:', id_barang, ')') AS ref, sisa_stok FROM stok_barang_fifo WHERE sisa_stok < 0 LIMIT 3`,
+    'BPB Jurnal masuk tetapi barang tidak ada': `SELECT COALESCE(NULLIF(m.mjo_number, ''), CONCAT('MJO#', m.mjo_id)) AS ref, m.mjo_date AS tanggal FROM mjournal m LEFT JOIN stok_barang_fifo sb ON sb.mjo_id = m.mjo_id WHERE m.jt_id = 6 AND m.is_persediaan = 1 AND sb.mjo_id IS NULL AND m.mjo_yperiod = YEAR(${date1}) LIMIT 3`,
+    'Ada acc_code yang tidak terdaftar di mapping tarif aktiva': `SELECT t1.acc_code AS ref, MAX(t1.susut_bulan_ini) AS susut FROM aktiva_temp_jurnal_susut t1 LEFT JOIN aktiva_mapping_penyusutan_akun t2 ON t1.acc_code = t2.kode_aktiva WHERE t2.kode_aktiva IS NULL AND t1.susut_bulan_ini > 0 GROUP BY t1.acc_code LIMIT 3`,
+    'Data periode jurnal mjournal & djournal berbeda': `SELECT DISTINCT COALESCE(NULLIF(m.mjo_number, ''), CONCAT('MJO#', m.mjo_id)) AS ref, m.mjo_mperiod AS periode FROM mjournal m INNER JOIN djournal d ON m.mjo_id = d.mjo_id WHERE m.mjo_mperiod <> d.djo_mperiod LIMIT 3`,
+    'Ada kelompok akun belum terdaftar di format arus kas tidak langsung': `SELECT LEFT(d.acc_code, 5) AS ref, COUNT(*) AS jml_baris FROM djournal d WHERE LEFT(d.acc_code, 5) IN (SELECT m.acc_code FROM masteraccount_kelompok m LEFT JOIN format_lap_aruskas f ON f.kode_perkiraan = m.acc_code WHERE f.kode_perkiraan IS NULL AND LEFT(m.acc_code, 1) < 8) AND d.djo_yperiod = YEAR(${date1}) GROUP BY LEFT(d.acc_code, 5) LIMIT 3`,
+    'Ada kode satker hilang dari saldo awal': `SELECT DISTINCT c.kode_satker AS ref, c.yperiod AS tahun FROM closedaccount c LEFT JOIN master_satker o ON c.kode_satker = o.kode_satker WHERE o.kode_satker IS NULL AND c.yperiod >= YEAR(${date1}) LIMIT 3`,
+    'Sudah bayar tetapi is_verify_voucher = 0': `SELECT COALESCE(NULLIF(mjo_number, ''), CONCAT('MJO#', mjo_id)) AS ref, mjo_paymentdate AS tgl_bayar FROM mjournal WHERE is_verify_voucher = 0 AND mjo_paymentdate IS NOT NULL AND jt_id = 1 AND mjo_yperiod = YEAR(${date1}) LIMIT 3`,
+    'Ada nilai debit & kredit jurnal tidak sama': `SELECT CONCAT('MJO#', t.mjo_id) AS ref, (t.debit - t.kredit) AS selisih FROM (SELECT mjo_id, SUM(djo_debit) AS debit, SUM(djo_credit) AS kredit FROM djournal GROUP BY mjo_id) t WHERE t.debit <> t.kredit LIMIT 3`,
+  };
+  return map[judul] || null;
+}
+
 /** Jalankan audit anomali read-only per aplikasi ('inventori' | 'akuntansi') melalui HTTP MCP Server. */
 export async function runRealMcpAudit(env = process.env, appKey = 'inventori') {
   if (appKey === 'akuntansi') {
@@ -449,33 +594,64 @@ export async function runRealMcpAudit(env = process.env, appKey = 'inventori') {
       };
     }
     try {
-      const sql = ak.anomaliSp.toUpperCase().startsWith('SELECT') ? ak.anomaliSp : `CALL ${ak.anomaliSp}()`;
+      const wibYear = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric' }).format(new Date())) || new Date().getFullYear();
+      const spNorm = ak.anomaliSp.replace(/\(\s*\)\s*$/, '').trim().toLowerCase();
+      const isBuiltinCekAnomali = spNorm === 'cek_anomali';
+      const sql = /^(SELECT|WITH)\b/i.test(ak.anomaliSp)
+        ? ak.anomaliSp
+        : isBuiltinCekAnomali
+          ? buildAkuntansiCekAnomaliSql(wibYear)
+          : `CALL ${ak.anomaliSp}()`;
       const raw = await callHttpMcp(ak.url, ak.token, queryTool, { query: sql, mask_pii: true });
       const rows = parseTabularMcp(raw);
-      const positive = rows.filter((r) => Number(r.jumlah ?? r.count ?? 0) > 0);
-      const totalCount = positive.reduce((s, r) => s + Number(r.jumlah ?? r.count ?? 0), 0);
-      const details =
-        positive.length === 0
-          ? [{
-              judul: 'Database Akuntansi Aman — Tidak Ada Anomali',
-              rincian: `Audit ${ak.anomaliSp} (${ak.database}) dalam kondisi normal.`,
-              tabel: `Audit 09:00 · ${ak.database}`,
-              jumlah: 0,
-              tingkat: 'sedang',
-            }]
-          : positive.map((r) => {
-              const jml = Number(r.jumlah ?? r.count ?? 0);
-              return {
-                judul: String(r.judul || r.keterangan || 'Temuan Anomali Akuntansi'),
-                rincian: String(r.rincian || r.keterangan || `Ditemukan ${jml} data perlu diperiksa.`),
-                tabel: String(r.tabel || ak.anomaliSp),
-                jumlah: jml,
-                tingkat: jml >= 5 ? 'tinggi' : 'sedang',
-              };
-            });
+      const getRowCount = (r) => Number(r.jml ?? r.jumlah ?? r.count ?? 0);
+      const positive = rows.filter((r) => getRowCount(r) > 0);
+      const totalCount = positive.reduce((s, r) => s + getRowCount(r), 0);
+      const liveSources = [`${ak.anomaliSp}@${ak.database}`];
+      let details;
+      if (positive.length === 0) {
+        details = [{
+          judul: 'Database Akuntansi Aman — Tidak Ada Anomali',
+          rincian: `Audit ${ak.anomaliSp} (${ak.database}) pada ${rows.length} pengecekan dalam kondisi normal.`,
+          tabel: `Audit 09:00 · ${ak.database}`,
+          jumlah: 0,
+          tingkat: 'sedang',
+        }];
+      } else {
+        details = [];
+        for (const r of positive) {
+          const jml = getRowCount(r);
+          const judul = String(r.nama || r.judul || r.jenis || r.keterangan || 'Temuan Anomali Akuntansi').trim();
+          const kategori = String(r.kategori || '').trim();
+          let sampleNote = '';
+          if (isBuiltinCekAnomali) {
+            const detailSql = getAkuntansiDetailSql(judul, wibYear);
+            if (detailSql) {
+              try {
+                const rawDetail = await callHttpMcp(ak.url, ak.token, queryTool, { query: detailSql, mask_pii: true });
+                const sampleRows = parseTabularMcp(rawDetail);
+                const refs = sampleRows.map((d) => d.ref || Object.values(d)[0]).filter(Boolean);
+                if (refs.length) sampleNote = ` Contoh nomor/kode: ${refs.join(', ')}.`;
+              } catch {
+                /* detail opsional; rekap utama tetap valid */
+              }
+            }
+          }
+          details.push({
+            judul,
+            rincian: String(r.rincian || r.keterangan || `Ditemukan ${jml} data${kategori ? ` (${kategori})` : ''} perlu diperiksa.`) + sampleNote,
+            tabel: String(r.tabel || (kategori ? `${kategori} · ${ak.anomaliSp}` : ak.anomaliSp)),
+            jumlah: jml,
+            tingkat: jml >= 5 ? 'tinggi' : 'sedang',
+          });
+        }
+        if (details.some((d) => d.rincian.includes('Contoh nomor/kode:'))) {
+          liveSources.push(`${ak.anomaliSp}_detail`);
+        }
+      }
       return {
         ok: true,
-        liveSources: [`${ak.anomaliSp}@${ak.database}`],
+        liveSources,
         errors: [],
         pdam: 'PDAM Tirta Sukapura',
         appKey: 'akuntansi',

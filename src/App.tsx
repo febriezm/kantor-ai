@@ -7,8 +7,11 @@ import { resolveActorThinkLabel } from './actorExpressions';
 import AiSettingCard, { type AiAutoSwapConfig, type AiModelOption, type AiSettingsState } from './AiSettingCard';
 import AuthGate, { type AuthSessionState } from './AuthGate';
 import AutoNotice from './AutoNotice';
+import { ConfirmProvider, useConfirm } from './ConfirmDialog';
 import SimPanel, {
+  type ConnectionTestResult,
   type ExecutionStatus,
+  type FloorAccessState,
   type IntegrationStatus,
   type KnowledgeDoc,
 } from './SimPanel';
@@ -22,6 +25,7 @@ import {
   confirmDbAdjusted,
   createInitialSimState,
   createTicket,
+  deleteManualTicket,
   findApp,
   formatAnomalyDateTime,
   getAnomalyRoomTarget,
@@ -39,6 +43,15 @@ const BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', '
 const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 export default function App() {
+  return (
+    <ConfirmProvider>
+      <AppContent />
+    </ConfirmProvider>
+  );
+}
+
+function AppContent() {
+  const confirm = useConfirm();
   const p = useMemo(() => readParams(new URLSearchParams(location.search)), []);
   const [now, setNow] = useState(() => new Date());
   const [t, setT] = useState(0);
@@ -60,6 +73,7 @@ export default function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [anomaliOpen, setAnomaliOpen] = useState(false);
   const [missionOpen, setMissionOpen] = useState(false);
+  const [missionFilter, setMissionFilter] = useState<'all' | 'masuk' | 'progress' | 'selesai'>('all');
   const [sim, setSim] = useState(createInitialSimState);
   const [workerOnline, setWorkerOnline] = useState(false);
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
@@ -73,6 +87,9 @@ export default function App() {
   const [skillsBusy, setSkillsBusy] = useState(false);
   const [skillsNotice, setSkillsNotice] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [connectionTest, setConnectionTest] = useState<ConnectionTestResult | null>(null);
+  const [connectionTestBusy, setConnectionTestBusy] = useState(false);
+  const [floorAccess, setFloorAccess] = useState<FloorAccessState | null>(null);
 
   useEffect(() => {
     if (!aiNotice) return;
@@ -197,8 +214,15 @@ export default function App() {
     if (res.status === 401) {
       setAuthSession((prev) => ({ ...prev, checked: true, authRequired: true, authenticated: false }));
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json();
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      if (data?.floorAccess) setFloorAccess(data.floorAccess);
+      const err = new Error(data?.error || `HTTP ${res.status}`) as Error & { status?: number; data?: unknown };
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
   };
 
   useEffect(() => {
@@ -241,12 +265,28 @@ export default function App() {
     workerOnline && aiSettings && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
   );
 
+  const currentFloorNum = floorView === 2 ? 2 : 1;
+  const floorKeyLockedForView = Boolean(
+    workerOnline &&
+      (floorView === 'all'
+        ? floorAccess?.floors && Object.values(floorAccess.floors).some((f) => f.required && !f.unlocked)
+        : floorAccess?.floors?.[String(currentFloorNum)]?.required &&
+          !floorAccess.floors[String(currentFloorNum)].unlocked),
+  );
+
   const handleAuditAnomali = async (targetAppKey?: string) => {
-    if (auditBusy || aiLockedNow) {
-      if (aiLockedNow) setSyncNotice('Akun Antigravity belum login. Cek anomali dikunci sampai login selesai.');
+    const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
+    const targetFl = findApp(key).floor;
+    const flAuth = floorAccess?.floors?.[String(targetFl)];
+    if (auditBusy || aiLockedNow || (workerOnline && flAuth?.required && !flAuth.unlocked)) {
+      if (aiLockedNow) {
+        setSyncNotice('Akun Antigravity belum login. Cek anomali dikunci sampai login selesai.');
+      } else if (flAuth?.required && !flAuth.unlocked) {
+        setSyncNotice(`🔑 Akses Lantai ${targetFl} terkunci. Masukkan Key Lantai ${targetFl} di panel Maintenance PDAM.`);
+        setSimOpen(true);
+      }
       return;
     }
-    const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
     const anomActor = roleKeyForApp('anomali', key);
     const anomLabel = OWNER_LABEL[anomActor] ?? 'Anomali';
     setAuditBusy(true);
@@ -264,9 +304,15 @@ export default function App() {
           setSyncNotice(`Audit HTTP MCP gagal: ${d?.mcp?.reason ?? 'Koneksi MCP gagal'}`);
         }
       })
-      .catch(() => {
-        setWorkerOnline(false);
-        setSyncNotice('Backend API / MCP belum merespons. Pastikan server aktif ("npm run dev" atau "npm start").');
+      .catch((err: unknown) => {
+        const st = (err as { status?: number })?.status;
+        if (st && st >= 400 && st < 500) {
+          setSyncNotice(err instanceof Error ? err.message : 'Permintaan cek anomali ditolak.');
+          if (st === 403) setSimOpen(true);
+        } else {
+          setWorkerOnline(false);
+          setSyncNotice('Backend API / MCP belum merespons. Pastikan server aktif ("npm run dev" atau "npm start").');
+        }
       })
       .finally(() => {
         releasePreparingActor(anomActor);
@@ -274,9 +320,16 @@ export default function App() {
       });
   };
 
-  const handleClearAnomali = () => {
+  const handleClearAnomali = async () => {
     if (auditBusy) return;
     const clearAppKey = floorView === 2 ? 'akuntansi' : floorView === 1 ? 'inventori' : undefined;
+    const scopeLabel = clearAppKey ? findApp(clearAppKey).nama : 'semua aplikasi';
+    const ok = await confirm({
+      title: 'Bersihkan Data Temuan Anomali?',
+      message: `Seluruh daftar temuan anomali untuk ${scopeLabel} akan dihapus dari tampilan dan database.`,
+      confirmLabel: 'Ya, Bersihkan',
+    });
+    if (!ok) return;
     setAuditBusy(true);
     callWorker('/api/anomalies/clear', { appKey: clearAppKey })
       .then((d) => {
@@ -310,6 +363,7 @@ export default function App() {
         if (data?.integrations) setIntegrations(data.integrations);
         if (data?.execution) setExecution(data.execution);
         if (data?.ai) setAiSettings(data.ai);
+        if (data?.floorAccess) setFloorAccess(data.floorAccess);
         if (Array.isArray(data?.pendingActors)) setBackendPendingActors(data.pendingActors);
       } catch {
         if (alive) setWorkerOnline(false);
@@ -721,22 +775,22 @@ export default function App() {
                           }
                         >
                           <div className="ko-anomali-batch-head">
-                            <b>
-                              {an.id} · {an.pdam} · {findApp(an.appKey).nama}
-                            </b>
+                            <div className="ko-anomali-batch-top">
+                              <b>
+                                {an.id} · {findApp(an.appKey).nama}
+                              </b>
+                              {route ? (
+                                <span className={`ko-anomali-route-pill${isFocused ? ' is-on' : ''}`}>
+                                  {isFocused ? '✓ Fokus 3D' : '📍 Sorot 3D'}
+                                </span>
+                              ) : (
+                                <span className="ko-anomali-route-pill muted">Info</span>
+                              )}
+                            </div>
                             <span>
                               Audit {formatAnomalyDateTime(an)} · Dilaporkan ke PM ·{' '}
                               {an.count === 0 ? 'Semua 15 cek normal' : `${an.count} temuan perlu dicek`}
                             </span>
-                            {route ? (
-                              <small className="ko-anomali-route">
-                                {isFocused ? `✓ Fokus di ${route.roomLabel} (klik untuk kembali)` : `📍 Klik kartu untuk sorot ${route.roomLabel}`}
-                              </small>
-                            ) : (
-                              <small className="ko-anomali-route muted">
-                                Rute ruangan aktif untuk PDAM Tirta Sukapura · Inventori (Lt. 1) &amp; Akuntansi (Lt. 2)
-                              </small>
-                            )}
                           </div>
                           <ul>
                             {an.details.map((d, i) => (
@@ -754,11 +808,19 @@ export default function App() {
                       );
                     })}
                     <div className="ko-anomali-footer">
-                      <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
-                        {aiLockedNow ? '🔒 Login Akun Dulu' : auditBusy ? '⏳ Memeriksa...' : '↻ Audit Ulang'}
-                      </button>
-                      <button type="button" className="ko-anomali-clear-btn" disabled={auditBusy} onClick={handleClearAnomali}>
-                        🗑 Clear Data
+                      <button
+                        type="button"
+                        className="ko-anomali-audit"
+                        disabled={auditBusy || aiLockedNow}
+                        onClick={() => handleAuditAnomali()}
+                      >
+                        {aiLockedNow
+                          ? '🔒 Login Akun Dulu'
+                          : floorKeyLockedForView
+                            ? '🔑 Buka Key Lantai Dulu'
+                            : auditBusy
+                              ? '⏳ Memeriksa...'
+                              : '↻ Audit Ulang Sekarang'}
                       </button>
                     </div>
                   </>
@@ -770,9 +832,18 @@ export default function App() {
                     {aiLockedNow && (
                       <p className="ko-anomali-note">🔒 Login akun Antigravity di Setting AI untuk menjalankan cek anomali.</p>
                     )}
+                    {floorKeyLockedForView && !aiLockedNow && (
+                      <p className="ko-anomali-note">🔑 Akses lantai terkunci. Klik tombol di bawah atau buka panel Maintenance PDAM untuk memasukkan Key.</p>
+                    )}
                     <AutoNotice as="p" className="ko-anomali-note" durationMs={5000} message={syncNotice} onDone={() => setSyncNotice(null)} />
                     <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
-                      {aiLockedNow ? '🔒 Login Akun Dulu' : auditBusy ? '⏳ Memeriksa database...' : '🔍 Cek Anomali Sekarang'}
+                      {aiLockedNow
+                        ? '🔒 Login Akun Dulu'
+                        : floorKeyLockedForView
+                          ? '🔑 Buka Key Lantai Dulu'
+                          : auditBusy
+                            ? '⏳ Memeriksa database...'
+                            : '🔍 Cek Anomali Sekarang'}
                     </button>
                   </div>
                 )}
@@ -803,43 +874,91 @@ export default function App() {
           <>
         {simBoard ? (
           simBoard.tickets.length > 0 ? (
-            <div className="ko-mini-tasks">
-              {simBoard.tickets.map((tk) => (
-                <button
-                  key={tk.id}
-                  type="button"
-                  className={`ko-task-card${tk.isActive ? ' active' : ''}`}
-                  onClick={() => handleSelectTicket(tk.id)}
-                >
-                  <div className="ko-task-top">
-                    <span className="ko-task-ids">
-                      <b>{tk.id}</b>
-                      <em className={`ko-task-kind ${tk.kind}`}>{tk.kind.toUpperCase()}</em>
-                      <small>{tk.sourceLabel}</small>
-                    </span>
-                    <span className="ko-task-owner" style={{ '--owner': tk.ownerColor } as React.CSSProperties}>
-                      <i />
-                      {tk.ownerName}
-                    </span>
+            (() => {
+              const runningId = execution?.status === 'running' ? execution.runningTicketId : null;
+              const isMasuk = (tk: (typeof simBoard.tickets)[number]) => tk.stage === 'intake_pm' && tk.id !== runningId;
+              const isProgress = (tk: (typeof simBoard.tickets)[number]) =>
+                tk.stage !== 'done' && (tk.stage !== 'intake_pm' || tk.id === runningId);
+              const isSelesai = (tk: (typeof simBoard.tickets)[number]) => tk.stage === 'done';
+              const countAll = simBoard.tickets.length;
+              const countMasuk = simBoard.tickets.filter(isMasuk).length;
+              const countProgress = simBoard.tickets.filter(isProgress).length;
+              const countSelesai = simBoard.tickets.filter(isSelesai).length;
+              const filteredTickets =
+                missionFilter === 'masuk'
+                  ? simBoard.tickets.filter(isMasuk)
+                  : missionFilter === 'progress'
+                    ? simBoard.tickets.filter(isProgress)
+                    : missionFilter === 'selesai'
+                      ? simBoard.tickets.filter(isSelesai)
+                      : simBoard.tickets;
+
+              return (
+                <>
+                  <div className="ko-mini-filters" role="tablist" aria-label="Filter status task">
+                    <button type="button" role="tab" aria-selected={missionFilter === 'all'} onClick={() => setMissionFilter('all')}>
+                      Semua <span>{countAll}</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected={missionFilter === 'masuk'} onClick={() => setMissionFilter('masuk')}>
+                      Masuk <span>{countMasuk}</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected={missionFilter === 'progress'} onClick={() => setMissionFilter('progress')}>
+                      Progress <span>{countProgress}</span>
+                    </button>
+                    <button type="button" role="tab" aria-selected={missionFilter === 'selesai'} onClick={() => setMissionFilter('selesai')}>
+                      Selesai <span>{countSelesai}</span>
+                    </button>
                   </div>
-                  <p className="ko-task-title">{tk.title}</p>
-                  <div className="ko-task-meta">
-                    <span>
-                      {tk.pdam} · {tk.appName}
-                      {tk.devBranch ? ` · ⎇ ${tk.devBranch}` : ''}
-                      {tk.requiresDbWrite && !tk.dbAdjustedByUser ? ' · DB Manual Kita' : ''}
-                    </span>
-                    <span className="ko-task-stage">
-                      {tk.reworkCount > 0 ? `Revisi ${tk.reworkCount}x · ` : ''}
-                      {tk.statusText}
-                    </span>
-                  </div>
-                  <div className="ko-task-prog" aria-hidden="true">
-                    <span style={{ width: `${Math.round((tk.step / 9) * 100)}%`, background: tk.ownerColor }} />
-                  </div>
-                </button>
-              ))}
-            </div>
+                  {filteredTickets.length > 0 ? (
+                    <div className="ko-mini-tasks">
+                      {filteredTickets.map((tk) => (
+                        <button
+                          key={tk.id}
+                          type="button"
+                          className={`ko-task-card${tk.isActive ? ' active' : ''}`}
+                          onClick={() => handleSelectTicket(tk.id)}
+                        >
+                          <div className="ko-task-top">
+                            <span className="ko-task-ids">
+                              <b>{tk.id}</b>
+                              <em className={`ko-task-kind ${tk.kind}`}>{tk.kind.toUpperCase()}</em>
+                              <small>{tk.sourceLabel}</small>
+                              {tk.isActive && <em className="ko-task-active-pill">Dipilih</em>}
+                            </span>
+                            <span className="ko-task-owner" style={{ '--owner': tk.ownerColor } as React.CSSProperties}>
+                              <i />
+                              {tk.ownerName}
+                            </span>
+                          </div>
+                          <p className="ko-task-title">{tk.title}</p>
+                          <div className="ko-task-meta">
+                            <span className="ko-task-meta-left">
+                              <span>{tk.appName}</span>
+                              {tk.devBranch && <code className="ko-task-branch">⎇ {tk.devBranch}</code>}
+                              {tk.requiresDbWrite && !tk.dbAdjustedByUser && <span className="ko-task-db-flag">DB Manual</span>}
+                            </span>
+                            <span className="ko-task-stage">
+                              {tk.reworkCount > 0 ? `Revisi ${tk.reworkCount}x · ` : ''}
+                              {tk.statusText}
+                            </span>
+                          </div>
+                          <div className="ko-task-prog" aria-hidden="true">
+                            <span style={{ width: `${Math.round((tk.step / 9) * 100)}%`, background: tk.ownerColor }} />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <ul>
+                      <li>
+                        Tidak ada task berstatus{' '}
+                        <b>{missionFilter === 'masuk' ? 'Masuk' : missionFilter === 'progress' ? 'On Progress' : 'Selesai'}</b> untuk {floorScopeShort}.
+                      </li>
+                    </ul>
+                  )}
+                </>
+              );
+            })()
           ) : (
             <ul>
               <li>Belum ada tiket task untuk {floorScopeShort}. Tambahkan lewat panel Maintenance PDAM.</li>
@@ -1100,11 +1219,10 @@ export default function App() {
                   if (next) setSimOpen(false);
                 }}
               >
-                <span>🤖</span>
-                Setting AI
-                <small>
+                <span className="ko-pill-lbl">🤖 Setting AI</span>
+                <span className="ko-pill-meta">
                   {aiLockedNow ? 'Belum Login' : `${shortModel} · ${pillQuota} · ${usedTok.toLocaleString('id-ID')} token`}
-                </small>
+                </span>
               </button>
 
               <button
@@ -1118,12 +1236,10 @@ export default function App() {
                 }}
               >
                 <span className={`ko-sim-led${hasWork ? ' on' : ''}`} />
-                Maintenance PDAM
-                {curTicket && curTicket.stage !== 'done' ? (
-                  <small>{curTicket.id} · {STAGE_INFO[curTicket.stage].title}</small>
-                ) : (
-                  <small>{floorScopeShort}</small>
-                )}
+                <span className="ko-pill-lbl">Maintenance PDAM</span>
+                <span className="ko-pill-meta">
+                  {curTicket && curTicket.stage !== 'done' ? `${curTicket.id} · ${STAGE_INFO[curTicket.stage].title}` : floorScopeShort}
+                </span>
               </button>
             </div>
 
@@ -1161,6 +1277,26 @@ export default function App() {
               onSyncState={(nextState) => setSim(nextState)}
               workerOnline={workerOnline}
               aiLocked={aiLockedNow}
+              floorAccess={floorAccess}
+              onUnlockFloor={async (floorNum, key, operator) => {
+                try {
+                  const res = await callWorker('/api/floors/unlock', { floor: floorNum, key, operator });
+                  if (res?.floorAccess) setFloorAccess(res.floorAccess);
+                  setSyncNotice(`🔓 Akses Lantai ${floorNum} berhasil dibuka${res?.operator ? ` (${res.operator})` : ''}.`);
+                  return { ok: true };
+                } catch (err) {
+                  return { ok: false, error: err instanceof Error ? err.message : `Key Lantai ${floorNum} salah.` };
+                }
+              }}
+              onLockFloor={async (floorTarget) => {
+                try {
+                  const res = await callWorker('/api/floors/lock', { floor: floorTarget });
+                  if (res?.floorAccess) setFloorAccess(res.floorAccess);
+                  setSyncNotice(floorTarget === 'all' ? '🔒 Semua lantai dikunci.' : `🔒 Akses Lantai ${floorTarget} dikunci.`);
+                } catch {
+                  /* abaikan */
+                }
+              }}
               integrations={integrations}
               execution={execution}
               knowledgeDocs={knowledgeDocs}
@@ -1234,17 +1370,30 @@ export default function App() {
                   .catch(() => setSkillsNotice('Gagal menghapus skill.'))
                   .finally(() => setSkillsBusy(false));
               }}
-              onSyncAmora={() => {
+              connectionTest={connectionTest}
+              connectionTestBusy={connectionTestBusy}
+              onTestConnections={() => {
                 if (!workerOnline) {
-                  setSyncNotice('Jalankan "npm run dev" atau "npm start" untuk koneksi Amora & MCP DB.');
+                  setSyncNotice('Jalankan "npm run dev" atau "npm start" untuk menguji koneksi MCP, Amora & Skills.');
                   return;
                 }
-                callWorker('/api/amora/sync', {})
-                  .then((d) => {
-                    if (d?.state) setSim(d.state);
-                    setSyncNotice(d?.ok ? `Sync Amora selesai (${d.imported ?? 0} task baru).` : d?.reason ?? 'Sync Amora selesai.');
+                if (connectionTestBusy) return;
+                setConnectionTestBusy(true);
+                callWorker('/api/connections/test', {})
+                  .then((d: ConnectionTestResult) => {
+                    if (d?.ok) {
+                      setConnectionTest(d);
+                      setSyncNotice(
+                        d.allOk
+                          ? `Semua koneksi aktif & terhubung (${d.testedAt}).`
+                          : `Hasil tes (${d.testedAt}): sebagian koneksi perlu dicek.`,
+                      );
+                    } else {
+                      setSyncNotice('Tes koneksi gagal dijalankan.');
+                    }
                   })
-                  .catch((e) => setSyncNotice(`Sync Amora gagal: ${e instanceof Error ? e.message : 'Error'}`));
+                  .catch((e) => setSyncNotice(`Tes koneksi gagal: ${e instanceof Error ? e.message : 'Error'}`))
+                  .finally(() => setConnectionTestBusy(false));
               }}
               onCreateTicket={(inp) => {
                 if (aiLockedNow) return;
@@ -1256,8 +1405,47 @@ export default function App() {
                   setSim((s) => createTicket(s, { ...inp, time: hm(now) }));
                 }
               }}
+              onUploadAttachments={async (files) => {
+                const res = await callWorker('/api/attachments/upload', { files });
+                if (!res?.ok || !Array.isArray(res.attachments)) {
+                  throw new Error(res?.error || 'Upload lampiran gagal');
+                }
+                return res.attachments;
+              }}
+              onDeleteTicket={async (ticketId) => {
+                const tk = sim.tickets.find((x) => x.id === ticketId);
+                if (!tk) return;
+                if (tk.externalId) {
+                  setSyncNotice('Task sinkronisasi Amora hanya dapat dihapus langsung di aplikasi Amora.');
+                  return;
+                }
+                const ok = await confirm({
+                  title: `Hapus Task Manual ${tk.id}?`,
+                  message: `Task "${tk.title}" akan dihapus dari Mission Board.`,
+                  detail: 'Hanya task yang dibuat lewat + Buat Task yang bisa dihapus dari Kantor AI.',
+                  confirmLabel: 'Ya, Hapus Task',
+                  tone: 'danger',
+                });
+                if (!ok) return;
+                if (workerOnline) {
+                  callWorker('/api/tickets/delete', { ticketId })
+                    .then((d) => {
+                      if (d?.state) setSim(d.state);
+                      setSyncNotice(d?.ok ? `Task ${ticketId} berhasil dihapus.` : d?.error || 'Gagal menghapus task.');
+                    })
+                    .catch(() => setSyncNotice('Gagal menghapus task.'));
+                } else {
+                  const res = deleteManualTicket(sim, ticketId, hm(now));
+                  if (res.deleted) {
+                    setSim(res.state);
+                    setSyncNotice(`Task ${ticketId} berhasil dihapus.`);
+                  } else if (res.reason) {
+                    setSyncNotice(res.reason);
+                  }
+                }
+              }}
               pendingExecTicketId={pendingExecTicketId}
-              onExecuteTicket={async (ticketId) => {
+              onExecuteTicket={async (ticketId, focusChecklist) => {
                 if (pendingExecTicketId || aiLockedNow) return;
                 const tk = sim.tickets.find((x) => x.id === ticketId);
                 const ownerStage = tk && tk.stage !== 'done' ? (tk.stage === 'pm_clarify' ? 'intake_pm' : tk.stage) : null;
@@ -1265,23 +1453,31 @@ export default function App() {
                 setPendingExecTicketId(ticketId);
                 try {
                   if (ownerActor) await waitForActorDeskReady(ownerActor);
-                  const d = await callWorker('/api/tickets/execute', { ticketId });
+                  const d = await callWorker('/api/tickets/execute', {
+                    ticketId,
+                    ...(focusChecklist?.length ? { focusChecklist } : {}),
+                  });
                   setWorkerOnline(true);
                   if (d?.state) setSim(d.state);
                   if (d?.execution) setExecution(d.execution);
-                } catch {
-                  setWorkerOnline(false);
-                  setExecution({
-                    status: 'error',
-                    runningTicketId: null,
-                    lastTicketId: ticketId,
-                    startedAt: null,
-                    finishedAt: Date.now(),
-                    lastMessage: 'Backend API tidak merespons. Pastikan server aktif ("npm run dev" atau "npm start").',
-                    conversationId: null,
-                    feed: [],
-                    repo: null,
-                  });
+                } catch (err: unknown) {
+                  const st = (err as { status?: number })?.status;
+                  if (st && st >= 400 && st < 500) {
+                    setSyncNotice(err instanceof Error ? err.message : 'Akses eksekusi ditolak.');
+                  } else {
+                    setWorkerOnline(false);
+                    setExecution({
+                      status: 'error',
+                      runningTicketId: null,
+                      lastTicketId: ticketId,
+                      startedAt: null,
+                      finishedAt: Date.now(),
+                      lastMessage: 'Backend API tidak merespons. Pastikan server aktif ("npm run dev" atau "npm start").',
+                      conversationId: null,
+                      feed: [],
+                      repo: null,
+                    });
+                  }
                 } finally {
                   if (ownerActor) releasePreparingActor(ownerActor);
                   setPendingExecTicketId(null);
@@ -1325,7 +1521,15 @@ export default function App() {
               }}
               onTriggerAnomali={handleAuditAnomali}
               activeFloor={floorView}
-              onReset={() => {
+              onReset={async () => {
+                const ok = await confirm({
+                  title: 'Reset Seluruh Task Maintenance PDAM?',
+                  message:
+                    'Seluruh task di Mission Board, antrian, log aktivitas, data anomali, dan folder worktree sementara akan dihapus dan nomor urut kembali ke AMR-101.',
+                  detail: 'Branch & commit Git hasil pengerjaan di repositori target tetap aman.',
+                  confirmLabel: 'Ya, Reset Semua',
+                });
+                if (!ok) return;
                 if (workerOnline) {
                   callWorker('/api/tickets/execute/stop', {})
                     .then(() => callWorker('/api/reset', {}))

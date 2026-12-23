@@ -554,6 +554,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   animation: ko-pulse 1.4s ease-in-out infinite;
 }
 .ko-clock {
+  display: grid;
+  gap: 4px;
   text-align: right;
   flex-shrink: 0;
 }
@@ -648,10 +650,10 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-mini {
   position: absolute;
   left: 24px;
-  bottom: max(24px, env(safe-area-inset-bottom));
+  bottom: max(20px, env(safe-area-inset-bottom));
   z-index: 2;
-  width: min(400px, calc(100vw - 48px));
-  padding: 13px 15px;
+  width: min(406px, calc(100vw - 48px));
+  padding: 13px 14px;
   border-radius: 20px;
   border: 1px solid rgb(255 255 255 / 0.12);
   background: rgb(22 15 40 / 0.9);
@@ -708,12 +710,48 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   font-size: 0.66rem;
   font-weight: 700;
 }
+.ko-mini-hint {
+  margin: 0 0 7px;
+  font-size: 0.67rem;
+  color: rgb(255 255 255 / 0.64);
+}
 .ko-mini-tasks {
   display: grid;
-  gap: 7px;
-  max-height: min(195px, calc(100vh - 510px));
+  gap: 8px;
+  max-height: min(195px, calc(100vh - 535px));
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.35) transparent;
+}
+.ko-mini-tasks::-webkit-scrollbar,
+.ko-anomali-body::-webkit-scrollbar,
+.ko-sim-panel .ko-sim-body::-webkit-scrollbar,
+.ko-sim-panel .ko-sim-form::-webkit-scrollbar,
+.ko-ai-card::-webkit-scrollbar,
+.ko-diff-body::-webkit-scrollbar,
+.ko-diff-code::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.ko-mini-tasks::-webkit-scrollbar-track,
+.ko-anomali-body::-webkit-scrollbar-track,
+.ko-sim-panel .ko-sim-body::-webkit-scrollbar-track,
+.ko-sim-panel .ko-sim-form::-webkit-scrollbar-track,
+.ko-ai-card::-webkit-scrollbar-track,
+.ko-diff-body::-webkit-scrollbar-track,
+.ko-diff-code::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ko-mini-tasks::-webkit-scrollbar-thumb,
+.ko-anomali-body::-webkit-scrollbar-thumb,
+.ko-sim-panel .ko-sim-body::-webkit-scrollbar-thumb,
+.ko-sim-panel .ko-sim-form::-webkit-scrollbar-thumb,
+.ko-ai-card::-webkit-scrollbar-thumb,
+.ko-diff-body::-webkit-scrollbar-thumb,
+.ko-diff-code::-webkit-scrollbar-thumb {
+  background: rgb(148 163 184 / 0.32);
+  border-radius: 999px;
 }
 .ko-task-card {
   width: 100%;
@@ -800,16 +838,49 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 .ko-task-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 5px 8px;
   font-size: 0.66rem;
-  color: rgb(255 255 255 / 0.68);
+  color: rgb(255 255 255 / 0.72);
+}
+.ko-task-meta-left {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ko-task-branch {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.28);
+  color: #cbd5e1;
+  font-size: 0.63rem;
+}
+.ko-task-db-flag {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgb(245 158 11 / 0.2);
+  color: #fde68a;
+  font-weight: 700;
+}
+.ko-task-active-pill {
+  font-style: normal;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(37 99 235 / 0.35);
+  border: 1px solid rgb(96 165 250 / 0.5);
+  color: #dbeafe;
+  font-size: 0.58rem;
+  font-weight: 700;
 }
 .ko-task-stage {
   color: #93c5fd;
   font-weight: 600;
-  text-align: right;
+  margin-left: auto;
+  white-space: nowrap;
 }
 .ko-task-prog {
   height: 3px;
@@ -834,20 +905,27 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 .ko-mini dl {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
   margin: 10px 0 0;
   padding-top: 10px;
   border-top: 1px solid rgb(255 255 255 / 0.1);
 }
+.ko-mini dl > div {
+  padding: 6px 6px;
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.04);
+  text-align: center;
+}
 .ko-mini dd {
   margin: 0;
-  font-size: 1.125rem;
+  font-size: 1.04rem;
   font-weight: 800;
+  font-variant-numeric: tabular-nums;
 }
 .ko-mini dt {
-  font-size: 0.625rem;
-  opacity: 0.7;
+  font-size: 0.61rem;
+  opacity: 0.72;
 }
 .ko-full-note {
   position: absolute;
@@ -916,7 +994,7 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 
 /* Pemilih gaya 3D (pojok kanan bawah) dan kabur tilt-shift gaya diorama. */
-.ko-gaya { position: absolute; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); z-index: 4; display: grid; justify-items: end; gap: 6px; font-size: 0.8125rem; }
+.ko-gaya { position: absolute; right: 24px; bottom: max(18px, env(safe-area-inset-bottom)); z-index: 4; display: grid; justify-items: end; gap: 6px; font-size: 0.8125rem; }
 .ko-gaya ul { display: grid; gap: 2px; max-height: min(60vh, 460px); overflow: auto; margin: 0; padding: 6px; list-style: none; border-radius: 14px; background: rgb(255 255 255 / 0.94); color: #1b1330; box-shadow: 0 8px 30px rgb(0 0 0 / 0.18); }
 .ko-gaya li button { display: flex; width: 100%; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ko-gaya li button:hover { background: #f1ecf8; }
@@ -962,36 +1040,48 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-sim-wrap {
   position: absolute;
   right: 24px;
-  top: 96px;
+  top: 106px;
   z-index: 4;
   display: grid;
   justify-items: end;
-  gap: 8px;
+  gap: 10px;
   max-width: calc(100vw - 32px);
 }
 .ko-right-pills {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 7px;
 }
 .ko-sim-toggle.is-open {
-  border-color: rgb(96 165 250 / 0.7);
-  background: rgb(37 99 235 / 0.34);
+  border-color: rgb(96 165 250 / 0.75);
+  background: rgb(37 99 235 / 0.36);
 }
 .ko-sim-toggle {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
+  padding: 6px 11px;
   border: 1px solid rgb(255 255 255 / 0.16);
   border-radius: 999px;
-  background: rgb(27 19 48 / 0.86);
+  background: rgb(27 19 48 / 0.88);
   color: #fff;
-  font: 700 0.8125rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  font: 700 0.78rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
   cursor: pointer;
   backdrop-filter: blur(8px);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.24);
+}
+.ko-pill-lbl {
+  white-space: nowrap;
+}
+.ko-pill-meta {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.28);
+  color: #bfdbfe;
+  font-size: 0.68rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .ko-sim-toggle small {
   font-weight: 500;
@@ -1009,36 +1099,54 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   box-shadow: 0 0 8px #4ade80;
 }
 .ko-sim {
-  width: min(410px, calc(100vw - 32px));
-  max-height: calc(100vh - 178px);
+  width: min(416px, calc(100vw - 32px));
+  max-height: calc(100vh - 216px);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.35) transparent;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 10px;
+  gap: 11px;
   padding: 14px;
   border-radius: 18px;
   border: 1px solid rgb(255 255 255 / 0.14);
-  background: rgb(20 14 36 / 0.92);
+  background: rgb(20 14 36 / 0.94);
   color: #f8fafc;
   font-size: 0.78rem;
   backdrop-filter: blur(12px);
-  box-shadow: 0 14px 36px rgb(0 0 0 / 0.35);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.38);
 }
-.ko-sim.is-knowledge {
-  height: min(620px, calc(100vh - 178px));
+.ko-sim.ko-sim-panel {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
-.ko-sim.is-knowledge > :not(.ko-sim-kb-body) {
+.ko-sim.ko-sim-panel > :not(.ko-sim-body):not(.ko-sim-form) {
   flex-shrink: 0;
+}
+.ko-sim.ko-sim-panel .ko-sim-body,
+.ko-sim.ko-sim-panel .ko-sim-form {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  align-content: start;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.35) transparent;
+}
+.ko-sim.is-knowledge {
+  height: min(620px, calc(100vh - 216px));
 }
 .ko-sim-head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
 }
 .ko-sim-head b {
   display: block;
@@ -1301,6 +1409,62 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-sim-badge.ok {
   background: rgb(34 197 94 / 0.28);
   color: #bbf7d0;
+}
+.ko-sim-card-acts {
+  padding-top: 6px;
+  border-top: 1px solid rgb(255 255 255 / 0.08);
+  align-items: stretch;
+}
+.ko-sim-card-acts:has(> :nth-child(3):last-child) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ko-sim-card-acts:has(> :nth-child(3):last-child) > * {
+  padding: 6px 6px;
+  font-size: 0.67rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  justify-content: center;
+  text-align: center;
+}
+.ko-sim-done-pill {
+  flex: 1;
+  text-align: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgb(22 163 74 / 0.22);
+  border: 1px solid rgb(74 222 128 / 0.38);
+  color: #bbf7d0;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.ko-step-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgb(34 197 94 / 0.1);
+  border: 1px solid rgb(74 222 128 / 0.28);
+  color: #bbf7d0;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.ko-step-summary button {
+  padding: 4px 8px;
+  font-size: 0.66rem;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.ko-guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.73rem;
+  line-height: 1.45;
+  color: rgb(255 255 255 / 0.85);
 }
 .ko-sim-steps {
   display: grid;
@@ -1945,10 +2109,13 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   scrollbar-color: rgb(148 163 184 / 0.35) transparent;
 }
 .ko-ai-task-list::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
+}
+.ko-ai-task-list::-webkit-scrollbar-track {
+  background: transparent;
 }
 .ko-ai-task-list::-webkit-scrollbar-thumb {
-  background: rgb(148 163 184 / 0.35);
+  background: rgb(148 163 184 / 0.32);
   border-radius: 999px;
 }
 .ko-ai-task-list li {
@@ -2156,11 +2323,11 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-left-stack {
   position: absolute;
   left: 24px;
-  top: 82px;
+  top: 88px;
   z-index: 3;
-  width: min(410px, calc(100vw - 48px));
+  width: min(406px, calc(100vw - 48px));
   display: grid;
-  gap: 8px;
+  gap: 10px;
   pointer-events: none;
 }
 .ko-left-stack > * {
@@ -2168,8 +2335,8 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 .ko-actor-bar {
   display: grid;
-  gap: 7px;
-  padding: 9px 12px;
+  gap: 8px;
+  padding: 10px 14px;
   border-radius: 16px;
   border: 1px solid rgb(255 255 255 / 0.12);
   background: rgb(22 15 40 / 0.88);
@@ -2372,13 +2539,42 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   display: grid;
   gap: 10px;
   margin-top: 10px;
-  max-height: min(210px, calc(100vh - 430px));
+  max-height: min(215px, calc(100vh - 460px));
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(248 113 113 / 0.35) transparent;
 }
 .ko-anomali-batch {
   display: grid;
-  gap: 6px;
+  gap: 8px;
+}
+.ko-anomali-batch-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ko-anomali-route-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgb(253 224 71 / 0.45);
+  background: rgb(234 179 8 / 0.18);
+  color: #fef08a;
+  font-size: 0.63rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ko-anomali-route-pill.is-on {
+  border-color: rgb(74 222 128 / 0.55);
+  background: rgb(22 163 74 / 0.28);
+  color: #dcfce7;
+}
+.ko-anomali-route-pill.muted {
+  border-color: rgb(254 202 202 / 0.25);
+  background: rgb(0 0 0 / 0.25);
+  color: rgb(254 202 202 / 0.72);
 }
 .ko-anomali-batch.clickable {
   padding: 8px;
@@ -2564,13 +2760,15 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   list-style: none;
 }
 .ko-anomali-batch li {
-  padding: 7px 9px;
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
   border-radius: 10px;
   background: rgb(0 0 0 / 0.32);
   border: 1px solid rgb(248 113 113 / 0.18);
   border-left: 3px solid #f97316;
   font-size: 0.72rem;
-  line-height: 1.35;
+  line-height: 1.4;
 }
 .ko-anomali-batch li[data-lvl='tinggi'] {
   border-left-color: #ef4444;
@@ -2616,6 +2814,15 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   font-size: 0.64rem;
   color: #fda4af;
 }
+@media (max-width: 960px) and (min-width: 768px) {
+  .ko-left-stack,
+  .ko-mini {
+    width: min(406px, calc(50vw - 32px));
+  }
+  .ko-sim {
+    width: min(416px, calc(50vw - 32px));
+  }
+}
 @media (max-width: 767px) {
   .ko-floor-switch {
     position: fixed;
@@ -2631,7 +2838,7 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   .ko-left-stack {
     left: 16px;
     right: 16px;
-    top: 132px;
+    top: 130px;
     width: auto;
   }
   .ko-anomali-body {
@@ -2640,9 +2847,17 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   .ko-right-dock,
   .ko-sim-wrap {
     right: 16px;
-    top: 84px;
+    top: 94px;
   }
-  .ko-sim-toggle small {
+  .ko-sim {
+    max-height: calc(100vh - 208px);
+  }
+  .ko-gaya {
+    right: 16px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+  }
+  .ko-sim-toggle small,
+  .ko-pill-meta {
     display: none;
   }
 }
@@ -2890,109 +3105,310 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   position: fixed;
   inset: 0;
   z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   padding: 20px;
-  background: radial-gradient(circle at top, #172554 0%, #090d16 70%);
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 10%, #172554 0%, #0b1120 55%, #060913 100%);
+}
+.ko-auth-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(640px 320px at 50% 18%, rgb(59 130 246 / 0.16), transparent 70%),
+    linear-gradient(to right, rgb(148 163 184 / 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(148 163 184 / 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 40px 40px, 40px 40px;
+  mask-image: radial-gradient(circle at 50% 45%, #000 35%, transparent 88%);
 }
 .ko-auth-card {
+  position: relative;
   display: grid;
-  gap: 14px;
-  width: min(400px, 100%);
-  padding: 24px;
-  border-radius: 18px;
-  border: 1px solid rgb(148 163 184 / 0.25);
-  background: rgb(15 23 42 / 0.92);
+  gap: 18px;
+  width: min(424px, 100%);
+  padding: 26px 26px 22px;
+  border-radius: 20px;
+  border: 1px solid rgb(148 163 184 / 0.22);
+  background: linear-gradient(180deg, rgb(17 24 44 / 0.94), rgb(11 16 32 / 0.96));
   color: #f8fafc;
-  box-shadow: 0 24px 64px rgb(0 0 0 / 0.55);
-  backdrop-filter: blur(12px);
+  box-shadow:
+    0 28px 72px rgb(0 0 0 / 0.62),
+    0 0 0 1px rgb(59 130 246 / 0.08),
+    inset 0 1px 0 rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(16px);
+  animation: koNoticeIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ko-auth-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgb(148 163 184 / 0.16);
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgb(148 163 184 / 0.14);
 }
-.ko-auth-brand img {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+.ko-auth-logo-box {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1px solid rgb(148 163 184 / 0.22);
+  background: rgb(255 255 255 / 0.05);
+  display: grid;
+  place-items: center;
+}
+.ko-auth-logo-box img {
+  width: 100%;
+  height: 100%;
+  border-radius: 7px;
   object-fit: cover;
 }
-.ko-auth-brand strong {
-  display: block;
-  font-size: 0.9rem;
+.ko-auth-brand-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
 }
-.ko-auth-brand small {
+.ko-auth-brand-copy strong {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ko-auth-brand-copy small {
+  display: block;
   color: #94a3b8;
-  font-size: 0.72rem;
+  font-size: 0.71rem;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ko-auth-pill {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgb(96 165 250 / 0.3);
+  background: rgb(37 99 235 / 0.16);
+  color: #bfdbfe;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.ko-auth-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 8px #4ade80;
+}
+.ko-auth-head {
+  display: grid;
+  gap: 7px;
+}
+.ko-auth-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ko-auth-lock-badge {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgb(96 165 250 / 0.35);
+  background: rgb(37 99 235 / 0.18);
+  color: #93c5fd;
+  display: grid;
+  place-items: center;
+}
+.ko-auth-lock-badge svg {
+  width: 15px;
+  height: 15px;
 }
 .ko-auth-head h1 {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #f8fafc;
 }
 .ko-auth-head p {
-  margin: 6px 0 0;
-  color: #cbd5e1;
-  font-size: 0.78rem;
-  line-height: 1.45;
+  margin: 0;
+  color: #94a3b8;
+  font-size: 0.77rem;
+  line-height: 1.5;
+}
+.ko-auth-fields {
+  display: grid;
+  gap: 13px;
 }
 .ko-auth-field {
   display: grid;
   gap: 6px;
 }
 .ko-auth-field span {
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   font-weight: 600;
   color: #cbd5e1;
+  letter-spacing: 0.01em;
 }
-.ko-auth-field input {
+.ko-auth-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.ko-auth-input-icon {
+  position: absolute;
+  left: 12px;
+  width: 16px;
+  height: 16px;
+  color: #64748b;
+  pointer-events: none;
+  transition: color 150ms ease;
+}
+.ko-auth-input-wrap:focus-within .ko-auth-input-icon {
+  color: #60a5fa;
+}
+.ko-auth-input-wrap input {
   width: 100%;
+  height: 42px;
   box-sizing: border-box;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid rgb(148 163 184 / 0.28);
-  background: rgb(2 6 23 / 0.7);
+  padding: 0 13px 0 38px;
+  border-radius: 11px;
+  border: 1px solid rgb(148 163 184 / 0.24);
+  background: rgb(2 6 23 / 0.68);
   color: #f8fafc;
-  font-size: 0.85rem;
+  font: 500 0.85rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
   outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
 }
-.ko-auth-field input:focus {
+.ko-auth-input-wrap.has-toggle input {
+  padding-right: 42px;
+}
+.ko-auth-input-wrap input::placeholder {
+  color: #64748b;
+}
+.ko-auth-input-wrap input:focus {
   border-color: #60a5fa;
-  box-shadow: 0 0 0 2px rgb(96 165 250 / 0.22);
+  background: rgb(2 6 23 / 0.86);
+  box-shadow: 0 0 0 3px rgb(59 130 246 / 0.2);
+}
+.ko-auth-eye {
+  position: absolute;
+  right: 5px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #94a3b8;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 150ms ease, background 150ms ease;
+}
+.ko-auth-eye:hover:not(:disabled) {
+  color: #e2e8f0;
+  background: rgb(255 255 255 / 0.08);
+}
+.ko-auth-eye:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ko-auth-eye svg {
+  width: 16px;
+  height: 16px;
 }
 .ko-auth-err {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgb(127 29 29 / 0.35);
-  border: 1px solid rgb(248 113 113 / 0.4);
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgb(127 29 29 / 0.36);
+  border: 1px solid rgb(248 113 113 / 0.42);
   color: #fecaca;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
 }
 .ko-auth-submit {
-  padding: 10px 14px;
-  border-radius: 10px;
-  border: 0;
-  background: linear-gradient(135deg, #2563eb, #3b82f6);
-  color: #fff;
-  font-size: 0.85rem;
-  font-weight: 700;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  border-radius: 11px;
+  border: 1px solid rgb(147 197 253 / 0.26);
+  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  color: #ffffff;
+  font: 700 0.85rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
   cursor: pointer;
+  box-shadow: 0 10px 24px -6px rgb(37 99 235 / 0.55);
+  transition: filter 150ms ease, transform 120ms ease, box-shadow 150ms ease;
+}
+.ko-auth-submit svg {
+  width: 16px;
+  height: 16px;
 }
 .ko-auth-submit:hover:not(:disabled) {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
+  box-shadow: 0 12px 28px -6px rgb(59 130 246 / 0.65);
+}
+.ko-auth-submit:active:not(:disabled) {
+  transform: translateY(1px);
 }
 .ko-auth-submit:disabled {
-  opacity: 0.55;
+  opacity: 0.52;
   cursor: not-allowed;
+  box-shadow: none;
 }
-.ko-auth-hint {
+.ko-auth-spin {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.35);
+  border-top-color: #ffffff;
+  animation: koSpin 0.7s linear infinite;
+}
+@keyframes koSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 480px) {
+  .ko-auth-card {
+    padding: 20px 18px 18px;
+    gap: 15px;
+  }
+  .ko-auth-pill {
+    display: none;
+  }
+}
+.ko-auth-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(148 163 184 / 0.14);
   color: #94a3b8;
-  font-size: 0.68rem;
+  font-size: 0.69rem;
+  line-height: 1.3;
   text-align: center;
+}
+.ko-auth-foot svg {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+  color: #4ade80;
 }
 .ko-auth-lock {
   background: rgb(127 29 29 / 0.6) !important;
@@ -3194,4 +3610,646 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 }
 .ko-anomali[data-alert='true'] .ko-anomali-body {
   animation: koNoticeIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* ---------- Dialog Konfirmasi Aksi Destruktif (Reset / Delete / Clear) ---------- */
+.ko-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgb(4 7 15 / 0.72);
+  backdrop-filter: blur(5px);
+}
+.ko-confirm-modal {
+  display: grid;
+  gap: 12px;
+  width: min(420px, 100%);
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid rgb(248 113 113 / 0.42);
+  background: rgb(18 14 34 / 0.96);
+  color: #f8fafc;
+  box-shadow: 0 22px 54px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(248 113 113 / 0.14);
+  animation: koNoticeIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ko-confirm-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.ko-confirm-icon {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 1.05rem;
+  background: rgb(239 68 68 / 0.18);
+  border: 1px solid rgb(248 113 113 / 0.35);
+}
+.ko-confirm-copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.ko-confirm-copy h3 {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.3;
+  color: #fef2f2;
+}
+.ko-confirm-copy p {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+.ko-confirm-detail {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(148 163 184 / 0.2);
+  font-size: 0.71rem;
+  line-height: 1.4;
+  color: #93c5fd;
+}
+.ko-confirm-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+.ko-confirm-btn {
+  padding: 7px 14px;
+  border-radius: 9px;
+  font: 600 0.75rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-confirm-btn.cancel {
+  border: 1px solid rgb(148 163 184 / 0.28);
+  background: rgb(255 255 255 / 0.07);
+  color: #e2e8f0;
+}
+.ko-confirm-btn.cancel:hover {
+  background: rgb(255 255 255 / 0.14);
+}
+.ko-confirm-btn.confirm {
+  border: 1px solid rgb(248 113 113 / 0.65);
+  background: #dc2626;
+  color: #ffffff;
+}
+.ko-confirm-btn.confirm:hover {
+  background: #b91c1c;
+}
+.ko-amora-form {
+  gap: 8px;
+}
+.ko-amora-title-input {
+  font-size: 0.84rem !important;
+  font-weight: 700 !important;
+  padding: 8px 10px !important;
+}
+.ko-amora-subtabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.06);
+  border: 1px solid rgb(255 255 255 / 0.08);
+}
+.ko-amora-subtabs button {
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: rgb(255 255 255 / 0.68);
+  font: 600 0.71rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-amora-subtabs button[aria-selected='true'] {
+  background: rgb(56 189 248 / 0.18);
+  color: #bae6fd;
+  box-shadow: inset 0 0 0 1px rgb(56 189 248 / 0.35);
+}
+.ko-amora-field {
+  display: grid;
+  gap: 4px;
+}
+.ko-amora-lbl {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.8);
+}
+.ko-amora-editor {
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 9px;
+  background: rgb(15 10 28 / 0.9);
+  overflow: hidden;
+}
+.ko-amora-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 7px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(255 255 255 / 0.04);
+}
+.ko-amora-toolbar button {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(255 255 255 / 0.05);
+  color: #cbd5e1;
+  font-size: 0.66rem;
+  cursor: pointer;
+}
+.ko-amora-toolbar button:hover {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+}
+.ko-amora-editor textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 0.73rem;
+  resize: vertical;
+  outline: none;
+}
+.ko-amora-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ko-amora-add-btn,
+.ko-amora-chip,
+.ko-amora-picker button {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px dashed rgb(148 163 184 / 0.35);
+  background: rgb(255 255 255 / 0.04);
+  color: #cbd5e1;
+  font: 600 0.67rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-amora-chip,
+.ko-amora-picker button {
+  border-style: solid;
+}
+.ko-amora-chip.active,
+.ko-amora-picker button.active {
+  background: rgb(14 165 233 / 0.25);
+  border-color: rgb(56 189 248 / 0.7);
+  color: #e0f2fe;
+}
+.ko-amora-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.04);
+  border: 1px solid rgb(255 255 255 / 0.1);
+}
+.ko-amora-row3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+}
+.ko-amora-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(255 255 255 / 0.14);
+}
+.ko-amora-seg button {
+  padding: 5px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font: 600 0.68rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-amora-seg button.active {
+  background: #0284c7;
+  color: #fff;
+}
+.ko-amora-seg button.active.bug {
+  background: #d97706;
+}
+.ko-amora-seg button.active.urgent {
+  background: #dc2626;
+}
+.ko-amora-attach {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px;
+  border: 1px dashed rgb(148 163 184 / 0.35);
+  border-radius: 9px;
+  background: rgb(255 255 255 / 0.03);
+  color: #cbd5e1 !important;
+  font-size: 0.71rem !important;
+  cursor: pointer;
+  text-align: center;
+}
+.ko-amora-attach:hover {
+  border-color: rgb(56 189 248 / 0.6);
+  background: rgb(56 189 248 / 0.06);
+}
+.ko-amora-attach input[type='file'] {
+  display: none;
+}
+.ko-amora-checklist-box {
+  display: grid;
+  gap: 8px;
+}
+.ko-amora-check-add {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+.ko-amora-check-add button {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgb(56 189 248 / 0.45);
+  background: rgb(14 165 233 / 0.2);
+  color: #e0f2fe;
+  font: 600 0.71rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-amora-check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+}
+.ko-amora-check-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.04);
+  border: 1px solid rgb(255 255 255 / 0.09);
+}
+.ko-amora-check-item {
+  display: flex !important;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.ko-amora-check-item input[type='checkbox'] {
+  width: auto !important;
+  margin: 0;
+}
+.ko-amora-check-list li > button {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.ko-amora-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgb(255 255 255 / 0.1);
+}
+.ko-amora-cancel {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid rgb(148 163 184 / 0.3);
+  background: rgb(255 255 255 / 0.06);
+  color: #e2e8f0;
+  font: 600 0.72rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-amora-cancel:hover {
+  background: rgb(255 255 255 / 0.14);
+}
+.ko-amora-form {
+  gap: 10px;
+}
+.ko-amora-form label > input,
+.ko-amora-form label > select {
+  min-height: 34px;
+  box-sizing: border-box;
+  font-size: 0.73rem;
+}
+.ko-amora-form label > input:focus,
+.ko-amora-form label > select:focus,
+.ko-amora-title-input:focus {
+  outline: none;
+  border-color: rgb(56 189 248 / 0.72);
+  box-shadow: 0 0 0 2px rgb(56 189 248 / 0.16);
+}
+.ko-amora-date {
+  color-scheme: dark;
+  cursor: pointer;
+}
+.ko-amora-date::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.85;
+}
+.ko-amora-cats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.ko-amora-cats .ko-amora-chip {
+  text-align: center;
+  padding: 5px 4px;
+}
+.ko-amora-footer .ko-sim-primary {
+  min-width: 112px;
+}
+.ko-mini-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(255 255 255 / 0.08);
+}
+.ko-mini-filters button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 5px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: rgb(255 255 255 / 0.7);
+  font: 600 0.65rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ko-mini-filters button span {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.1);
+  font-size: 0.6rem;
+}
+.ko-mini-filters button[aria-selected='true'] {
+  background: rgb(56 189 248 / 0.22);
+  color: #e0f2fe;
+  box-shadow: inset 0 0 0 1px rgb(56 189 248 / 0.4);
+}
+.ko-mini-filters button[aria-selected='true'] span {
+  background: rgb(56 189 248 / 0.35);
+}
+.ko-sim-del-btn {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgb(248 113 113 / 0.42);
+  background: rgb(185 28 28 / 0.22);
+  color: #fecaca;
+  font: 600 0.7rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-sim-del-btn:hover:not(:disabled) {
+  background: rgb(220 38 38 / 0.38);
+}
+.ko-sim-del-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ko-sim-amora-lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(148 163 184 / 0.2);
+  color: rgb(255 255 255 / 0.62);
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+.ko-amora-flow-check {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: rgb(255 255 255 / 0.04);
+  border: 1px solid rgb(56 189 248 / 0.22);
+}
+.ko-amora-flow-check-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+}
+.ko-amora-flow-check-head b {
+  color: #e0f2fe;
+}
+.ko-amora-flow-check-head span {
+  font-size: 0.66rem;
+  color: #fcd34d;
+  font-weight: 600;
+}
+.ko-amora-flow-check > small {
+  font-size: 0.67rem;
+  color: rgb(255 255 255 / 0.66);
+}
+.ko-amora-flow-check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 5px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.ko-amora-flow-check-list li {
+  border-radius: 8px;
+  border: 1px solid rgb(255 255 255 / 0.09);
+  background: rgb(15 23 42 / 0.45);
+}
+.ko-amora-flow-check-list li.selected {
+  border-color: rgb(56 189 248 / 0.55);
+  background: rgb(14 165 233 / 0.16);
+}
+.ko-amora-flow-check-list li label {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  font-size: 0.71rem;
+  line-height: 1.35;
+  color: #f1f5f9;
+  cursor: pointer;
+}
+.ko-amora-flow-check-list li label input {
+  margin-top: 2px;
+}
+.ko-amora-flow-check-list li label code {
+  color: #7dd3fc;
+  font-size: 0.66rem;
+}
+.ko-amora-done-wrap {
+  display: grid;
+  gap: 5px;
+}
+.ko-amora-done-wrap > button {
+  justify-self: start;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgb(255 255 255 / 0.14);
+  background: rgb(255 255 255 / 0.05);
+  color: rgb(255 255 255 / 0.72);
+  font-size: 0.65rem;
+  cursor: pointer;
+}
+.ko-amora-done-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgb(15 23 42 / 0.35);
+  display: grid;
+  gap: 4px;
+  max-height: 110px;
+  overflow-y: auto;
+  font-size: 0.67rem;
+  color: rgb(148 163 184 / 0.85);
+}
+.ko-sim-att-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ko-sim-att-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgb(56 189 248 / 0.32);
+  background: rgb(14 165 233 / 0.14);
+  color: #bae6fd;
+  font-size: 0.65rem;
+  text-decoration: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.ko-sim-att-pill:hover {
+  background: rgb(14 165 233 / 0.25);
+}
+.ko-floor-auth {
+  display: grid;
+  gap: 6px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+  border-radius: 11px;
+  font-size: 0.71rem;
+  flex-shrink: 0;
+}
+.ko-floor-auth.ok {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgb(22 163 74 / 0.16);
+  border: 1px solid rgb(74 222 128 / 0.35);
+  color: #bbf7d0;
+}
+.ko-floor-auth.ok button {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgb(74 222 128 / 0.38);
+  background: rgb(255 255 255 / 0.08);
+  color: #dcfce7;
+  font: 600 0.66rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ko-floor-auth.locked {
+  background: rgb(245 158 11 / 0.14);
+  border: 1px solid rgb(251 191 36 / 0.42);
+  color: #fef3c7;
+}
+.ko-floor-auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ko-floor-auth-pick {
+  display: inline-flex;
+  gap: 3px;
+}
+.ko-floor-auth-pick button {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgb(251 191 36 / 0.35);
+  background: transparent;
+  color: #fde68a;
+  font: 600 0.64rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+.ko-floor-auth-pick button.active {
+  background: rgb(245 158 11 / 0.35);
+  color: #fff;
+}
+.ko-floor-auth.locked > small {
+  font-size: 0.66rem;
+  line-height: 1.35;
+  color: rgb(254 243 199 / 0.85);
+}
+.ko-floor-auth-inputs {
+  display: grid;
+  grid-template-columns: 0.9fr 1fr auto;
+  gap: 5px;
+}
+.ko-floor-auth-inputs input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgb(255 255 255 / 0.2);
+  background: rgb(15 10 28 / 0.85);
+  color: #fff;
+  font: inherit;
+  font-size: 0.69rem;
+}
+.ko-floor-auth-inputs button {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid rgb(251 191 36 / 0.55);
+  background: #d97706;
+  color: #fff;
+  font: 700 0.68rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ko-floor-auth-inputs button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ko-floor-auth-err {
+  color: #fca5a5 !important;
+  font-weight: 600;
 }

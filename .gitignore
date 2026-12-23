@@ -5,5 +5,6 @@ dist
 server/state.json
 server/ai-settings.json
 server/logs
+server/attachments
 server/*.db*
 server/.aurora-master.key

@@ -5,6 +5,7 @@ import path from 'node:path';
 const ENC_PREFIX = 'enc:v1:';
 const LOCALHOST_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 export const SESSION_COOKIE_NAME = 'aurora_session';
+export const FLOOR_COOKIE_NAME = 'aurora_floor_keys';
 
 /** Security headers standar untuk respons HTTP API maupun statis VPS. */
 export const SECURITY_HEADERS = {
@@ -94,7 +95,14 @@ export function redactSecrets(input, env = process.env) {
     'AUTH_PASSWORD',
     'AURORA_MASTER_KEY',
     'AURORA_INTERNAL_TOKEN',
+    'FLOOR_KEY_1',
+    'FLOOR_KEY_2',
+    'FLOOR_KEY_INVENTORI',
+    'FLOOR_KEY_AKUNTANSI',
   ];
+  for (const k of Object.keys(env || {})) {
+    if (/^FLOOR_KEY_/i.test(k) && !envSecretKeys.includes(k)) envSecretKeys.push(k);
+  }
   for (const key of envSecretKeys) {
     const val = String(env?.[key] || '').trim();
     if (val && val.length >= 6) {
@@ -284,6 +292,109 @@ export function buildSessionCookieHeader({ token, maxAgeSec, secure }) {
   ];
   if (secure) parts.push('Secure');
   return parts.join('; ');
+}
+
+/** Baca konfigurasi Key per lantai dari `.env` (`FLOOR_KEY_1`/`FLOOR_KEY_INVENTORI`, `FLOOR_KEY_2`/`FLOOR_KEY_AKUNTANSI`, dll.). */
+export function getFloorKeyConfig(env = process.env) {
+  const floors = {
+    '1': String(env?.FLOOR_KEY_1 || env?.FLOOR_KEY_INVENTORI || '').trim(),
+    '2': String(env?.FLOOR_KEY_2 || env?.FLOOR_KEY_AKUNTANSI || '').trim(),
+  };
+  for (const [k, v] of Object.entries(env || {})) {
+    const m = /^FLOOR_KEY_(\d+)$/i.exec(k);
+    if (m && !floors[m[1]]) {
+      floors[m[1]] = String(v || '').trim();
+    }
+  }
+  const sessionHours = Math.max(1, Math.min(720, Number(env?.FLOOR_KEY_SESSION_HOURS) || 12));
+  return {
+    floors,
+    sessionHours,
+    sessionTtlMs: sessionHours * 3600 * 1000,
+  };
+}
+
+export function verifyFloorKey(floor, candidate, env = process.env) {
+  const f = String(floor || '').trim();
+  const stored = getFloorKeyConfig(env).floors[f] || '';
+  if (!stored) return { ok: true, required: false };
+  const ok = verifyPassword(String(candidate || ''), stored);
+  return { ok, required: true };
+}
+
+export function createFloorToken({ grants = {}, ttlMs = 12 * 3600_000, masterKey }) {
+  if (!Buffer.isBuffer(masterKey) || masterKey.length !== 32) {
+    throw new Error('Master key 32-byte dibutuhkan untuk token lantai.');
+  }
+  const expiresAt = Date.now() + Math.max(60_000, Number(ttlMs) || 12 * 3600_000);
+  const payload = { g: grants, exp: expiresAt };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = crypto.createHmac('sha256', masterKey).update(payloadB64).digest('base64url');
+  return { token: `${payloadB64}.${sigB64}`, expiresAt, grants };
+}
+
+export function verifyFloorToken(token, masterKey, now = Date.now()) {
+  const raw = String(token || '').trim();
+  if (!raw || !Buffer.isBuffer(masterKey) || masterKey.length !== 32) return { valid: false, grants: {} };
+  const dot = raw.indexOf('.');
+  if (dot <= 0) return { valid: false, grants: {} };
+  const payloadB64 = raw.slice(0, dot);
+  const sigB64 = raw.slice(dot + 1);
+  const expectedSig = crypto.createHmac('sha256', masterKey).update(payloadB64).digest('base64url');
+  if (!timingSafeMatch(sigB64, expectedSig)) return { valid: false, grants: {} };
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.exp !== 'number' || parsed.exp <= now) {
+      return { valid: false, grants: {} };
+    }
+    const grants = parsed.g && typeof parsed.g === 'object' ? parsed.g : {};
+    return { valid: true, grants, expiresAt: parsed.exp };
+  } catch {
+    return { valid: false, grants: {} };
+  }
+}
+
+export function buildFloorCookieHeader({ token, maxAgeSec, secure }) {
+  const parts = [
+    `${FLOOR_COOKIE_NAME}=${encodeURIComponent(String(token || ''))}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(0, Math.floor(Number(maxAgeSec) || 0))}`,
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+/** Hitung status akses tiap lantai berdasarkan `.env` (`FLOOR_KEY_*`) + cookie sesi terenkripsi. */
+export function getFloorAccessStatus(req, env = process.env, opts = {}) {
+  const cfg = getFloorKeyConfig(env);
+  const cookies = req ? parseCookies(req) : {};
+  const tokenCheck = opts.masterKey
+    ? verifyFloorToken(cookies[FLOOR_COOKIE_NAME], opts.masterKey)
+    : { valid: false, grants: {} };
+  const grants = tokenCheck.valid ? tokenCheck.grants : {};
+  const floors = {};
+  let anyRequired = false;
+  for (const [floorKey, secret] of Object.entries(cfg.floors)) {
+    const required = Boolean(secret);
+    if (required) anyRequired = true;
+    const grant = grants[floorKey];
+    const unlocked = !required || Boolean(opts.bypass) || Boolean(grant);
+    floors[floorKey] = {
+      floor: Number(floorKey),
+      required,
+      unlocked,
+      operator: grant?.operator ? String(grant.operator) : null,
+      unlockedAt: grant?.at || null,
+    };
+  }
+  return {
+    anyRequired,
+    sessionHours: cfg.sessionHours,
+    floors,
+    rawGrants: grants,
+  };
 }
 
 /**

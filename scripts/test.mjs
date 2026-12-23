@@ -872,15 +872,15 @@ try {
   assert.equal(onlyInv.anomalies[0].appKey, 'inventori');
 
   const docs = readKnowledgeDocs(root);
-  assert.equal(docs.length, 4);
+  assert.equal(docs.length, 3);
   assert.ok(docs.some((d) => d.appKey === 'inventori' && d.content.includes('Phalcon 5')));
-  assert.ok(docs.some((d) => d.appKey === 'akuntansi'));
+  assert.ok(docs.some((d) => d.appKey === 'akuntansi' && d.content.includes('db_accis_sukapura_tasik')));
 
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
-  assert.equal(health.knowledgeCount, 4);
+  assert.equal(health.knowledgeCount, 3);
   assert.equal(health.mcp.http.name, 'MCP HTTP');
-  assert.equal(health.mcp.akuntansi.database, 'db_akuntansi_sukapura');
+  assert.equal(health.mcp.akuntansi.database, process.env.MCP_AKUNTANSI_DATABASE || 'db_accis_sukapura_tasik');
   assert.equal('kpi' in health.mcp, false);
 
   const kb = await (await fetch(`${base}/api/knowledge`)).json();
@@ -1664,6 +1664,495 @@ try {
     assert.equal(spawnedModels[0], 'gemini-4-neon-medium');
     assert.ok(spawnedModels[1].includes('claude'));
     assert.ok(endSwapStatus.feed.some((f) => f.title.includes('Auto-Swap')));
+
+    // Uji scheduler audit 09:00 WIB: zona Asia/Jakarta & catch-up saat lewat 09:00 tanpa duplikasi
+    const { createAuditSchedulerRunner } = await import('../server/index.mjs');
+    const wibExact = W.getClockPartsInZone(new Date('2026-12-23T02:00:00Z'), 'Asia/Jakarta');
+    assert.equal(wibExact.dayKey, '2026-12-23');
+    assert.equal(wibExact.hm, '09:00');
+    assert.equal(wibExact.indoDate, '23 Des 2026');
+    const auditedApps = [];
+    const runSched = createAuditSchedulerRunner(
+      { get: () => ({ anomalies: [] }) },
+      { isUiActive: () => false },
+      {
+        db: db2,
+        aiStore: { getAccountStatus: async () => ({ signedIn: true }), get: () => ({ loginSession: null }) },
+        targetTime: '09:00',
+        timeZone: 'Asia/Jakarta',
+        auditFn: async (_store, appKey = 'inventori') => {
+          auditedApps.push(appKey);
+          return { mode: 'mcp_live' };
+        },
+      },
+    );
+    const beforeWib = await runSched(new Date('2026-12-23T01:45:00Z')); // 08:45 WIB (09:45 CST)
+    assert.equal(beforeWib.ran, false);
+    assert.equal(beforeWib.reason, 'before_target');
+    const catchUpWib = await runSched(new Date('2026-12-23T02:15:00Z')); // 09:15 WIB (catch-up setelah 09:00)
+    assert.equal(catchUpWib.ran, true);
+    assert.ok(auditedApps.includes('inventori'));
+    const callsAfterCatchUp = auditedApps.length;
+    const expectedCalls = process.env.MCP_AKUNTANSI_URL && process.env.MCP_AKUNTANSI_TOKEN ? 2 : 1;
+    assert.equal(callsAfterCatchUp, expectedCalls);
+    const repeatWib = await runSched(new Date('2026-12-23T02:20:00Z'));
+    assert.equal(repeatWib.ran, false);
+    assert.equal(repeatWib.reason, 'already_ran_today');
+    assert.equal(auditedApps.length, callsAfterCatchUp);
+
+    // Uji sinkronisasi Amora via HTTP MCP Server (JSON tool & tabular db-mcp vw_tasks + read-only guard)
+    const { assertReadOnlyAmoraSql, buildAmoraVwTasksSql, getAmoraStatus, syncAmoraTasks } = await import('../server/amora.mjs');
+    assert.throws(() => assertReadOnlyAmoraSql('INSERT INTO vw_tasks VALUES (1)'), /SELECT \(read-only\)|INSERT\/UPDATE\/DELETE/i);
+    assert.throws(() => assertReadOnlyAmoraSql('REPLACE INTO vw_tasks VALUES (1)'), /SELECT \(read-only\)|INSERT\/UPDATE\/DELETE/i);
+    assert.throws(() => assertReadOnlyAmoraSql('UPDATE vw_tasks SET is_done = 1'), /SELECT \(read-only\)|INSERT\/UPDATE\/DELETE/i);
+    assert.throws(() => assertReadOnlyAmoraSql('DELETE FROM vw_tasks WHERE id = 1'), /SELECT \(read-only\)|INSERT\/UPDATE\/DELETE/i);
+    assert.throws(() => assertReadOnlyAmoraSql('SELECT 1; DELETE FROM vw_tasks'), /multi-statement/i);
+    const defaultVwSql = buildAmoraVwTasksSql();
+    assert.ok(/^SELECT\b/i.test(defaultVwSql));
+    assert.ok(defaultVwSql.includes('FROM vw_tasks'));
+    assert.ok(defaultVwSql.includes('is_done = 0'));
+    assert.ok(defaultVwSql.includes('(client_id = 51 AND product_id = 44)'));
+    assert.ok(defaultVwSql.includes('(client_id = 51 AND product_id = 21)'));
+
+    const mcpCalls = [];
+    const srvAmoraMcp = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const rpc = JSON.parse(body || '{}');
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': 'amora-sess-1' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2024-11-05' } }));
+        }
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202);
+          return res.end();
+        }
+        if (rpc.method === 'tools/call') {
+          mcpCalls.push({ name: rpc.params?.name, args: rpc.params?.arguments });
+          const text =
+            rpc.params?.name === 'list_tasks'
+              ? JSON.stringify({
+                  tasks: [
+                    { id: 'AM-1', title: 'Perbaiki export neraca SAKEP', jenis: 'bug', aplikasi: 'akuntansi', pelapor: 'Budi' },
+                  ],
+                })
+              : 'Results:\n\nid\ttitle\tdescription\ttype\tis_done\tclient_id\tclient_name\tproduct_id\tproduct_name\treporter\n--------------------------------------------------------------------------------\n4401\tFix stok minus\t<p>Cek kartu stok barang</p>\tbugs\t0\t51\tTirta Sukapura (TSK)\t44\tInventori\tAgus\n3706\tCatatan Akuntansi\t<ol><li><p>Perbaiki enter</p></li></ol>\tnormal\t0\t51\tTirta Sukapura (TSK)\t21\tAkuntansi\tRamdani\nTotal rows: 2\n';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text }] } }));
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise((r) => srvAmoraMcp.listen(0, '127.0.0.1', r));
+    const amoraPort = srvAmoraMcp.address().port;
+    try {
+      const mcpEnv1 = {
+        AMORA_MCP_URL: `http://127.0.0.1:${amoraPort}/mcp`,
+        AMORA_MCP_TOKEN: 'amora-tok-123',
+        AMORA_MCP_TOOL: 'list_tasks',
+      };
+      assert.equal(getAmoraStatus(mcpEnv1).mode, 'mcp');
+      assert.equal(getAmoraStatus(mcpEnv1).configured, true);
+      const sync1 = await syncAmoraTasks(mcpEnv1);
+      assert.equal(sync1.ok, true);
+      assert.equal(sync1.mode, 'mcp');
+      assert.equal(sync1.tasks.length, 1);
+      assert.equal(sync1.tasks[0].appKey, 'akuntansi');
+      assert.equal(sync1.tasks[0].externalId, 'AM-1');
+      assert.equal(mcpCalls[0].name, 'list_tasks');
+
+      // Mode URL + TOKEN + DATABASE saja -> otomatis query_<db> read-only ke vw_tasks
+      const mcpEnv2 = {
+        AMORA_MCP_URL: `http://127.0.0.1:${amoraPort}/mcp`,
+        AMORA_MCP_TOKEN: 'amora-tok-123',
+        AMORA_MCP_DATABASE: 'db_aurora_apps_amora',
+      };
+      assert.equal(getAmoraStatus(mcpEnv2).tool, 'query_db_aurora_apps_amora');
+      assert.equal(getAmoraStatus(mcpEnv2).view, 'vw_tasks');
+      const sync2 = await syncAmoraTasks(mcpEnv2);
+      assert.equal(sync2.ok, true);
+      assert.equal(sync2.querySource, 'vw_tasks');
+      assert.equal(sync2.tasks.length, 2);
+      assert.equal(mcpCalls[1].name, 'query_db_aurora_apps_amora');
+      assert.ok(/^SELECT\b/i.test(mcpCalls[1].args.query));
+      assert.equal(sync2.tasks[0].appKey, 'inventori');
+      assert.equal(sync2.tasks[0].kind, 'bug');
+      assert.equal(sync2.tasks[0].pdam, 'PDAM Tirta Sukapura');
+      assert.equal(sync2.tasks[0].title, 'Fix stok minus — Cek kartu stok barang');
+      assert.equal(sync2.tasks[1].appKey, 'akuntansi');
+      assert.equal(sync2.tasks[1].kind, 'request');
+      assert.equal(sync2.tasks[1].pdam, 'PDAM Tirta Sukapura');
+      assert.equal(sync2.tasks[1].title, 'Catatan Akuntansi — Perbaiki enter');
+    } finally {
+      await new Promise((r) => srvAmoraMcp.close(r));
+    }
+    n++;
+
+    // Uji audit HTTP MCP Akuntansi dengan MCP_AKUNTANSI_ANOMALI_SP=cek_anomali (read-only SELECT, bukan CALL)
+    const { buildAkuntansiCekAnomaliSql, runRealMcpAudit } = await import('../server/mcp.mjs');
+    const akSql = buildAkuntansiCekAnomaliSql(2026);
+    assert.ok(/^SELECT\b/i.test(akSql));
+    assert.ok(!/\bCALL\b/i.test(akSql));
+    const akQueries = [];
+    const srvAkMcp = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const rpc = JSON.parse(body || '{}');
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': 'ak-sess-1' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2024-11-05' } }));
+        }
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202);
+          return res.end();
+        }
+        if (rpc.method === 'tools/call') {
+          const q = rpc.params?.arguments?.query || '';
+          akQueries.push({ tool: rpc.params?.name, query: q });
+          const text = q.includes('cek_anomali_rekap')
+            ? 'Results:\n\nkategori\tnama\tjml\n--------\nPERSEDIAAN\tBPB Jurnal masuk tetapi barang tidak ada\t7\nJURNAL\tAda nilai debit & kredit jurnal tidak sama\t0\nTotal rows: 2\n'
+            : 'Results:\n\nref\ttanggal\n--------\nBPB-2026-001\t2026-12-01\nBPB-2026-002\t2026-12-02\nTotal rows: 2\n';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text }] } }));
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise((r) => srvAkMcp.listen(0, '127.0.0.1', r));
+    const akPort = srvAkMcp.address().port;
+    try {
+      const akRes = await runRealMcpAudit(
+        {
+          MCP_AKUNTANSI_URL: `http://127.0.0.1:${akPort}/mcp`,
+          MCP_AKUNTANSI_TOKEN: 'ak-tok-123',
+          MCP_AKUNTANSI_DATABASE: 'db_accis_sukapura_tasik',
+          MCP_AKUNTANSI_ANOMALI_SP: 'cek_anomali',
+        },
+        'akuntansi',
+      );
+      assert.equal(akRes.ok, true);
+      assert.equal(akRes.appKey, 'akuntansi');
+      assert.equal(akRes.totalCount, 7);
+      assert.equal(akRes.details.length, 1);
+      assert.equal(akRes.details[0].judul, 'BPB Jurnal masuk tetapi barang tidak ada');
+      assert.equal(akRes.details[0].jumlah, 7);
+      assert.equal(akRes.details[0].tingkat, 'tinggi');
+      assert.ok(akRes.details[0].rincian.includes('Contoh nomor/kode: BPB-2026-001, BPB-2026-002.'));
+      assert.ok(akRes.liveSources.includes('cek_anomali@db_accis_sukapura_tasik'));
+      assert.ok(akRes.liveSources.includes('cek_anomali_detail'));
+      assert.equal(akQueries.length, 2);
+      assert.equal(akQueries[0].tool, 'query_db_accis_sukapura_tasik');
+      assert.ok(/^SELECT\b/i.test(akQueries[0].query));
+      assert.ok(!/\bCALL\b/i.test(akQueries[0].query));
+    } finally {
+      await new Promise((r) => srvAkMcp.close(r));
+    }
+    n++;
+
+    // Uji Amora Auto-Sync scheduler (masuk otomatis Lt.1+Lt.2 + ikut hapus jika dihapus di Amora) & test koneksi
+    const { createAmoraSyncRunner } = await import('../server/index.mjs');
+    const { testMcpConnections } = await import('../server/mcp.mjs');
+    const { testAmoraConnection } = await import('../server/amora.mjs');
+    const fakeTickets = [
+      { id: 'AMR-MANUAL', source: 'whatsapp_amora', pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', kind: 'request', title: 'Task Manual Lokal' },
+    ];
+    let amoraSeq = 1;
+    const autoStore = {
+      get: () => ({ tickets: fakeTickets }),
+      addTicket: (tk) => {
+        fakeTickets.push({ id: `AMR-${amoraSeq++}`, ...tk });
+        return autoStore.get();
+      },
+      removeTickets: (ids) => {
+        const rm = new Set(ids);
+        for (let i = fakeTickets.length - 1; i >= 0; i--) {
+          if (rm.has(fakeTickets[i].id)) fakeTickets.splice(i, 1);
+        }
+        return autoStore.get();
+      },
+    };
+    let amoraDeleted = false;
+    const srvConn = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const rpc = JSON.parse(body || '{}');
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': 'conn-sess-1' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2024-11-05' } }));
+        }
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202);
+          return res.end();
+        }
+        if (rpc.method === 'tools/call') {
+          const q = rpc.params?.arguments?.query || '';
+          const text = q.includes('COUNT(*) AS aktif')
+            ? 'Results:\n\naktif\n--------\n3\nTotal rows: 1\n'
+            : q.includes('WHERE id IN')
+              ? amoraDeleted
+                ? 'Results:\n\nid\tis_done\n--------\n3706\t0\nTotal rows: 1\n'
+                : 'Results:\n\nid\tis_done\n--------\n4401\t0\n3706\t0\nTotal rows: 2\n'
+              : q.includes('FROM vw_tasks')
+                ? amoraDeleted
+                  ? 'Results:\n\nid\ttitle\tdescription\ttype\tis_done\tclient_id\tclient_name\tproduct_id\tproduct_name\treporter\n--------------------------------------------------------------------------------\n3706\tPerbaiki trans jurnal\t<p>Urutan enter</p>\tnormal\t0\t51\tTirta Sukapura (TSK)\t21\tAkuntansi\tRamdani\nTotal rows: 1\n'
+                  : 'Results:\n\nid\ttitle\tdescription\ttype\tis_done\tclient_id\tclient_name\tproduct_id\tproduct_name\treporter\n--------------------------------------------------------------------------------\n4401\tCek stok FIFO\t<p>Perbaiki selisih FIFO</p>\tbugs\t0\t51\tTirta Sukapura (TSK)\t44\tInventori\tAgus\n3706\tPerbaiki trans jurnal\t<p>Urutan enter</p>\tnormal\t0\t51\tTirta Sukapura (TSK)\t21\tAkuntansi\tRamdani\nTotal rows: 2\n'
+                : 'Results:\n\nok\n--------\n1\nTotal rows: 1\n';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text }] } }));
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise((r) => srvConn.listen(0, '127.0.0.1', r));
+    const connPort = srvConn.address().port;
+    try {
+      const connEnv = {
+        MCP_HTTP_URL: `http://127.0.0.1:${connPort}/mcp`,
+        MCP_HTTP_TOKEN: 'inv-tok',
+        MCP_HTTP_DATABASE: 'db_inventori_sukapura',
+        MCP_AKUNTANSI_URL: `http://127.0.0.1:${connPort}/mcp`,
+        MCP_AKUNTANSI_TOKEN: 'ak-tok',
+        MCP_AKUNTANSI_DATABASE: 'db_accis_sukapura_tasik',
+        AMORA_MCP_URL: `http://127.0.0.1:${connPort}/mcp`,
+        AMORA_MCP_TOKEN: 'am-tok',
+        AMORA_MCP_DATABASE: 'db_aurora_apps_amora',
+      };
+      const autoRunner = createAmoraSyncRunner(autoStore, { env: connEnv });
+      const firstRun = await autoRunner();
+      assert.equal(firstRun.ran, true);
+      assert.equal(firstRun.imported, 2);
+      assert.equal(firstRun.removed, 0);
+      assert.equal(fakeTickets.length, 3);
+      assert.equal(fakeTickets[1].appKey, 'inventori');
+      assert.equal(fakeTickets[2].appKey, 'akuntansi');
+      const secondRun = await autoRunner();
+      assert.equal(secondRun.ran, true);
+      assert.equal(secondRun.imported, 0);
+      assert.equal(secondRun.removed, 0);
+      assert.equal(fakeTickets.length, 3);
+
+      // Task #4401 dihapus di Amora -> Mission Board otomatis menghapus AMR-1, membiarkan AMR-MANUAL & #3706
+      amoraDeleted = true;
+      const thirdRun = await autoRunner();
+      assert.equal(thirdRun.ran, true);
+      assert.equal(thirdRun.removed, 1);
+      assert.equal(fakeTickets.length, 2);
+      assert.ok(fakeTickets.some((t) => t.id === 'AMR-MANUAL'));
+      assert.ok(fakeTickets.some((t) => t.externalId === '3706'));
+      assert.ok(!fakeTickets.some((t) => t.externalId === '4401'));
+
+      // Uji normalisasi payload form + Buat Task ala Amora (metadata lengkap)
+      const { normalizeWebhookPayload } = await import('../server/amora.mjs');
+      const manualFormNorm = normalizeWebhookPayload({
+        source: 'amora',
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'akuntansi',
+        kind: 'bug',
+        title: 'Perbaiki urutan enter trans jurnal',
+        description: 'Sesuaikan perpindahan fokus saat Enter di baris DHHD.',
+        startDate: '2026-12-23',
+        deadline: '2026-12-24',
+        epic: 'Modul Jurnal & Akuntansi',
+        categories: ['FE', 'BE'],
+        assignees: ['Developer'],
+        watchers: ['PM', 'Tester'],
+        checklist: [{ text: 'Cek tab order di DHHD', done: false }],
+        attachments: ['screenshot-jurnal.png'],
+      });
+      assert.equal(manualFormNorm.appKey, 'akuntansi');
+      assert.equal(manualFormNorm.kind, 'bug');
+      assert.deepEqual(manualFormNorm.categories, ['FE', 'BE']);
+      assert.equal(manualFormNorm.deadline, '2026-12-24');
+      assert.equal(manualFormNorm.checklist.length, 1);
+      assert.equal(manualFormNorm.attachments[0].name, 'screenshot-jurnal.png');
+
+      // Uji deleteManualTicket: manual bisa dihapus, task hasil sync Amora (punya externalId) ditolak
+      let delState = W.createInitialSimState();
+      delState = W.createTicket(delState, {
+        source: 'amora',
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'inventori',
+        kind: 'request',
+        title: 'Task Manual Lokal',
+      });
+      delState = W.createTicket(delState, {
+        externalId: '3706',
+        source: 'amora',
+        pdam: 'PDAM Tirta Sukapura',
+        appKey: 'akuntansi',
+        kind: 'bug',
+        title: 'Task Sinkron Amora',
+      });
+      const manualId = delState.tickets.find((x) => !x.externalId).id;
+      const amoraId = delState.tickets.find((x) => x.externalId === '3706').id;
+      const denyAmora = W.deleteManualTicket(delState, amoraId);
+      assert.equal(denyAmora.deleted, false);
+      assert.ok(denyAmora.reason.includes('Amora'));
+      const allowManual = W.deleteManualTicket(delState, manualId);
+      assert.equal(allowManual.deleted, true);
+      assert.equal(allowManual.state.tickets.length, 1);
+      assert.equal(allowManual.state.tickets[0].id, amoraId);
+      const boardSnap = W.simulationBoard(delState, 'all');
+      assert.equal(boardSnap.tickets.find((t) => t.id === manualId).isManual, true);
+      assert.equal(boardSnap.tickets.find((t) => t.id === amoraId).isManual, false);
+
+      // Uji parsing & sync checklist Amora (to_do_list JSON is_done=0 vs is_done=1) + prompt fokus checklist
+      const { parseAmoraTodoList } = await import('../server/amora.mjs');
+      const parsedTodo = parseAmoraTodoList(
+        JSON.stringify([
+          { id: 8782, title: 'hilangkan kata pdam', is_done: 1, position: 1 },
+          { id: 8987, title: 'validasi tgl dhhd', is_done: 0, position: -1 },
+        ]),
+      );
+      assert.equal(parsedTodo.length, 2);
+      assert.equal(parsedTodo[0].id, '8987');
+      assert.equal(parsedTodo[0].done, false);
+      assert.equal(parsedTodo[1].id, '8782');
+      assert.equal(parsedTodo[1].done, true);
+      const { state: withTodo, changed: todoChanged } = W.syncTicketChecklist(delState, amoraId, parsedTodo);
+      assert.equal(todoChanged, true);
+      assert.equal(withTodo.tickets[0].checklist.length, 2);
+      const { changed: todoSame } = W.syncTicketChecklist(withTodo, amoraId, parsedTodo);
+      assert.equal(todoSame, false);
+
+      // Uji ekstrak lampiran Amora (comments + deskripsi HTML) & pembacaan PDF/Word/Excel (+ Buat Task & URL)
+      const { parseAmoraAttachments } = await import('../server/amora.mjs');
+      const { saveUploadedAttachments, extractAttachmentText, prepareTaskAttachmentsContext } = await import('../server/attachments.mjs');
+      const parsedAtts = parseAmoraAttachments(
+        JSON.stringify([
+          { id: 19, attachments: [{ id: 1094, file_name: 'CONTOH.xlsx', file_url: 'https://task-api.erpsystempdam.com/storage/tasks/1/CONTOH.xlsx' }] },
+        ]),
+        '<img src="http://task-api.erpsystempdam.com/storage/editor/1/preview.png" />',
+      );
+      assert.equal(parsedAtts.length, 2);
+      assert.equal(parsedAtts[0].name, 'CONTOH.xlsx');
+      assert.equal(parsedAtts[1].url, 'https://task-api.erpsystempdam.com/storage/editor/1/preview.png');
+
+      const XLSXMod = await import('xlsx');
+      const wb = XLSXMod.utils.book_new();
+      const ws = XLSXMod.utils.aoa_to_sheet([['Kode', 'Nama Akun', 'Saldo'], ['11.01', 'Kas', 150000]]);
+      XLSXMod.utils.book_append_sheet(wb, ws, 'Neraca');
+      const xlsxBuf = XLSXMod.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      const xlsxExtracted = await extractAttachmentText(xlsxBuf, 'contoh_neraca.xlsx');
+      assert.equal(xlsxExtracted.kind, 'excel');
+      assert.ok(xlsxExtracted.text.includes('Sheet: Neraca'));
+      assert.ok(xlsxExtracted.text.includes('11.01,Kas,150000'));
+
+      const attTmpDir = path.join(tmpSecDir, 'att-test');
+      const uploadedAtts = saveUploadedAttachments(attTmpDir, [
+        { name: 'format_laporan.csv', dataBase64: Buffer.from('No,Uraian\n1,Gaji Direksi\n').toString('base64'), size: 25 },
+      ]);
+      assert.equal(uploadedAtts.length, 1);
+      const attCtx = await prepareTaskAttachmentsContext(
+        [...uploadedAtts, { id: '99', name: 'contoh_neraca.xlsx', url: 'https://example.test/contoh_neraca.xlsx' }],
+        attTmpDir,
+        'AMR-999',
+        {
+          fetchFn: async () => ({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+            arrayBuffer: async () => xlsxBuf,
+          }),
+        },
+      );
+      assert.equal(attCtx.items.length, 2);
+      assert.equal(attCtx.items[0].status, 'ok');
+      assert.equal(attCtx.items[1].status, 'ok');
+      const joinedPromptAtt = attCtx.promptLines.join('\n');
+      assert.ok(joinedPromptAtt.includes('Gaji Direksi'));
+      assert.ok(joinedPromptAtt.includes('11.01,Kas,150000'));
+      assert.equal(classifyExecutionProfile({ title: 'Ubah label', attachments: uploadedAtts }, 'auto'), 'full');
+
+      const mcpCheck = await testMcpConnections(connEnv);
+      assert.equal(mcpCheck.inventori.ok, true);
+      assert.equal(mcpCheck.akuntansi.ok, true);
+      const amoraCheck = await testAmoraConnection(connEnv);
+      assert.equal(amoraCheck.ok, true);
+      assert.equal(amoraCheck.activeTasks, 3);
+    } finally {
+      await new Promise((r) => srvConn.close(r));
+    }
+    n++;
+
+    // Uji Key per Lantai (Opsi A): lock/unlock Lt.1 & Lt.2, proteksi + Buat Task / Cek Anomali / Reset, sensor log
+    const prevFk1 = process.env.FLOOR_KEY_1;
+    const prevFk2 = process.env.FLOOR_KEY_2;
+    process.env.FLOOR_KEY_1 = 'kunci-lt1-rahasia';
+    process.env.FLOOR_KEY_2 = hashPassword('kunci-lt2-scrypt');
+    assert.ok(!redactSecrets('Key kunci-lt1-rahasia bocor', process.env).includes('kunci-lt1-rahasia'));
+    const floorDb = db2;
+    const floorSrv = httpMod.createServer(createApiHandler({ db: floorDb, internalToken: 'tok-int-floor' }));
+    await new Promise((r) => floorSrv.listen(0, '127.0.0.1', r));
+    const floorPort = floorSrv.address().port;
+    const fBase = `http://127.0.0.1:${floorPort}`;
+    try {
+      const fPost = (p, body, extraHeaders = {}) =>
+        fetch(`${fBase}${p}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...extraHeaders },
+          body: JSON.stringify(body ?? {}),
+        });
+      // Belum unlock: GET /api/state tetap boleh, mutasi Lt.1/Lt.2/Reset ditolak 403
+      const stRes = await fetch(`${fBase}/api/state`);
+      assert.equal(stRes.status, 200);
+      const stJson = await stRes.json();
+      assert.equal(stJson.floorAccess.floors['1'].required, true);
+      assert.equal(stJson.floorAccess.floors['1'].unlocked, false);
+      assert.equal(stJson.floorAccess.floors['2'].unlocked, false);
+
+      const denyLt1 = await fPost('/api/tickets', { appKey: 'inventori', pdam: 'PDAM Tirta Sukapura', kind: 'bug', title: 'Test' });
+      assert.equal(denyLt1.status, 403);
+      const denyLt2Audit = await fPost('/api/anomalies/audit', { appKey: 'akuntansi' });
+      assert.equal(denyLt2Audit.status, 403);
+      const denyReset = await fPost('/api/reset', {});
+      assert.equal(denyReset.status, 403);
+
+      // Unlock Lt.2 dengan key salah -> 401; key benar -> 200 + Set-Cookie
+      const badUnlock = await fPost('/api/floors/unlock', { floor: 2, key: 'salah' });
+      assert.equal(badUnlock.status, 401);
+      const okUnlock2 = await fPost('/api/floors/unlock', { floor: 2, key: 'kunci-lt2-scrypt', operator: 'Sari' });
+      assert.equal(okUnlock2.status, 200);
+      const rawFloorCookie = okUnlock2.headers.get('set-cookie') || '';
+      const cookiePair = rawFloorCookie.split(';')[0];
+      assert.ok(cookiePair.startsWith('aurora_floor_keys='));
+
+      // Cookie Lt.2 bisa buat task Lt.2, tetap ditolak di Lt.1
+      const allowLt2 = await fPost(
+        '/api/tickets',
+        { appKey: 'akuntansi', pdam: 'PDAM Tirta Sukapura', kind: 'request', title: 'Task Lt 2 Valid' },
+        { Cookie: cookiePair },
+      );
+      assert.equal(allowLt2.status, 201);
+      const stillDenyLt1 = await fPost(
+        '/api/tickets',
+        { appKey: 'inventori', pdam: 'PDAM Tirta Sukapura', kind: 'request', title: 'Task Lt 1 Ditolak' },
+        { Cookie: cookiePair },
+      );
+      assert.equal(stillDenyLt1.status, 403);
+
+      // Internal token AI callback (/api/advance) tetap diizinkan
+      const advBypass = await fPost('/api/advance', {}, { Authorization: 'Bearer tok-int-floor' });
+      assert.notEqual(advBypass.status, 403);
+
+      // Lock kembali Lt.2
+      const relock2 = await fPost('/api/floors/lock', { floor: 2 }, { Cookie: cookiePair });
+      assert.equal(relock2.status, 200);
+      const relockJson = await relock2.json();
+      assert.equal(relockJson.floorAccess.floors['2'].unlocked, false);
+    } finally {
+      if (prevFk1 === undefined) delete process.env.FLOOR_KEY_1;
+      else process.env.FLOOR_KEY_1 = prevFk1;
+      if (prevFk2 === undefined) delete process.env.FLOOR_KEY_2;
+      else process.env.FLOOR_KEY_2 = prevFk2;
+      await new Promise((r) => floorSrv.close(r));
+    }
     n++;
   } finally {
     if (prevAuthEnv === undefined) delete process.env.API_AUTH_TOKEN;

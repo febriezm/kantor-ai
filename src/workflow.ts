@@ -46,13 +46,43 @@ export interface TicketClarification {
   at: string;
 }
 
+export interface TaskChecklistItem {
+  id?: string;
+  text: string;
+  done: boolean;
+}
+
+export interface TicketAttachment {
+  id?: string;
+  name: string;
+  url?: string;
+  localPath?: string;
+  mimeType?: string;
+  size?: number;
+  source?: string;
+}
+
+export function attachmentDisplayName(att: TicketAttachment | string): string {
+  return typeof att === 'string' ? att : att.name;
+}
+
 export interface MaintenanceTicket {
   id: string;
+  externalId?: string;
   source: TicketSource;
   pdam: string;
   appKey: string;
   kind: TicketKind;
   title: string;
+  description?: string;
+  startDate?: string;
+  deadline?: string;
+  epic?: string;
+  categories?: string[];
+  assignees?: string[];
+  watchers?: string[];
+  checklist?: TaskChecklistItem[];
+  attachments?: (TicketAttachment | string)[];
   originalTitle?: string;
   clarifications?: TicketClarification[];
   reporter: string;
@@ -116,6 +146,44 @@ export function formatIndoDateShort(d = new Date()): string {
   return `${d.getDate()} ${BULAN_PENDEK[d.getMonth()] ?? ''} ${d.getFullYear()}`;
 }
 
+export function getClockPartsInZone(
+  d = new Date(),
+  timeZone = 'Asia/Jakarta',
+): { dayKey: string; hm: string; minutesOfDay: number; indoDate: string } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const val = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const year = Number(val('year')) || d.getFullYear();
+    const month = Number(val('month')) || d.getMonth() + 1;
+    const day = Number(val('day')) || d.getDate();
+    const hour = (Number(val('hour')) || 0) % 24;
+    const minute = Number(val('minute')) || 0;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+      dayKey: `${year}-${pad(month)}-${pad(day)}`,
+      hm: `${pad(hour)}:${pad(minute)}`,
+      minutesOfDay: hour * 60 + minute,
+      indoDate: `${day} ${BULAN_PENDEK[month - 1] ?? ''} ${year}`,
+    };
+  } catch {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+      dayKey: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+      hm: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+      minutesOfDay: d.getHours() * 60 + d.getMinutes(),
+      indoDate: formatIndoDateShort(d),
+    };
+  }
+}
+
 export function formatAnomalyDateTime(an: Pick<AnomalyFinding, 'reportedDate' | 'reportedAt'>): string {
   const dateLabel = an.reportedDate?.trim() || formatIndoDateShort();
   return `${dateLabel} · ${an.reportedAt} WIB`;
@@ -174,20 +242,29 @@ export const APP_CATALOG: readonly AppCatalogItem[] = [
     floor: 2,
     nama: 'Aplikasi Akuntansi',
     knowledgeFile: 'knowledge/akuntansi.md',
-    repoPath: 'c:/laragon/www/dev-akuntansi-sukapura',
+    repoPath: 'c:/laragon/www/dev-tasik-akuntansi',
     gitRepo: 'https://git.aurorasystem.co.id/tirta-sukapura/akuntansi.git',
-    mcpDb: 'db_akuntansi_sukapura',
-    ready: false,
+    mcpDb: 'db_accis_sukapura_tasik',
+    ready: true,
     modulUtama: [
-      'Master (COA / Perkiraan, Kelompok Akun, Saldo Awal, Setting Periode & TTD)',
-      'Transaksi Jurnal (Jurnal Kas/Bank, Jurnal Umum, Posting Inventori & Rekening)',
-      'Buku Besar & Neraca Saldo',
-      'Laporan Keuangan (Laba Rugi, Neraca, Arus Kas, Perubahan Ekuitas)',
+      'TransJurnal (DHHD, JBK/JPK, DPH, Jurnal Aktiva/Persediaan/Rekening/Umum, Kontrak)',
+      'TransSync & SyncConfig (Billing LPP/DRD, Koreksi Air, Inventori Pengadaan & Pemakaian)',
+      'Aktiva Tetap (Daftar Aktiva, Tarif, Penyusutan, Nilai Buku, Revaluasi, Transfer & Penghapusan)',
+      'Anggaran & Uang Muka (Ajuan & Verifikasi, Kelola Biaya/Pendapatan/Investasi, SPP, UM PJ)',
+      'LapKeuangan & LapPendukung (Neraca & Laba Rugi SAKEP, Arus Kas, Ekuitas, Buku Besar, Neraca Saldo/Lajur)',
+      'ReferensiData, Master & Setting (Perkiraan COA, Mapping Akun, Saldo Awal, Closing Bulanan/Tahunan, TTD, User)',
     ],
     tabelKunci: [
-      'Kerangka siap · menunggu clone repo Akuntansi Sukapura & konfigurasi MCP_AKUNTANSI_* (.env)',
+      'mjournal, djournal, mjournal_stok_opname, dph, dph_detail, dph_saldo_operasional',
+      'kontrak, memo_biaya_pasang, trans_uangmuka_pj, trans_jurnal_dhhd_vw',
+      'masteraccount_perkiraan, masteraccount_kelompok, masteraccount_golongan, masteraccount_perkiraan_mapping',
+      'aktiva_data, aktiva_mapping_penyusutan_akun, aktiva_penghapusan, vw_history_susut_aktiva_2026',
+      'budget, spp, anggaran_kontrol_verifikasi, anggaran_biaya_lr, anggaran_pendapatan_lr, anggaran_investasi_lr',
+      'temp_sync_drd_jurnal, temp_sync_drd_na_jurnal, temp_sync_koreksi_air_jurnal, temp_sync_jpk_jurnal, stok_barang_fifo',
+      'closedaccount, accountstatus, periodeaktif, master_satker, sync_config_inventori, sync_config_mapping_lpp_posting',
+      'format_skema_lr_sakep, format_skema_neraca_sakep, format_lap_aruskas, ttd_lap, system_user, system_role, system_menu',
     ],
-    ringkasanKnowledge: 'Lantai 2 · Kerangka Aplikasi Akuntansi PDAM Tirta Sukapura (PHP 8.4 + Phalcon 5). Siap dihubungkan saat codebase & MCP DB Akuntansi tersedia.',
+    ringkasanKnowledge: 'Lantai 2 · AKSARA — PHP 8.4 + Phalcon 5 (Volt & Phoenix Bootstrap 5). Prefix /panel & /sukapura + @routeGroup; BaseController & BaseModel; MCP DB db_accis_sukapura_tasik.',
   },
 ];
 
@@ -277,11 +354,21 @@ export function createInitialSimState(): WorkflowSimState {
 export function createTicket(
   state: WorkflowSimState,
   input: {
+    externalId?: string;
     source: TicketSource;
     pdam: string;
     appKey: string;
     kind: TicketKind;
     title: string;
+    description?: string;
+    startDate?: string;
+    deadline?: string;
+    epic?: string;
+    categories?: string[];
+    assignees?: string[];
+    watchers?: string[];
+    checklist?: TaskChecklistItem[];
+    attachments?: (TicketAttachment | string)[];
     reporter?: string;
     time?: string;
     requiresDbWrite?: boolean;
@@ -294,11 +381,21 @@ export function createTicket(
   const needsDb = Boolean(input.requiresDbWrite);
   const ticket: MaintenanceTicket = {
     id,
+    ...(input.externalId ? { externalId: input.externalId } : {}),
     source: input.source,
     pdam: input.pdam,
     appKey: app.key,
     kind: input.kind,
     title,
+    ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+    ...(input.startDate?.trim() ? { startDate: input.startDate.trim() } : {}),
+    ...(input.deadline?.trim() ? { deadline: input.deadline.trim() } : {}),
+    ...(input.epic?.trim() ? { epic: input.epic.trim() } : {}),
+    ...(input.categories?.length ? { categories: input.categories } : {}),
+    ...(input.assignees?.length ? { assignees: input.assignees } : {}),
+    ...(input.watchers?.length ? { watchers: input.watchers } : {}),
+    ...(input.checklist?.length ? { checklist: input.checklist } : {}),
+    ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     reporter: input.reporter?.trim() || (input.source === 'whatsapp_amora' ? `PIC ${input.pdam} (WA → Amora)` : `Internal Amora (${input.pdam})`),
     stage: 'intake_pm',
     pmClarifyCount: 0,
@@ -506,6 +603,109 @@ export function markTicketWorktreeCleaned(
       ...state.logs,
     ].slice(0, 60),
   };
+}
+
+export function removeDeletedAmoraTickets(
+  state: WorkflowSimState,
+  ticketIds: readonly string[],
+  time = '08:30',
+): WorkflowSimState {
+  const removeSet = new Set(ticketIds.map((id) => id.trim()).filter(Boolean));
+  if (removeSet.size === 0) return state;
+  const removedTickets = state.tickets.filter((t) => removeSet.has(t.id));
+  if (removedTickets.length === 0) return state;
+
+  const tickets = state.tickets.filter((t) => !removeSet.has(t.id));
+  const logs = state.logs.filter((l) => !l.ticketId || !removeSet.has(l.ticketId));
+  const activeTicketId =
+    state.activeTicketId && removeSet.has(state.activeTicketId) ? null : state.activeTicketId;
+
+  return {
+    ...state,
+    activeTicketId,
+    tickets,
+    logs: [
+      {
+        id: `log-sync-del-${Date.now()}-${removedTickets.length}`,
+        time,
+        stepNo: 'Amora',
+        from: 'Amora',
+        to: 'Mission Board',
+        message: `${removedTickets.length} task dihapus dari Mission Board karena sudah dihapus di Amora (${removedTickets.map((t) => `#${t.externalId || t.id}`).join(', ')}).`,
+        kind: 'info' as const,
+      },
+      ...logs,
+    ].slice(0, 60),
+  };
+}
+
+export function deleteManualTicket(
+  state: WorkflowSimState,
+  ticketId: string,
+  time = '08:30',
+): { state: WorkflowSimState; deleted: boolean; reason?: string } {
+  const cur = state.tickets.find((t) => t.id === ticketId);
+  if (!cur) return { state, deleted: false, reason: 'Task tidak ditemukan.' };
+  if (cur.externalId && String(cur.externalId).trim()) {
+    return {
+      state,
+      deleted: false,
+      reason: 'Task hasil sinkronisasi Amora tidak dapat dihapus di sini — hapus langsung dari aplikasi Amora.',
+    };
+  }
+  const tickets = state.tickets.filter((t) => t.id !== cur.id);
+  const logs = state.logs.filter((l) => l.ticketId !== cur.id);
+  const activeTicketId = state.activeTicketId === cur.id ? null : state.activeTicketId;
+  return {
+    deleted: true,
+    state: {
+      ...state,
+      activeTicketId,
+      tickets,
+      logs: [
+        {
+          id: `log-manual-del-${Date.now()}`,
+          time,
+          stepNo: 'Task',
+          from: 'User',
+          to: 'Mission Board',
+          message: `Task manual ${cur.id} ("${cur.title}") dihapus dari Mission Board.`,
+          kind: 'info' as const,
+        },
+        ...logs,
+      ].slice(0, 60),
+    },
+  };
+}
+
+export function syncTicketChecklist(
+  state: WorkflowSimState,
+  ticketId: string,
+  checklist: TaskChecklistItem[],
+  description?: string,
+  attachments?: (TicketAttachment | string)[],
+): { state: WorkflowSimState; changed: boolean } {
+  const cur = state.tickets.find((t) => t.id === ticketId);
+  if (!cur) return { state, changed: false };
+  const prevSer = JSON.stringify(cur.checklist || []);
+  const nextSer = JSON.stringify(checklist || []);
+  const prevAttSer = JSON.stringify(cur.attachments || []);
+  const nextAttSer = JSON.stringify(attachments || []);
+  const nextDesc = description?.trim() || undefined;
+  const descChanged = Boolean(nextDesc && nextDesc !== cur.description);
+  const attChanged = Boolean(attachments && prevAttSer !== nextAttSer);
+  if (prevSer === nextSer && !descChanged && !attChanged) return { state, changed: false };
+  const nextTickets = state.tickets.map((t) =>
+    t.id === cur.id
+      ? {
+          ...t,
+          checklist: checklist.length ? checklist : undefined,
+          ...(nextDesc ? { description: nextDesc } : {}),
+          ...(attachments !== undefined ? { attachments: attachments.length ? attachments : undefined } : {}),
+        }
+      : t,
+  );
+  return { state: { ...state, tickets: nextTickets }, changed: true };
 }
 
 export function markNextQaFail(state: WorkflowSimState, fail = true): WorkflowSimState {
@@ -1016,6 +1216,9 @@ export function simulationBoard(state: WorkflowSimState, floorFilter: 1 | 2 | 'a
     const ownerActorKey = roleKeyForApp(info.owner, app.key);
     return {
       id: tk.id,
+      externalId: tk.externalId,
+      isManual: !tk.externalId,
+      stage: tk.stage,
       kind: tk.kind,
       title: tk.title,
       pdam: tk.pdam,
@@ -1033,7 +1236,7 @@ export function simulationBoard(state: WorkflowSimState, floorFilter: 1 | 2 | 'a
       mergeStatus: tk.mergeStatus,
       requiresDbWrite: tk.requiresDbWrite,
       dbAdjustedByUser: tk.dbAdjustedByUser,
-      sourceLabel: tk.source === 'whatsapp_amora' ? 'WA → Amora' : 'Amora',
+      sourceLabel: tk.externalId ? 'Amora' : tk.source === 'whatsapp_amora' ? 'WA → Amora' : 'Manual · Kantor AI',
       isActive: tk.id === state.activeTicketId,
     };
   });

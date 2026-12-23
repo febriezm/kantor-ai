@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import AutoNotice from './AutoNotice';
+import { useConfirm } from './ConfirmDialog';
 
 export interface AiModelOption {
   id: string;
@@ -205,6 +206,7 @@ export default function AiSettingCard({
   onUpdateAutoSwap,
   onSaveSettings,
 }: Props) {
+  const confirm = useConfirm();
   const [budgetDraft, setBudgetDraft] = useState(String(ai?.tokenBudget ?? 1_000_000));
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [authCodeDraft, setAuthCodeDraft] = useState('');
@@ -302,7 +304,7 @@ export default function AiSettingCard({
     (typeof window !== 'undefined' && !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname));
 
   return (
-    <section className="ko-sim ko-ai-card" aria-label="Pengaturan AI dan Token">
+    <section className="ko-sim ko-sim-panel ko-ai-card" aria-label="Pengaturan AI dan Token">
       <div className="ko-sim-head">
         <div>
           <b>Setting AI</b>
@@ -318,6 +320,7 @@ export default function AiSettingCard({
         </div>
       </div>
 
+      <div className="ko-sim-body ko-ai-body">
       <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
 
       <div className="ko-sim-card">
@@ -622,7 +625,21 @@ export default function AiSettingCard({
                         </button>
                       )}
                       {onDeleteAccount && accounts.length > 1 && (
-                        <button type="button" className="warn" disabled={busy} onClick={() => onDeleteAccount(item.id)} title="Hapus profil">
+                        <button
+                          type="button"
+                          className="warn"
+                          disabled={busy}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: `Hapus Profil Akun "${item.label || item.id}"?`,
+                              message: 'Profil akun ini akan dihapus dari daftar pool multi-akun.',
+                              confirmLabel: 'Ya, Hapus Profil',
+                            });
+                            if (!ok) return;
+                            onDeleteAccount(item.id);
+                          }}
+                          title="Hapus profil"
+                        >
                           ✕
                         </button>
                       )}
@@ -815,7 +832,16 @@ export default function AiSettingCard({
         </div>
         <button
           type="button"
-          onClick={() => onSaveSettings({ resetUsage: true, resetDate: viewDate || undefined })}
+          onClick={async () => {
+            const dateText = isViewingToday ? 'Hari Ini' : viewDate;
+            const ok = await confirm({
+              title: `Reset Hitungan Token ${dateText}?`,
+              message: `Total penggunaan (${fmt(viewUsedTotal)} token) dan daftar pengeluaran per task pada ${dateText} akan dihapus permanen.`,
+              confirmLabel: 'Ya, Reset Hitungan',
+            });
+            if (!ok) return;
+            onSaveSettings({ resetUsage: true, resetDate: viewDate || undefined });
+          }}
           disabled={busy || (viewUsedTotal === 0 && tasks.length === 0)}
         >
           Reset Hitungan {isViewingToday ? 'Hari Ini' : viewDate}
@@ -869,6 +895,7 @@ export default function AiSettingCard({
       </div>
         </>
       )}
+      </div>
     </section>
   );
 }

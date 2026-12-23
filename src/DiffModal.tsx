@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import AutoNotice from './AutoNotice';
+import { useConfirm } from './ConfirmDialog';
 import type { WorkflowSimState } from './workflow';
 
 export interface DiffFileEntry {
@@ -34,6 +35,8 @@ interface Props {
   ticketId: string | null;
   onClose: () => void;
   onStateSync?: (nextState: WorkflowSimState) => void;
+  floorLocked?: boolean;
+  floorNumber?: number;
 }
 
 function classifyDiffLine(line: string): 'hdr' | 'hunk' | 'add' | 'del' | 'ctx' {
@@ -53,7 +56,8 @@ function classifyDiffLine(line: string): 'hdr' | 'hunk' | 'add' | 'del' | 'ctx' 
   return 'ctx';
 }
 
-export default function DiffModal({ ticketId, onClose, onStateSync }: Props) {
+export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked = false, floorNumber }: Props) {
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<'merge' | 'cleanup' | null>(null);
   const [actionNotice, setActionNotice] = useState<{ kind: 'ok' | 'warn'; text: string; allowForceCleanup?: boolean } | null>(null);
@@ -132,6 +136,15 @@ export default function DiffModal({ ticketId, onClose, onStateSync }: Props) {
 
   const handleWorktreeCleanup = async (force = false) => {
     if (!ticketId || actionBusy) return;
+    const ok = await confirm({
+      title: force ? `Hapus Paksa Worktree ${ticketId}?` : `Hapus Worktree ${ticketId}?`,
+      message: force
+        ? `Seluruh perubahan yang belum di-commit pada worktree .aurora-worktrees/${ticketId} akan dihapus permanen.`
+        : `Folder worktree sementara .aurora-worktrees/${ticketId} akan dihapus.`,
+      detail: `Aksi Gabung ke ${data?.baseBranch || 'development'} akan dinonaktifkan permanen untuk task ini.`,
+      confirmLabel: force ? 'Ya, Hapus Paksa' : 'Ya, Hapus Worktree',
+    });
+    if (!ok) return;
     setActionBusy('cleanup');
     setActionNotice(null);
     try {
@@ -287,9 +300,11 @@ export default function DiffModal({ ticketId, onClose, onStateSync }: Props) {
             <span className="ko-diff-foot-hint">
               {mergeBlockedByCleanup
                 ? `Worktree untuk ${ticketId} sudah dihapus — aksi Gabung ke ${data?.baseBranch || 'development'} dinonaktifkan.`
-                : data?.mode === 'worktree'
-                  ? 'Gabung ke branch dasar & hapus worktree sementara, atau bersihkan worktree saja.'
-                  : 'Branch dapat digabungkan ke branch dasar langsung dari repo utama.'}
+                : floorLocked
+                  ? `🔑 Akses Lantai ${floorNumber ?? ''} terkunci. Buka Key Lantai ${floorNumber ?? ''} untuk gabung/hapus worktree.`
+                  : data?.mode === 'worktree'
+                    ? 'Gabung ke branch dasar & hapus worktree sementara, atau bersihkan worktree saja.'
+                    : 'Branch dapat digabungkan ke branch dasar langsung dari repo utama.'}
             </span>
             {!mergeBlockedByCleanup && (
               <div className="ko-diff-foot-btns">
@@ -297,7 +312,7 @@ export default function DiffModal({ ticketId, onClose, onStateSync }: Props) {
                   <button
                     type="button"
                     className="ko-diff-btn cleanup"
-                    disabled={Boolean(actionBusy)}
+                    disabled={Boolean(actionBusy) || floorLocked}
                     onClick={() => handleWorktreeCleanup(false)}
                   >
                     {actionBusy === 'cleanup' ? '⏳ Membersihkan…' : '🧹 Hapus Worktree'}
@@ -307,7 +322,7 @@ export default function DiffModal({ ticketId, onClose, onStateSync }: Props) {
                   <button
                     type="button"
                     className="ko-diff-btn merge"
-                    disabled={Boolean(actionBusy)}
+                    disabled={Boolean(actionBusy) || floorLocked}
                     onClick={handleGitMerge}
                   >
                     {actionBusy === 'merge'

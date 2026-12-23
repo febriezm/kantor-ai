@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadEnv, reloadMcpEnv } from './env.mjs';
 import { readKnowledgeDocs } from './knowledge.mjs';
-import { getMcpConfigStatus, runRealMcpAudit } from './mcp.mjs';
-import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks } from './amora.mjs';
+import { getMcpConfigStatus, runRealMcpAudit, testMcpConnections } from './mcp.mjs';
+import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks, testAmoraConnection, findDeletedAmoraTaskIds } from './amora.mjs';
+import { saveUploadedAttachments } from './attachments.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
 import { createTicketExecutor } from './executor.mjs';
 import { createSkillsStore } from './skills.mjs';
@@ -16,16 +17,21 @@ import {
   SECURITY_HEADERS,
   SESSION_COOKIE_NAME,
   authorizeApiRequest,
+  buildFloorCookieHeader,
   buildSessionCookieHeader,
+  createFloorToken,
   createLoginThrottle,
   createRateLimiter,
   createSessionToken,
   getAuthConfig,
+  getFloorAccessStatus,
+  getFloorKeyConfig,
   parseCookies,
   resolveCorsOrigin,
   resolveMasterKey,
   shouldUseSecureCookie,
   verifyAuthCredentials,
+  verifyFloorKey,
   verifySessionToken,
 } from './security.mjs';
 import {
@@ -37,7 +43,7 @@ import {
   resolveTicketWorkDir,
   runRepoQaVerification,
 } from './repo-tools.mjs';
-import { APP_CATALOG, OWNER_LABEL, STAGE_INFO, findApp, formatIndoDateShort, roleKeyForApp } from '../src/workflow.ts';
+import { APP_CATALOG, OWNER_LABEL, STAGE_INFO, findApp, getClockPartsInZone, roleKeyForApp } from '../src/workflow.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -216,25 +222,34 @@ const readBody = (req) => {
   });
 };
 
+const getAuditTimezone = () => (process.env.AUDIT_TIMEZONE || 'Asia/Jakarta').trim() || 'Asia/Jakarta';
+
+const parseTargetMinutes = (raw = '09:00') => {
+  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return 9 * 60;
+  const hh = Math.min(23, Math.max(0, Number(m[1])));
+  const mm = Math.min(59, Math.max(0, Number(m[2])));
+  return hh * 60 + mm;
+};
+
 async function executeAudit(targetStore, appKey = 'inventori') {
   reloadMcpEnv(rootDir);
   const mcpResult = await runRealMcpAudit(process.env, appKey);
   if (mcpResult.ok) {
-    const now = new Date();
-    const reportedAt = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const reportedDate = formatIndoDateShort(now);
+    const clock = getClockPartsInZone(new Date(), getAuditTimezone());
     const count = mcpResult.totalCount ?? mcpResult.details.reduce((s, d) => s + d.jumlah, 0);
     const next = targetStore.auditAnomalies({
       pdam: mcpResult.pdam,
       appKey: mcpResult.appKey,
       count,
-      reportedAt,
-      reportedDate,
+      reportedAt: clock.hm,
+      reportedDate: clock.indoDate,
       details: mcpResult.details,
       summary: `[MCP Live: ${mcpResult.liveSources.join(', ')}] ${mcpResult.details.map((d) => `${d.jumlah} ${d.judul}`).join('; ')}`,
     });
     return { state: next, mode: 'mcp_live', mcp: mcpResult };
   }
+  console.warn(`[Audit MCP ${appKey} gagal]`, mcpResult.error || 'tidak diketahui');
   return { state: targetStore.get(), mode: 'error', mcp: mcpResult };
 }
 
@@ -251,10 +266,43 @@ export function createApiHandler(opts = {}) {
   const coordinator = opts.coordinator ?? createDeskCoordinator();
   const rateLimiter = opts.rateLimiter ?? createRateLimiter({ maxRequests: 180, windowMs: 60_000 });
   const loginThrottle = opts.loginThrottle ?? createLoginThrottle();
+  const toPublicFloorAccess = (fa) => ({
+    anyRequired: fa.anyRequired,
+    sessionHours: fa.sessionHours,
+    floors: fa.floors,
+  });
+  const resolveFloorAccess = (req, auth) =>
+    getFloorAccessStatus(req, process.env, {
+      masterKey,
+      bypass: auth?.via === 'api_token' || auth?.via === 'internal_token',
+    });
+  const floorOfApp = (appKey) => findApp(appKey || 'inventori').floor || 1;
   return async (req, res) => {
     const json = makeJsonResponder(req);
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
     const p = url.pathname;
+    const checkFloorAccess = (r, rs, authObj, floorTarget) => {
+      const fa = resolveFloorAccess(r, authObj);
+      const list = Object.values(fa.floors);
+      const denied =
+        floorTarget === 'all'
+          ? list.find((f) => f.required && !f.unlocked)
+          : fa.floors[String(floorTarget)] && fa.floors[String(floorTarget)].required && !fa.floors[String(floorTarget)].unlocked
+            ? fa.floors[String(floorTarget)]
+            : null;
+      if (denied) {
+        db?.logSecurityEvent?.('floor', 'access_denied', `Lt.${denied.floor} ${r.method} ${p}`);
+        json(rs, 403, {
+          ok: false,
+          floorLocked: true,
+          floor: denied.floor,
+          error: `Akses Lantai ${denied.floor} terkunci. Masukkan Key Lantai ${denied.floor} terlebih dahulu.`,
+          floorAccess: toPublicFloorAccess(fa),
+        });
+        return { ok: false, floorAccess: fa };
+      }
+      return { ok: true, floorAccess: fa };
+    };
     if (req.method === 'OPTIONS') {
       const origin = String(req.headers?.origin || '').trim();
       if (origin && !resolveCorsOrigin(req, process.env)) {
@@ -304,6 +352,7 @@ export function createApiHandler(opts = {}) {
         const sess = cfg.enabled
           ? verifySessionToken(cookies[SESSION_COOKIE_NAME], masterKey)
           : { valid: true, username: 'operator', expiresAt: null };
+        const fa = resolveFloorAccess(req, { via: sess.valid ? 'cookie_session' : null });
         return json(res, 200, {
           ok: true,
           authRequired: cfg.enabled,
@@ -311,6 +360,7 @@ export function createApiHandler(opts = {}) {
           usernameRequired: cfg.usernameRequired,
           username: sess.valid ? sess.username : null,
           expiresAt: sess.expiresAt || null,
+          floorAccess: toPublicFloorAccess(fa),
         });
       }
 
@@ -365,16 +415,139 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/auth/logout') {
+        const secure = shouldUseSecureCookie(req, process.env);
         const cookieHeader = buildSessionCookieHeader({
           token: '',
           maxAgeSec: 0,
-          secure: shouldUseSecureCookie(req, process.env),
+          secure,
+        });
+        const floorClearCookie = buildFloorCookieHeader({
+          token: '',
+          maxAgeSec: 0,
+          secure,
         });
         db?.logSecurityEvent?.('auth', 'session_logout', req.socket?.remoteAddress || 'local');
         return json(
           res,
           200,
           { ok: true, authenticated: false },
+          { 'Set-Cookie': [cookieHeader, floorClearCookie] },
+        );
+      }
+
+      if (req.method === 'POST' && p === '/api/floors/unlock') {
+        const body = await readBody(req);
+        const floorStr = String(body.floor || '').trim();
+        const floorCfg = getFloorKeyConfig(process.env);
+        if (!floorStr || !Object.prototype.hasOwnProperty.call(floorCfg.floors, floorStr)) {
+          return json(res, 400, { ok: false, error: 'Parameter floor tidak valid (1 atau 2).' });
+        }
+        const clientKey = `floor:${floorStr}:${req.socket?.remoteAddress || 'local'}`;
+        const lockState = loginThrottle.isLocked(clientKey);
+        if (lockState.locked) {
+          return json(res, 429, {
+            ok: false,
+            locked: true,
+            retryAfterSec: lockState.retryAfterSec,
+            error: `Terlalu banyak percobaan Key Lantai ${floorStr} gagal. Coba lagi dalam ${lockState.retryAfterSec} detik.`,
+          });
+        }
+        const ver = verifyFloorKey(floorStr, body.key ?? body.password, process.env);
+        if (!ver.ok) {
+          const failInfo = loginThrottle.recordFailure(clientKey);
+          db?.logSecurityEvent?.('floor', 'unlock_denied', `Lt.${floorStr} ${req.socket?.remoteAddress || 'local'}`);
+          return json(res, 401, {
+            ok: false,
+            remainingAttempts: failInfo.remainingAttempts,
+            error: `Key Lantai ${floorStr} salah.`,
+          });
+        }
+        loginThrottle.reset(clientKey);
+        const curFa = resolveFloorAccess(req, auth);
+        const operatorName = String(body.operator || auth.username || 'Operator').trim().slice(0, 48) || 'Operator';
+        const nextGrants = {
+          ...(curFa.rawGrants || {}),
+          [floorStr]: { operator: operatorName, at: new Date().toISOString() },
+        };
+        const issued = createFloorToken({ grants: nextGrants, ttlMs: floorCfg.sessionTtlMs, masterKey });
+        const cookieHeader = buildFloorCookieHeader({
+          token: issued.token,
+          maxAgeSec: Math.floor(floorCfg.sessionTtlMs / 1000),
+          secure: shouldUseSecureCookie(req, process.env),
+        });
+        db?.logSecurityEvent?.('floor', 'unlock', `Lt.${floorStr} oleh ${operatorName}`);
+        const nextFloors = { ...curFa.floors };
+        nextFloors[floorStr] = {
+          floor: Number(floorStr),
+          required: Boolean(floorCfg.floors[floorStr]),
+          unlocked: true,
+          operator: operatorName,
+          unlockedAt: nextGrants[floorStr].at,
+        };
+        return json(
+          res,
+          200,
+          {
+            ok: true,
+            floor: Number(floorStr),
+            operator: operatorName,
+            floorAccess: {
+              anyRequired: curFa.anyRequired || Boolean(floorCfg.floors[floorStr]),
+              sessionHours: floorCfg.sessionHours,
+              floors: nextFloors,
+            },
+          },
+          { 'Set-Cookie': cookieHeader },
+        );
+      }
+
+      if (req.method === 'POST' && p === '/api/floors/lock') {
+        const body = await readBody(req).catch(() => ({}));
+        const target = String(body.floor ?? 'all').trim();
+        const curFa = resolveFloorAccess(req, auth);
+        const floorCfg = getFloorKeyConfig(process.env);
+        const nextGrants = { ...(curFa.rawGrants || {}) };
+        if (target === 'all') {
+          for (const k of Object.keys(nextGrants)) delete nextGrants[k];
+        } else {
+          delete nextGrants[target];
+        }
+        const hasAnyGrant = Object.keys(nextGrants).length > 0;
+        const cookieHeader = hasAnyGrant
+          ? buildFloorCookieHeader({
+              token: createFloorToken({ grants: nextGrants, ttlMs: floorCfg.sessionTtlMs, masterKey }).token,
+              maxAgeSec: Math.floor(floorCfg.sessionTtlMs / 1000),
+              secure: shouldUseSecureCookie(req, process.env),
+            })
+          : buildFloorCookieHeader({
+              token: '',
+              maxAgeSec: 0,
+              secure: shouldUseSecureCookie(req, process.env),
+            });
+        db?.logSecurityEvent?.('floor', 'lock', target === 'all' ? 'Semua lantai' : `Lt.${target}`);
+        const nextFloors = {};
+        for (const [fk, secret] of Object.entries(floorCfg.floors)) {
+          const required = Boolean(secret);
+          const g = nextGrants[fk];
+          nextFloors[fk] = {
+            floor: Number(fk),
+            required,
+            unlocked: !required || Boolean(g),
+            operator: g?.operator || null,
+            unlockedAt: g?.at || null,
+          };
+        }
+        return json(
+          res,
+          200,
+          {
+            ok: true,
+            floorAccess: {
+              anyRequired: curFa.anyRequired,
+              sessionHours: floorCfg.sessionHours,
+              floors: nextFloors,
+            },
+          },
           { 'Set-Cookie': cookieHeader },
         );
       }
@@ -429,6 +602,7 @@ export function createApiHandler(opts = {}) {
           execution: execStatus,
           ai: aiStore.get(),
           pendingActors: coordinator.getPendingActors(),
+          floorAccess: toPublicFloorAccess(resolveFloorAccess(req, auth)),
         });
       }
 
@@ -612,7 +786,34 @@ export function createApiHandler(opts = {}) {
       if (req.method === 'POST' && p === '/api/tickets') {
         const body = await readBody(req);
         const norm = normalizeWebhookPayload(body);
+        if (!checkFloorAccess(req, res, auth, floorOfApp(norm.appKey)).ok) return;
         return json(res, 201, { state: store.addTicket(norm) });
+      }
+
+      if (req.method === 'POST' && p === '/api/attachments/upload') {
+        const body = await readBody(req);
+        const targetFloor = body.appKey ? floorOfApp(body.appKey) : body.floor ? Number(body.floor) : 'all';
+        if (!checkFloorAccess(req, res, auth, targetFloor).ok) return;
+        const files = Array.isArray(body.files) ? body.files : [];
+        if (files.length === 0) return json(res, 400, { ok: false, error: 'Tidak ada file yang dikirim.' });
+        const saved = saveUploadedAttachments(rootDir, files);
+        return json(res, 201, { ok: true, attachments: saved });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/delete') {
+        const body = await readBody(req);
+        const targetId = String(body.ticketId || body.id || '').trim();
+        if (!targetId) return json(res, 400, { ok: false, error: 'Parameter ticketId wajib diisi.' });
+        const targetTk = store.get().tickets.find((t) => t.id === targetId);
+        if (targetTk && !checkFloorAccess(req, res, auth, floorOfApp(targetTk.appKey)).ok) return;
+        if (executor.getStatus?.()?.runningTicketId === targetId) {
+          return json(res, 409, { ok: false, error: `Task ${targetId} sedang dieksekusi; hentikan eksekusi terlebih dahulu.` });
+        }
+        const out = store.deleteManualTicket(targetId);
+        if (!out.deleted) {
+          return json(res, 400, { ok: false, error: out.reason || 'Task tidak dapat dihapus.' });
+        }
+        return json(res, 200, { ok: true, state: out.state });
       }
 
       if (req.method === 'POST' && p === '/api/advance') {
@@ -666,6 +867,9 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/clarify') {
         const body = await readBody(req);
+        const clarifyTargetId = body.ticketId || store.get().activeTicketId;
+        const clarifyTk = store.get().tickets.find((t) => t.id === clarifyTargetId);
+        if (clarifyTk && !checkFloorAccess(req, res, auth, floorOfApp(clarifyTk.appKey)).ok) return;
         const nextState = store.clarify({
           ticketId: body.ticketId,
           title: body.title,
@@ -692,6 +896,10 @@ export function createApiHandler(opts = {}) {
         const targetId = String(body.ticketId || curState.activeTicketId || '');
         const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
         if (ticket) {
+          const fc = checkFloorAccess(req, res, auth, floorOfApp(ticket.appKey));
+          if (!fc.ok) return;
+          const opName = fc.floorAccess.floors[String(floorOfApp(ticket.appKey))]?.operator;
+          if (opName) db?.logSecurityEvent?.('floor', 'execute_ticket', `${ticket.id} (Lt.${floorOfApp(ticket.appKey)}) oleh ${opName}`);
           store.selectTicket(ticket.id);
           if (ticket.stage !== 'done' && coordinator.isUiActive()) {
             const ownerStage = ticket.stage === 'pm_clarify' ? 'intake_pm' : ticket.stage;
@@ -704,7 +912,8 @@ export function createApiHandler(opts = {}) {
         }
         const localPort = req.socket?.localPort || PORT;
         const baseUrl = `http://127.0.0.1:${localPort}`;
-        const out = await executor.startExecution(ticket, baseUrl, store);
+        const focusChecklist = Array.isArray(body.focusChecklist) ? body.focusChecklist : [];
+        const out = await executor.startExecution(ticket, baseUrl, store, { focusChecklist });
         return json(res, out.ok ? 200 : 400, { ...out, state: store.get() });
       }
 
@@ -740,6 +949,7 @@ export function createApiHandler(opts = {}) {
         if (!tk) {
           return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
         }
+        if (!checkFloorAccess(req, res, auth, floorOfApp(tk.appKey)).ok) return;
         if (tk.worktreeCleaned) {
           return json(res, 400, {
             ok: false,
@@ -775,6 +985,7 @@ export function createApiHandler(opts = {}) {
         if (!tk) {
           return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
         }
+        if (!checkFloorAccess(req, res, auth, floorOfApp(tk.appKey)).ok) return;
         if (tk.worktreeCleaned) {
           return json(res, 400, {
             ok: false,
@@ -817,29 +1028,42 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/execute/stop') {
         await readBody(req);
+        const runningId = executor.getStatus?.()?.runningTicketId;
+        const runningTk = runningId ? store.get().tickets.find((t) => t.id === runningId) : null;
+        if (runningTk && !checkFloorAccess(req, res, auth, floorOfApp(runningTk.appKey)).ok) return;
         return json(res, 200, { ok: true, execution: executor.stopExecution(), state: store.get() });
       }
 
       if (req.method === 'POST' && p === '/api/toggle-pm-reject') {
+        const activeTk = store.get().tickets.find((t) => t.id === store.get().activeTicketId);
+        if (activeTk && !checkFloorAccess(req, res, auth, floorOfApp(activeTk.appKey)).ok) return;
         return json(res, 200, { state: store.togglePmReject() });
       }
 
       if (req.method === 'POST' && p === '/api/tickets/db-adjusted') {
         const body = await readBody(req);
+        const activeTk = store.get().tickets.find((t) => t.id === store.get().activeTicketId);
+        if (activeTk && !checkFloorAccess(req, res, auth, floorOfApp(activeTk.appKey)).ok) return;
         return json(res, 200, { state: store.confirmDb(body.note) });
       }
 
       if (req.method === 'POST' && p === '/api/tickets/merge') {
         const body = await readBody(req);
+        const activeTk = store.get().tickets.find((t) => t.id === store.get().activeTicketId);
+        if (activeTk && !checkFloorAccess(req, res, auth, floorOfApp(activeTk.appKey)).ok) return;
         return json(res, 200, { state: store.mergeBranch(body.branch) });
       }
 
       if (req.method === 'POST' && p === '/api/toggle-bug') {
+        const activeTk = store.get().tickets.find((t) => t.id === store.get().activeTicketId);
+        if (activeTk && !checkFloorAccess(req, res, auth, floorOfApp(activeTk.appKey)).ok) return;
         return json(res, 200, { state: store.toggleNextBug() });
       }
 
       if (req.method === 'POST' && p === '/api/anomalies/audit') {
         const body = await readBody(req);
+        const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
+        if (!checkFloorAccess(req, res, auth, floorOfApp(appKey)).ok) return;
         const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
         if (!acct?.signedIn || aiStore.get().loginSession?.active) {
           return json(res, 400, {
@@ -848,7 +1072,6 @@ export function createApiHandler(opts = {}) {
             state: store.get(),
           });
         }
-        const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
         const anomKey = roleKeyForApp('anomali', appKey);
         if (coordinator.isUiActive() && coordinator.getPhases()[anomKey] !== 'ready') {
           await coordinator.waitForReady(anomKey, 6500);
@@ -860,6 +1083,7 @@ export function createApiHandler(opts = {}) {
       if (req.method === 'POST' && p === '/api/anomalies/clear') {
         const body = await readBody(req);
         const appKey = body.appKey === 'inventori' || body.appKey === 'akuntansi' ? body.appKey : undefined;
+        if (!checkFloorAccess(req, res, auth, appKey ? floorOfApp(appKey) : 'all').ok) return;
         return json(res, 200, { ok: true, state: store.clearAnomalies(appKey) });
       }
 
@@ -874,21 +1098,55 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/amora/sync') {
-        const sync = await syncAmoraTasks(process.env);
-        if (!sync.ok) return json(res, 200, { ...sync, state: store.get() });
-        const existingTitles = new Set(store.get().tickets.map((t) => `${t.pdam}:${t.title}`));
-        let imported = 0;
-        for (const tk of sync.tasks) {
-          if (!existingTitles.has(`${tk.pdam}:${tk.title}`)) {
-            store.addTicket(tk);
-            existingTitles.add(`${tk.pdam}:${tk.title}`);
-            imported++;
-          }
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const appKey = body.appKey === 'inventori' || body.appKey === 'akuntansi' ? body.appKey : undefined;
+        const result = await syncAndImportAmoraTasks(store, process.env, { appKey });
+        return json(res, 200, { ...result, state: store.get() });
+      }
+
+      if (req.method === 'POST' && p === '/api/connections/test') {
+        reloadMcpEnv(rootDir);
+        const [mcpRes, amoraRes] = await Promise.all([
+          testMcpConnections(process.env),
+          testAmoraConnection(process.env),
+        ]);
+        let skillsOk = true;
+        let skillsSummary = skillsStore.getSummary();
+        let skillsMsg = '';
+        try {
+          const allSkills = skillsStore.list();
+          skillsSummary = skillsStore.getSummary();
+          const enabledCount = allSkills.filter((s) => s.enabled).length;
+          skillsMsg = `${enabledCount} aktif dari ${allSkills.length} skill (skills/)`;
+        } catch (err) {
+          skillsOk = false;
+          skillsMsg = err instanceof Error ? err.message : 'Folder skills gagal dibaca';
         }
-        return json(res, 200, { ok: true, imported, totalFetched: sync.tasks.length, state: store.get() });
+        const testedAt = `${getClockPartsInZone(new Date(), getAuditTimezone()).hm} WIB`;
+        const allOk =
+          mcpRes.inventori.ok &&
+          mcpRes.akuntansi.ok &&
+          amoraRes.ok &&
+          skillsOk;
+        return json(res, 200, {
+          ok: true,
+          allOk,
+          testedAt,
+          mcpInventori: mcpRes.inventori,
+          mcpAkuntansi: mcpRes.akuntansi,
+          amora: amoraRes,
+          skills: {
+            ok: skillsOk,
+            count: skillsSummary.count ?? 0,
+            activeCount: skillsSummary.activeCount ?? 0,
+            message: skillsMsg,
+          },
+        });
       }
 
       if (req.method === 'POST' && p === '/api/reset') {
+        if (!checkFloorAccess(req, res, auth, 'all').ok) return;
         const execState = executor.resetExecution?.() ?? executor.getStatus?.() ?? null;
         const uniqueRepos = [...new Set(APP_CATALOG.map((a) => resolveAppRepoPath(a)).filter(Boolean))];
         await Promise.all(uniqueRepos.map((rp) => cleanupTicketWorktrees(rp).catch(() => undefined)));
@@ -906,21 +1164,208 @@ export function createWorkerServer(opts = {}) {
   return http.createServer(createApiHandler(opts));
 }
 
-export function startAuditScheduler(targetStore = defaultStore, coord = defaultCoordinator) {
-  let lastAuditDay = '';
-  return setInterval(async () => {
-    const now = new Date();
-    const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const target = process.env.AUDIT_DAILY_TIME || '09:00';
-    if (hm === target && lastAuditDay !== day) {
-      lastAuditDay = day;
-      const acct = await defaultAiStore.getAccountStatus?.(false).catch(() => null);
-      if (!acct?.signedIn || defaultAiStore.get().loginSession?.active) return;
-      if (coord.isUiActive()) await coord.waitForReady('anomali', 6500);
-      executeAudit(targetStore).catch((err) => console.error('[Audit 09:00 gagal]', err));
+export function createAuditSchedulerRunner(targetStore = defaultStore, coord = defaultCoordinator, opts = {}) {
+  const aiStore = opts.aiStore ?? defaultAiStore;
+  const db = opts.db === undefined ? defaultDb : opts.db;
+  const auditFn = opts.auditFn ?? executeAudit;
+  const cooldownMs = opts.cooldownMs ?? 5 * 60_000;
+  let lastAuditDay = db?.getJson?.('audit_scheduler_meta', null)?.lastAuditDay || '';
+  let lastAttemptMs = 0;
+  let inFlight = false;
+
+  return async (now = new Date()) => {
+    if (inFlight) return { ran: false, reason: 'in_flight' };
+    const tz = (opts.timeZone || getAuditTimezone()).trim() || 'Asia/Jakarta';
+    const clock = getClockPartsInZone(now, tz);
+    const targetMinutes = parseTargetMinutes(opts.targetTime || process.env.AUDIT_DAILY_TIME || '09:00');
+    if (clock.minutesOfDay < targetMinutes) return { ran: false, reason: 'before_target' };
+
+    const persistedDay = db?.getJson?.('audit_scheduler_meta', null)?.lastAuditDay || '';
+    if (lastAuditDay === clock.dayKey || persistedDay === clock.dayKey) {
+      lastAuditDay = clock.dayKey;
+      return { ran: false, reason: 'already_ran_today' };
     }
+    const existingToday = (targetStore.get()?.anomalies || []).some((a) => a.reportedDate === clock.indoDate);
+    if (existingToday && !opts.ignoreExistingState) {
+      lastAuditDay = clock.dayKey;
+      db?.setJson?.('audit_scheduler_meta', {
+        lastAuditDay: clock.dayKey,
+        reportedAt: clock.hm,
+        syncedFromState: true,
+        updatedAt: new Date().toISOString(),
+      });
+      return { ran: false, reason: 'already_audited_today' };
+    }
+
+    const nowMs = now.getTime();
+    if (lastAttemptMs > 0 && nowMs - lastAttemptMs < cooldownMs) {
+      return { ran: false, reason: 'retry_cooldown' };
+    }
+
+    inFlight = true;
+    lastAttemptMs = nowMs;
+    try {
+      const acct = await aiStore.getAccountStatus?.(false).catch(() => null);
+      if (acct && (!acct.signedIn || aiStore.get?.().loginSession?.active)) {
+        return { ran: false, reason: 'account_locked' };
+      }
+      if (coord?.isUiActive?.()) await coord.waitForReady('anomali', 6500);
+      const res = await auditFn(targetStore, 'inventori');
+      if (res?.mode === 'mcp_live') {
+        const mcpStatus = getMcpConfigStatus(process.env);
+        if (mcpStatus.akuntansi?.configured) {
+          await auditFn(targetStore, 'akuntansi').catch((err) => console.error('[Audit 09:00 akuntansi gagal]', err));
+        }
+        lastAuditDay = clock.dayKey;
+        db?.setJson?.('audit_scheduler_meta', {
+          lastAuditDay: clock.dayKey,
+          reportedAt: clock.hm,
+          updatedAt: new Date().toISOString(),
+        });
+        console.log(`[Audit Otomatis ${clock.hm} WIB] Selesai untuk ${clock.dayKey}`);
+        return { ran: true, dayKey: clock.dayKey, hm: clock.hm };
+      }
+      return { ran: false, reason: 'audit_failed', error: res?.mcp?.error || 'unknown' };
+    } catch (err) {
+      console.error('[Audit 09:00 gagal]', err);
+      return { ran: false, reason: 'exception', error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
+export function startAuditScheduler(targetStore = defaultStore, coord = defaultCoordinator, opts = {}) {
+  const runIfDue = createAuditSchedulerRunner(targetStore, coord, opts);
+  const bootTimer = setTimeout(() => {
+    runIfDue().catch((err) => console.error('[Audit catch-up gagal]', err));
+  }, 3000);
+  bootTimer.unref?.();
+  return setInterval(() => {
+    runIfDue().catch((err) => console.error('[Audit 09:00 gagal]', err));
   }, 30_000);
+}
+
+export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = process.env, opts = {}) {
+  const syncFn = opts.syncFn ?? syncAmoraTasks;
+  const sync = await syncFn(env, { appKey: opts.appKey });
+  if (!sync?.ok) {
+    return { ...sync, ok: Boolean(sync?.ok), imported: 0, removed: 0, totalFetched: 0, newTickets: [], removedIds: [] };
+  }
+
+  let curTickets = targetStore.get().tickets || [];
+  let removedIds = [];
+  if (sync.querySource === 'vw_tasks' || opts.findDeletedFn) {
+    const runningId = defaultExecutor?.getStatus?.()?.runningTicketId || null;
+    const tracked = curTickets.filter(
+      (t) =>
+        t.externalId &&
+        /^\d+$/.test(String(t.externalId).trim()) &&
+        t.id !== runningId &&
+        (!opts.appKey || t.appKey === opts.appKey),
+    );
+    if (tracked.length > 0) {
+      const checkDeleted = opts.findDeletedFn ?? findDeletedAmoraTaskIds;
+      const deletedExtIds = await checkDeleted(
+        env,
+        tracked.map((t) => String(t.externalId).trim()),
+      );
+      if (deletedExtIds.length > 0 && typeof targetStore.removeTickets === 'function') {
+        const deletedSet = new Set(deletedExtIds.map((x) => String(x).trim()));
+        const toRemoveIds = tracked.filter((t) => deletedSet.has(String(t.externalId).trim())).map((t) => t.id);
+        if (toRemoveIds.length > 0) {
+          targetStore.removeTickets(toRemoveIds);
+          removedIds = toRemoveIds;
+          curTickets = targetStore.get().tickets || [];
+        }
+      }
+    }
+  }
+
+  const existingByExternal = new Map(
+    curTickets.filter((t) => t.externalId).map((t) => [`${t.appKey}:${t.externalId}`, t]),
+  );
+  let updated = 0;
+  for (const tk of sync.tasks || []) {
+    if (!tk.externalId) continue;
+    const existing = existingByExternal.get(`${tk.appKey}:${tk.externalId}`);
+    if (existing && typeof targetStore.syncTicketChecklist === 'function') {
+      const syncOut = targetStore.syncTicketChecklist(existing.id, tk.checklist || [], tk.description, tk.attachments || []);
+      if (syncOut?.changed) updated++;
+    }
+  }
+  if (updated > 0) curTickets = targetStore.get().tickets || [];
+
+  const existingTitles = new Set(curTickets.map((t) => `${t.pdam}:${t.appKey}:${t.title}`));
+  const existingExternal = new Set(
+    curTickets.filter((t) => t.externalId).map((t) => `${t.appKey}:${t.externalId}`),
+  );
+  const newTickets = [];
+  for (const tk of sync.tasks || []) {
+    const titleKey = `${tk.pdam}:${tk.appKey}:${tk.title}`;
+    const extKey = tk.externalId ? `${tk.appKey}:${tk.externalId}` : null;
+    if (!existingTitles.has(titleKey) && (!extKey || !existingExternal.has(extKey))) {
+      targetStore.addTicket(tk);
+      existingTitles.add(titleKey);
+      if (extKey) existingExternal.add(extKey);
+      newTickets.push(tk);
+    }
+  }
+  return {
+    ok: true,
+    mode: sync.mode || 'rest',
+    querySource: sync.querySource,
+    imported: newTickets.length,
+    updated,
+    removed: removedIds.length,
+    totalFetched: (sync.tasks || []).length,
+    newTickets,
+    removedIds,
+  };
+}
+
+export function createAmoraSyncRunner(targetStore = defaultStore, opts = {}) {
+  let inFlight = false;
+  return async () => {
+    if (inFlight) return { ran: false, reason: 'in_flight' };
+    inFlight = true;
+    try {
+      const env = opts.env || process.env;
+      if (!opts.env && opts.reloadEnv !== false) reloadMcpEnv(rootDir);
+      if (!getAmoraStatus(env).configured) return { ran: false, reason: 'not_configured' };
+      const res = await syncAndImportAmoraTasks(targetStore, env, opts);
+      if (res.imported > 0) {
+        const labels = res.newTickets.map((t) => `${t.appKey}#${t.externalId || '-'}`).join(', ');
+        console.log(`[Amora Auto-Sync] ${res.imported} task baru masuk otomatis (${labels})`);
+      }
+      if (res.updated > 0) {
+        console.log(`[Amora Auto-Sync] ${res.updated} checklist task Amora diperbarui`);
+      }
+      if (res.removed > 0) {
+        console.log(`[Amora Auto-Sync] ${res.removed} task dihapus dari Mission Board (${res.removedIds.join(', ')})`);
+      }
+      return { ran: true, ...res };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Amora Auto-Sync gagal]', msg);
+      return { ran: false, reason: 'exception', error: msg };
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
+export function startAmoraSyncScheduler(targetStore = defaultStore, opts = {}) {
+  const runSync = createAmoraSyncRunner(targetStore, opts);
+  const rawMs = Number(process.env.AMORA_SYNC_INTERVAL_MS || opts.intervalMs || 10_000);
+  const intervalMs = Number.isFinite(rawMs) && rawMs >= 5_000 ? rawMs : 10_000;
+  const bootTimer = setTimeout(() => {
+    runSync().catch((err) => console.error('[Amora Auto-Sync awal gagal]', err));
+  }, 2000);
+  bootTimer.unref?.();
+  return setInterval(() => {
+    runSync().catch((err) => console.error('[Amora Auto-Sync gagal]', err));
+  }, intervalMs);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -931,4 +1376,5 @@ if (isMain) {
   });
   defaultExecutor.startOrphanSweep?.();
   startAuditScheduler(defaultStore, defaultCoordinator);
+  startAmoraSyncScheduler(defaultStore);
 }

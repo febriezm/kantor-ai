@@ -14,12 +14,16 @@ function readRawBody(req) {
 export function auroraApiPlugin() {
   let loaded = null;
   let schedulerTimer = null;
+  let amoraSyncTimer = null;
 
   const ensureInProcessHandler = (server) => {
     if (!loaded) {
       loaded = server.ssrLoadModule('/server/index.mjs').then((mod) => {
         if (!schedulerTimer && typeof mod.startAuditScheduler === 'function') {
           schedulerTimer = mod.startAuditScheduler();
+        }
+        if (!amoraSyncTimer && typeof mod.startAmoraSyncScheduler === 'function') {
+          amoraSyncTimer = mod.startAmoraSyncScheduler();
         }
         return { handler: mod.createApiHandler() };
       });
@@ -32,6 +36,10 @@ export function auroraApiPlugin() {
     if (schedulerTimer) {
       clearInterval(schedulerTimer);
       schedulerTimer = null;
+    }
+    if (amoraSyncTimer) {
+      clearInterval(amoraSyncTimer);
+      amoraSyncTimer = null;
     }
   };
 

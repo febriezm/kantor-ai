@@ -1,0 +1,256 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import mammoth from 'mammoth';
+import { extractText } from 'unpdf';
+import * as XLSX from 'xlsx';
+
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_TEXT_PER_FILE = 4500;
+const MAX_TOTAL_TEXT = 12000;
+
+const TEXT_EXTS = new Set([
+  '.txt', '.md', '.csv', '.tsv', '.json', '.sql', '.xml', '.html', '.htm',
+  '.php', '.volt', '.js', '.ts', '.jsx', '.tsx', '.css', '.yml', '.yaml', '.log',
+]);
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg']);
+const EXCEL_EXTS = new Set(['.xlsx', '.xls', '.xlsm', '.xlsb', '.ods']);
+
+export function sanitizeFileName(rawName, fallback = 'lampiran') {
+  const base = path.basename(String(rawName || fallback)).replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim();
+  return base.slice(0, 140) || fallback;
+}
+
+export function resolveAttachmentsDir(rootDir) {
+  return path.join(rootDir, 'server', 'attachments');
+}
+
+/** Simpan file lampiran unggahan dari form `+ Buat Task` ke folder `server/attachments/uploads/`. */
+export function saveUploadedAttachments(rootDir, files = []) {
+  const uploadDir = path.join(resolveAttachmentsDir(rootDir), 'uploads');
+  fs.mkdirSync(uploadDir, { recursive: true });
+  const saved = [];
+  for (const item of Array.isArray(files) ? files.slice(0, 8) : []) {
+    const rawB64 = String(item?.dataBase64 || '').replace(/^data:[^;]+;base64,/i, '').trim();
+    if (!rawB64) continue;
+    const buf = Buffer.from(rawB64, 'base64');
+    if (buf.length === 0) continue;
+    if (buf.length > MAX_UPLOAD_BYTES) {
+      throw new Error(`Ukuran file "${item?.name || 'lampiran'}" melebihi batas 15 MB.`);
+    }
+    const cleanName = sanitizeFileName(item?.name, 'lampiran.bin');
+    const id = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const storedName = `${id}-${cleanName}`;
+    const absPath = path.join(uploadDir, storedName);
+    fs.writeFileSync(absPath, buf);
+    saved.push({
+      id,
+      name: cleanName,
+      localPath: path.relative(rootDir, absPath).replace(/\\/g, '/'),
+      mimeType: String(item?.mimeType || '').trim() || undefined,
+      size: buf.length,
+      source: 'manual_upload',
+    });
+  }
+  return saved;
+}
+
+function truncateClean(text, limit = MAX_TEXT_PER_FILE) {
+  const clean = String(text || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!clean) return '';
+  if (clean.length <= limit) return clean;
+  return `${clean.slice(0, limit)}\n...(terpotong, baca file lokal untuk isi lengkap)`;
+}
+
+/** Ekstrak teks/struktur isi dari PDF, Word (.docx), Excel (.xlsx/.xls), teks/CSV, atau gambar. */
+export async function extractAttachmentText(buffer, fileName = '', mimeType = '') {
+  const ext = path.extname(String(fileName || '')).toLowerCase();
+  const mime = String(mimeType || '').toLowerCase();
+
+  if (ext === '.pdf' || mime.includes('pdf')) {
+    const out = await extractText(new Uint8Array(buffer), { mergePages: true });
+    const text = truncateClean(Array.isArray(out?.text) ? out.text.join('\n') : out?.text || '');
+    return {
+      kind: 'pdf',
+      pages: out?.totalPages,
+      text: text || '(PDF tidak memiliki layer teks — kemungkinan hasil scan; baca file lokal secara visual jika perlu.)',
+    };
+  }
+
+  if (ext === '.docx' || mime.includes('wordprocessingml')) {
+    const res = await mammoth.extractRawText({ buffer });
+    return {
+      kind: 'word',
+      text: truncateClean(res?.value || '') || '(Dokumen Word kosong.)',
+    };
+  }
+
+  if (EXCEL_EXTS.has(ext) || mime.includes('spreadsheetml') || mime.includes('ms-excel')) {
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    const parts = [];
+    for (const sheetName of (wb.SheetNames || []).slice(0, 6)) {
+      const sheet = wb.Sheets[sheetName];
+      if (!sheet) continue;
+      const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false });
+      const rows = csv.split(/\r?\n/).filter((l) => l.replace(/,/g, '').trim().length > 0);
+      if (rows.length > 0) {
+        parts.push(`[Sheet: ${sheetName} (${rows.length} baris)]\n${rows.slice(0, 80).join('\n')}`);
+      }
+    }
+    return {
+      kind: 'excel',
+      sheets: wb.SheetNames || [],
+      text: truncateClean(parts.join('\n\n')) || '(Workbook Excel kosong.)',
+    };
+  }
+
+  if (TEXT_EXTS.has(ext) || mime.startsWith('text/') || mime.includes('json') || mime.includes('xml')) {
+    return {
+      kind: 'text',
+      text: truncateClean(buffer.toString('utf8')) || '(File teks kosong.)',
+    };
+  }
+
+  if (IMAGE_EXTS.has(ext) || mime.startsWith('image/')) {
+    return {
+      kind: 'image',
+      text: `(File gambar ${ext || mime}; baca langsung path file lokal untuk melihat layout/visual contoh laporan.)`,
+    };
+  }
+
+  if (ext === '.doc') {
+    return {
+      kind: 'word_legacy',
+      text: '(Format Word lama .doc biner; ekstrak otomatis hanya mendukung .docx, coba baca path lokal jika diperlukan.)',
+    };
+  }
+
+  return {
+    kind: 'binary',
+    text: `(File biner ${ext || mime || 'tidak dikenal'}, ${Math.max(1, Math.round(buffer.length / 1024))} KB.)`,
+  };
+}
+
+function resolveSafeLocalPath(rootDir, rawLocalPath) {
+  if (!rawLocalPath) return null;
+  const candidate = path.isAbsolute(rawLocalPath) ? rawLocalPath : path.resolve(rootDir, rawLocalPath);
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+  return null;
+}
+
+/** Unduh (jika URL Amora) + ekstrak isi lampiran task untuk disisipkan ke prompt agen AI. */
+export async function prepareTaskAttachmentsContext(attachments, rootDir, ticketId = 'task', opts = {}) {
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    return { items: [], promptLines: [] };
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+  const safeTicket = sanitizeFileName(ticketId, 'task');
+  const cacheDir = path.join(resolveAttachmentsDir(rootDir), 'cache', safeTicket);
+  const items = [];
+  let remainingBudget = MAX_TOTAL_TEXT;
+
+  for (let i = 0; i < attachments.length; i++) {
+    const raw = attachments[i];
+    const att =
+      typeof raw === 'string'
+        ? /^https?:\/\//i.test(raw.trim())
+          ? { name: path.basename(raw.trim().split('?')[0]) || `lampiran-${i + 1}`, url: raw.trim(), source: 'amora' }
+          : { name: path.basename(raw.trim()) || raw.trim(), localPath: raw.trim(), source: 'manual' }
+        : {
+            id: raw?.id,
+            name: String(raw?.name || `lampiran-${i + 1}`).trim(),
+            url: raw?.url ? String(raw.url).trim() : undefined,
+            localPath: raw?.localPath ? String(raw.localPath).trim() : undefined,
+            mimeType: raw?.mimeType ? String(raw.mimeType).trim() : undefined,
+            size: typeof raw?.size === 'number' ? raw.size : undefined,
+            source: raw?.source,
+          };
+
+    let absFile = resolveSafeLocalPath(rootDir, att.localPath);
+    let downloadError = null;
+    let detectedMime = att.mimeType || '';
+
+    if (!absFile && att.url) {
+      try {
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const cleanName = sanitizeFileName(att.name, `lampiran-${i + 1}`);
+        const cachedPath = path.join(cacheDir, `${att.id ? `${sanitizeFileName(att.id)}-` : ''}${cleanName}`);
+        if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 0) {
+          absFile = cachedPath;
+        } else {
+          const headers = {};
+          const token = String(opts.amoraApiToken || process.env.AMORA_API_TOKEN || '').trim();
+          const baseApi = String(opts.amoraBaseUrl || process.env.AMORA_BASE_URL || '').trim();
+          if (token && (!baseApi || att.url.startsWith(baseApi))) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15_000);
+          try {
+            const res = await fetchFn(att.url, { headers, signal: controller.signal });
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+            detectedMime = res.headers.get('content-type') || detectedMime;
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length > MAX_DOWNLOAD_BYTES) {
+              throw new Error(`Ukuran unduhan melebihi 20 MB (${Math.round(buf.length / (1024 * 1024))} MB)`);
+            }
+            fs.writeFileSync(cachedPath, buf);
+            absFile = cachedPath;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      } catch (err) {
+        downloadError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (absFile) {
+      try {
+        const buf = fs.readFileSync(absFile);
+        const extracted = await extractAttachmentText(buf, att.name || absFile, detectedMime);
+        const clipped = remainingBudget > 200 ? truncateClean(extracted.text, Math.min(MAX_TEXT_PER_FILE, remainingBudget)) : '';
+        remainingBudget = Math.max(0, remainingBudget - clipped.length);
+        items.push({
+          ...att,
+          absPath: absFile,
+          status: 'ok',
+          kind: extracted.kind,
+          extractedText: clipped,
+        });
+      } catch (err) {
+        items.push({
+          ...att,
+          absPath: absFile,
+          status: 'read_error',
+          extractedText: `(Gagal mengekstrak teks: ${err instanceof Error ? err.message : String(err)}. Silakan baca path file langsung jika memungkinkan.)`,
+        });
+      }
+    } else {
+      items.push({
+        ...att,
+        status: downloadError ? 'download_error' : 'name_only',
+        extractedText: downloadError
+          ? `(Gagal mengunduh lampiran dari ${att.url}: ${downloadError})`
+          : `(Hanya nama file "${att.name}" tanpa konten file terunggah.)`,
+      });
+    }
+  }
+
+  const promptLines = [
+    `LAMPIRAN FILE TASK (REFERENSI / CONTOH FORMAT LAPORAN / DOKUMEN PENDUKUNG):`,
+    ...items.flatMap((it, idx) => {
+      const head = `${idx + 1}. File: "${it.name}"${it.kind ? ` [${it.kind.toUpperCase()}]` : ''}${it.absPath ? ` | Path lokal: "${it.absPath}"` : it.url ? ` | URL: ${it.url}` : ''}`;
+      return [
+        head,
+        ...(it.extractedText ? ['```', it.extractedText, '```'] : []),
+      ];
+    }),
+  ];
+
+  return { items, promptLines };
+}

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import AutoNotice from './AutoNotice';
+import { useConfirm } from './ConfirmDialog';
 import { APP_CATALOG } from './workflow';
 
 export interface CustomSkillItem {
@@ -65,6 +66,7 @@ export default function SkillsTab({
   onToggleSkill,
   onDeleteSkill,
 }: Props) {
+  const confirm = useConfirm();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -78,7 +80,6 @@ export default function SkillsTab({
   const [enabledDraft, setEnabledDraft] = useState(true);
   const [fastDraft, setFastDraft] = useState(false);
   const [contentDraft, setContentDraft] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const activeCount = skills.filter((s) => s.enabled).length;
 
@@ -337,33 +338,22 @@ export default function SkillsTab({
                   <button type="button" disabled={!workerOnline || busy} onClick={() => openEdit(sk)}>
                     Edit
                   </button>
-                  {confirmDeleteId === sk.id ? (
-                    <>
-                      <button
-                        type="button"
-                        className="warn"
-                        disabled={!workerOnline || busy}
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          onDeleteSkill(sk.id);
-                        }}
-                      >
-                        Yakin Hapus
-                      </button>
-                      <button type="button" onClick={() => setConfirmDeleteId(null)}>
-                        Batal
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="warn"
-                      disabled={!workerOnline || busy}
-                      onClick={() => setConfirmDeleteId(sk.id)}
-                    >
-                      Hapus
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="warn"
+                    disabled={!workerOnline || busy}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: `Hapus Skill "${sk.name}"?`,
+                        message: `File skill ${sk.file} akan dihapus permanen dan tidak lagi digunakan oleh agen.`,
+                        confirmLabel: 'Ya, Hapus Skill',
+                      });
+                      if (!ok) return;
+                      onDeleteSkill(sk.id);
+                    }}
+                  >
+                    Hapus
+                  </button>
                 </div>
               </div>
             );

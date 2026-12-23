@@ -7,11 +7,14 @@ import {
   confirmDbAdjusted,
   createInitialSimState,
   createTicket,
+  deleteManualTicket,
   formatIndoDateShort,
   markNextPmReject,
   markNextQaFail,
   markTicketWorktreeCleaned,
   mergeTicketBranch,
+  removeDeletedAmoraTickets,
+  syncTicketChecklist,
   triggerAnomaliReport,
 } from '../src/workflow.ts';
 
@@ -106,6 +109,17 @@ export function createWorkflowStore(rootDir, optsOrFile) {
       save(mergeTicketBranch(state, branch === 'production' ? 'production' : 'development', hmNow(), ticketId, fallbackBranch)),
     markWorktreeCleaned: (ticketId, cleaned = true) =>
       save(markTicketWorktreeCleaned(state, ticketId, hmNow(), cleaned)),
+    removeTickets: (ids) => save(removeDeletedAmoraTickets(state, ids, hmNow())),
+    deleteManualTicket: (ticketId) => {
+      const out = deleteManualTicket(state, ticketId, hmNow());
+      if (out.deleted) save(out.state);
+      return out;
+    },
+    syncTicketChecklist: (ticketId, checklist, description, attachments) => {
+      const out = syncTicketChecklist(state, ticketId, checklist, description, attachments);
+      if (out.changed) save(out.state);
+      return out;
+    },
     toggleNextBug: () => {
       const cur = state.tickets.find((x) => x.id === state.activeTicketId);
       return save(markNextQaFail({ ...state, enabled: true }, !(cur?.forceQaFail)));
