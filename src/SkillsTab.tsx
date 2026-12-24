@@ -176,7 +176,7 @@ export default function SkillsTab({
             📥 Import .md
           </button>
           <button type="button" disabled={!workerOnline || busy} onClick={onRefresh} title="Muat ulang daftar skill">
-            ↻
+            ↻ Muat Ulang
           </button>
           <input
             ref={fileInputRef}

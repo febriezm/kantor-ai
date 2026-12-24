@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { findApp, getClockPartsInZone } from '../src/workflow.ts';
 import { syncTicketProgressToAmora } from './amora.mjs';
 import { prepareTaskAttachmentsContext } from './attachments.mjs';
+import { resolveEmailConfig, sendTaskCompletedEmails } from './mailer.mjs';
 import {
   commitTicketBranch,
   discoverCandidateModuleFiles,
@@ -1368,7 +1369,8 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
               .catch(() => undefined);
           }
           if (curTicket?.stage === 'done') {
-            const featureBranch = curTicket.devBranch || branchSlug;
+            const finalTicket = store?.get().tickets.find((t) => t.id === curTicket.id) ?? curTicket;
+            const featureBranch = finalTicket.devBranch || branchSlug;
             const autoPush = !['0', 'false', 'off', 'no'].includes(
               String(process.env.GIT_AUTO_PUSH ?? 'true').trim().toLowerCase(),
             );
@@ -1381,23 +1383,48 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
               if (safetyCommit?.committed) {
                 appendRunLog(`📌 Commit otomatis "${runCommitMessage}" pada ${featureBranch} (${safetyCommit.commitHash || '-'}).`);
               }
+              let pushedOk = false;
               if (autoPush && resolvedRepoPath && featureBranch) {
                 const pushRes = await pushBranchToOrigin(resolvedRepoPath, featureBranch, {
                   db: opts.db,
                   floor: app.floor,
-                  appKey: curTicket.appKey,
+                  appKey: finalTicket.appKey,
                 }).catch(() => null);
                 if (pushRes?.pushed) {
+                  pushedOk = true;
                   pushFeed(
                     '🚀',
-                    `Branch Di-push (${curTicket.id})`,
+                    `Branch Di-push (${finalTicket.id})`,
                     `Branch ${featureBranch} dikirim ke origin/${featureBranch}. Siap Anda merge manual ke development → production.`,
                     'success',
                   );
                   appendRunLog(`🚀 Auto-push branch ${featureBranch} ke origin selesai.`);
                 } else if (pushRes?.error) {
-                  pushFeed('⚠', `Branch Siap Push (${curTicket.id})`, pushRes.error, 'warn');
+                  pushFeed('⚠', `Branch Siap Push (${finalTicket.id})`, pushRes.error, 'warn');
                   appendRunLog(`⚠ Auto-push ${featureBranch} dilewati: ${pushRes.error}`);
+                }
+              }
+              if (!hasMoreChecklist) {
+                const mailCfg = resolveEmailConfig(process.env, { db: opts.db });
+                if (opts.sendTaskCompletedFn || mailCfg.configured) {
+                  const mailOut = await (opts.sendTaskCompletedFn ?? sendTaskCompletedEmails)({
+                    env: process.env,
+                    db: opts.db,
+                    ticket: finalTicket,
+                    trigger: 'ai_execution',
+                    durationSec: durSec,
+                    featureBranch,
+                    branchPushed: pushedOk,
+                    transportFactory: opts.emailTransportFactory,
+                  }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+                  if (mailOut?.ok) {
+                    const sentTo = (mailOut.deliveries || []).flatMap((d) => d.to || []).join(', ');
+                    pushFeed('✉', `Email Task Selesai (${finalTicket.id})`, `Notifikasi dikirim ke ${sentTo}.`, 'success');
+                    appendRunLog(`✉ Email notifikasi task selesai dikirim ke ${sentTo}.`);
+                  } else if (mailOut && !mailOut.skipped) {
+                    pushFeed('⚠', `Email Task (${finalTicket.id})`, mailOut.error || 'Gagal mengirim email task selesai.', 'warn');
+                    appendRunLog(`⚠ Email task selesai gagal: ${mailOut.error || 'tidak diketahui'}`);
+                  }
                 }
               }
             })();

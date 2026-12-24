@@ -3,7 +3,7 @@ import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
 import type { ConnectionTestResult, FloorAccessState, IntegrationStatus, KnowledgeDoc } from './SimPanel';
 import SkillsTab, { type CustomSkillItem, type SkillFormPayload } from './SkillsTab';
-import { APP_CATALOG, formatIndoDateInput, formatJakartaTime } from './workflow';
+import { APP_CATALOG, formatIndoDateInput, formatJakartaDateTime, formatJakartaTime } from './workflow';
 
 export interface AiModelOption {
   id: string;
@@ -131,6 +131,7 @@ interface Props {
   onClearNotice?: () => void;
   workerOnline?: boolean;
   activeFloor?: 1 | 2 | 'all';
+  onFloorChange?: (floor: 1 | 2 | 'all') => void;
   floorAccess?: FloorAccessState | null;
   onUnlockFloor?: (floor: number, key: string, operator?: string) => Promise<{ ok: boolean; error?: string }>;
   onLockFloor?: (floor: number | 'all') => Promise<void> | void;
@@ -144,6 +145,20 @@ interface Props {
     floor: 1 | 2,
     payload: { username: string; token: string; clear?: boolean },
   ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
+  onSaveEmailConfig?: (payload: {
+    enabled?: boolean;
+    host?: string;
+    port?: number;
+    secure?: boolean;
+    user?: string;
+    pass?: string;
+    from?: string;
+    toGlobal?: string;
+    toFloor1?: string;
+    toFloor2?: string;
+    clearPass?: boolean;
+  }) => Promise<{ ok: boolean; verified?: boolean; verifyError?: string; message?: string }>;
+  onSendAnomalyEmailNow?: () => Promise<{ ok: boolean; message?: string }>;
   skills?: CustomSkillItem[];
   skillsBusy?: boolean;
   skillsNotice?: string | null;
@@ -224,6 +239,7 @@ export default function AiSettingCard({
   onClearNotice,
   workerOnline = false,
   activeFloor = 1,
+  onFloorChange,
   floorAccess = null,
   onUnlockFloor,
   onLockFloor,
@@ -234,6 +250,8 @@ export default function AiSettingCard({
   onTestConnections,
   onSaveAmoraToken,
   onSaveGitCredentials,
+  onSaveEmailConfig,
+  onSendAnomalyEmailNow,
   skills = [],
   skillsBusy = false,
   skillsNotice = null,
@@ -271,6 +289,20 @@ export default function AiSettingCard({
   const [gitUserDrafts, setGitUserDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [gitTokenDrafts, setGitTokenDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [gitBusyFloor, setGitBusyFloor] = useState<1 | 2 | null>(null);
+  const [emailEnabledDraft, setEmailEnabledDraft] = useState(true);
+  const [smtpHostDraft, setSmtpHostDraft] = useState('');
+  const [smtpPortDraft, setSmtpPortDraft] = useState('587');
+  const [smtpSecureDraft, setSmtpSecureDraft] = useState(false);
+  const [smtpUserDraft, setSmtpUserDraft] = useState('');
+  const [smtpPassDraft, setSmtpPassDraft] = useState('');
+  const [smtpFromDraft, setSmtpFromDraft] = useState('');
+  const [emailGlobalDraft, setEmailGlobalDraft] = useState('');
+  const [emailFloor1Draft, setEmailFloor1Draft] = useState('');
+  const [emailFloor2Draft, setEmailFloor2Draft] = useState('');
+  const [showSmtpPass, setShowSmtpPass] = useState(false);
+  const [emailBusy, setEmailBusy] = useState<'save' | 'send' | 'f1' | 'f2' | null>(null);
+  const [emailLocalNotice, setEmailLocalNotice] = useState<string | null>(null);
+  const emailSyncStampRef = useRef<string>('');
   const [fkInputs, setFkInputs] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [fkBusy, setFkBusy] = useState<1 | 2 | null>(null);
   const [fkErr, setFkErr] = useState<Record<1 | 2, string | null>>({ 1: null, 2: null });
@@ -282,6 +314,23 @@ export default function AiSettingCard({
   const todayDate = ai?.today || ai?.daily?.date || '';
   const availableDates = ai?.availableDates && ai.availableDates.length > 0 ? ai.availableDates : todayDate ? [todayDate] : [];
   const viewDate = selectedDate && availableDates.includes(selectedDate) ? selectedDate : todayDate;
+
+  useEffect(() => {
+    const em = integrations?.email;
+    if (!em) return;
+    const stamp = `${em.updatedAt || ''}|${em.host}|${em.port}|${em.user}|${em.from}|${em.toGlobalText}|${em.toFloor1Text}|${em.toFloor2Text}|${em.enabled}`;
+    if (emailSyncStampRef.current === stamp) return;
+    emailSyncStampRef.current = stamp;
+    setEmailEnabledDraft(em.enabled !== false);
+    setSmtpHostDraft(em.host || '');
+    setSmtpPortDraft(String(em.port || 587));
+    setSmtpSecureDraft(Boolean(em.secure));
+    setSmtpUserDraft(em.user || '');
+    setSmtpFromDraft(em.from && em.from !== 'kantor-ai@localhost' ? em.from : '');
+    setEmailGlobalDraft(em.toGlobalText || '');
+    setEmailFloor1Draft(em.toFloor1Text || '');
+    setEmailFloor2Draft(em.toFloor2Text || '');
+  }, [integrations?.email]);
 
   useEffect(() => {
     if (ai?.tokenBudget && !budgetEditing.current) {
@@ -297,6 +346,15 @@ export default function AiSettingCard({
   }, [open]);
 
   const loginSession = ai?.loginSession;
+
+  useEffect(() => {
+    if (!open || !onClose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   useEffect(() => {
     const url = open && loginSession?.active ? loginSession.authUrl : null;
@@ -364,49 +422,89 @@ export default function AiSettingCard({
   const floorApps = activeFloor === 'all' ? APP_CATALOG : APP_CATALOG.filter((a) => a.floor === activeFloor);
 
   return (
-    <section className={`ko-sim ko-sim-panel ko-ai-card${tab === 'knowledge' || tab === 'koneksi' ? ' is-knowledge' : ''}`} aria-label="Setting">
-      <div className="ko-sim-head">
-        <div>
-          <b>Setting</b>
-          <small>
-            <span className="ko-ai-live-dot" aria-hidden="true" style={!isAccountReady ? { background: '#f87171', boxShadow: 'none', animation: 'none' } : undefined} />
-            {isAccountReady ? `Realtime · ${fmtSyncedAgo(ai?.quotaUpdatedAt ?? null, nowTick)}` : 'Belum Login / Terkunci'}
-          </small>
-        </div>
-        <div className="ko-sim-head-acts">
-          {tab === 'ai' && (
-            <button type="button" disabled={busy || !isAccountReady} onClick={onRefreshQuota} title="Sinkronkan akun, model & kuota sekarang">
-              {busy ? '⏳' : '↻ Sync'}
-            </button>
-          )}
-          {onClose && (
-            <button type="button" className="ko-sim-close-btn" onClick={onClose} title="Tutup Setting">
-              <span className="ko-btn-ico" aria-hidden="true">✕</span>
-              <span>Tutup</span>
-            </button>
-          )}
-        </div>
-      </div>
+    <div
+      className="ko-kanban-overlay ko-setting-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Setting Kantor AI"
+      onClick={() => onClose?.()}
+    >
+      <div className="ko-kanban-modal ko-setting-modal" onClick={(e) => e.stopPropagation()}>
+        <header className="ko-kanban-head ko-setting-head">
+          <div className="ko-kanban-title-wrap">
+            <div className="ko-kanban-title-row">
+              <h3>⚙️ Setting Kantor AI</h3>
+              <span className={`ko-sim-badge ${isAccountReady ? 'ok' : 'warn'}`}>
+                <span
+                  className="ko-ai-live-dot"
+                  aria-hidden="true"
+                  style={!isAccountReady ? { background: '#f87171', boxShadow: 'none', animation: 'none' } : undefined}
+                />
+                {isAccountReady ? `Realtime · ${fmtSyncedAgo(ai?.quotaUpdatedAt ?? null, nowTick)}` : 'Belum Login'}
+              </span>
+            </div>
+            <small>Kelola akun AI, token kuota, koneksi Amora/Git/MCP, email notifikasi, skills &amp; knowledge</small>
+          </div>
 
-      <div className="ko-sim-tabs cols-4" role="tablist" aria-label="Tab Setting">
-        <button type="button" role="tab" aria-selected={tab === 'ai'} onClick={() => setTab('ai')}>
-          AI &amp; Token
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'koneksi'} onClick={() => setTab('koneksi')}>
-          Koneksi
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')}>
-          Skills ({skills.filter((s) => s.enabled).length})
-        </button>
-        <button type="button" role="tab" aria-selected={tab === 'knowledge'} onClick={() => setTab('knowledge')}>
-          Knowledge
-        </button>
-      </div>
+          <div className="ko-kanban-head-acts">
+            {onFloorChange && (
+              <div className="ko-kanban-floors" role="group" aria-label="Filter lantai">
+                <button type="button" aria-pressed={activeFloor === 1} onClick={() => onFloorChange(1)}>
+                  Lt. 1 · Inventori
+                </button>
+                <button type="button" aria-pressed={activeFloor === 2} onClick={() => onFloorChange(2)}>
+                  Lt. 2 · Akuntansi
+                </button>
+                <button type="button" aria-pressed={activeFloor === 'all'} onClick={() => onFloorChange('all')}>
+                  Semua
+                </button>
+              </div>
+            )}
+            {tab === 'ai' && (
+              <button
+                type="button"
+                className="ko-setting-sync-btn"
+                disabled={busy || !isAccountReady}
+                onClick={onRefreshQuota}
+                title="Sinkronkan akun, model & kuota sekarang"
+              >
+                {busy ? '⏳ Sync…' : '↻ Sync'}
+              </button>
+            )}
+            {onClose && (
+              <button type="button" className="ko-kanban-close-btn" onClick={onClose} title="Tutup Setting">
+                <span aria-hidden="true">✕</span>
+                <span>Tutup</span>
+              </button>
+            )}
+          </div>
+        </header>
 
+        <div className="ko-setting-tabs-bar">
+          <div className="ko-sim-tabs cols-4 ko-setting-tabs" role="tablist" aria-label="Tab Setting">
+            <button type="button" role="tab" aria-selected={tab === 'ai'} onClick={() => setTab('ai')}>
+              🤖 AI &amp; Token
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'koneksi'} onClick={() => setTab('koneksi')}>
+              🔌 Koneksi
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')}>
+              🧩 Skills ({skills.filter((s) => s.enabled).length})
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'knowledge'} onClick={() => setTab('knowledge')}>
+              📚 Knowledge
+            </button>
+          </div>
+        </div>
+
+        <div className="ko-setting-content">
       {tab === 'ai' && (
-      <div className="ko-sim-body ko-ai-body">
-      <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
+      <div className="ko-sim-body ko-ai-body ko-setting-ai-cols">
+      <div className="ko-setting-full">
+        <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
+      </div>
 
+      <div className="ko-setting-col">
       <div className="ko-sim-card">
         <div className="ko-sim-card-top">
           <b>Akun Antigravity</b>
@@ -532,7 +630,7 @@ export default function AiSettingCard({
                     placeholder="Tempel kode otorisasi dari Google..."
                     aria-label="Kode otorisasi login Antigravity"
                   />
-                  <button type="submit" disabled={busy || !authCodeDraft.trim()}>
+                  <button type="submit" className="ko-sim-primary" disabled={busy || !authCodeDraft.trim()}>
                     Kirim
                   </button>
                 </form>
@@ -549,6 +647,125 @@ export default function AiSettingCard({
         />
       </div>
 
+      {isAccountReady && (
+        <>
+      <div className="ko-sim-card">
+        <div className="ko-sim-card-top">
+          <b>Model AI Antigravity</b>
+          <span className="ko-sim-badge ok">{modelVal ? modelVal : 'Default CLI'}</span>
+        </div>
+        <label className="ko-ai-field">
+          <span>Pilih model untuk eksekusi task</span>
+          <select
+            value={modelVal}
+            disabled={busy}
+            onChange={(e) => onSaveSettings({ model: e.target.value })}
+          >
+            <option value="">Default CLI (Otomatis)</option>
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="ko-ai-field">
+          <span>Mode kecepatan eksekusi</span>
+          <select
+            value={speedVal}
+            disabled={busy}
+            onChange={(e) => onSaveSettings({ executionSpeed: e.target.value as 'auto' | 'fast' | 'full' })}
+          >
+            <option value="auto">Otomatis (Cepat untuk task ringan · Standar untuk fitur/DB)</option>
+            <option value="fast">Selalu Cepat (Fast-Track · Hemat Token)</option>
+            <option value="full">Standar Lengkap (Cek Penuh &amp; MCP DB)</option>
+          </select>
+        </label>
+        <label className="ko-ai-field">
+          <span>Model task ringan (Fast-Track)</span>
+          <select
+            value={fastModelVal}
+            disabled={busy}
+            onChange={(e) => onSaveSettings({ fastModel: e.target.value })}
+          >
+            <option value="auto">Otomatis Model Cepat (Low / Flash)</option>
+            {models.map((m) => (
+              <option key={`fast-${m.id}`} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="ko-sim-card">
+        <div className="ko-sim-card-top">
+          <b>Pengeluaran Token Harian</b>
+          {availableDates.length > 1 ? (
+            <select
+              className="ko-ai-date-select"
+              value={viewDate}
+              aria-label="Pilih tanggal pengeluaran token"
+              onChange={(e) => setSelectedDate(e.target.value)}
+            >
+              {availableDates.map((d) => (
+                <option key={d} value={d}>
+                  {d === todayDate ? `${formatIndoDateInput(d)} (Hari Ini)` : formatIndoDateInput(d)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="ko-sim-badge">{viewDaily?.date ? formatIndoDateInput(viewDaily.date) : '-'} · {viewDaily?.runs ?? 0}x run</span>
+          )}
+        </div>
+        <div className="ko-ai-daily-total">
+          <b>{fmt(viewUsedTotal)}</b>
+          <span>
+            token {isViewingToday ? 'hari ini' : `pada ${formatIndoDateInput(viewDate)}`} ({tasks.length} task · {viewDaily?.runs ?? 0}x run)
+            {addLive > 0 ? ` (+${fmt(addLive)} berjalan)` : ''}
+          </span>
+        </div>
+        <div className="ko-ai-breakdown">
+          <div>
+            <b>{fmt((viewDaily?.inputTokens ?? 0) + addLiveIn)}</b>
+            <span>Input</span>
+          </div>
+          <div>
+            <b>{fmt((viewDaily?.outputTokens ?? 0) + addLiveOut)}</b>
+            <span>Output</span>
+          </div>
+          <div>
+            <b>{fmt((viewDaily?.thinkingTokens ?? 0) + addLiveThink)}</b>
+            <span>Thinking</span>
+          </div>
+          <div>
+            <b>{fmt((viewDaily?.cacheReadTokens ?? 0) + addLiveCache)}</b>
+            <span>Cache</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="warn ko-ai-reset-btn"
+          onClick={async () => {
+            const dateText = isViewingToday ? 'Hari Ini' : formatIndoDateInput(viewDate);
+            const ok = await confirm({
+              title: `Reset Hitungan Token ${dateText}?`,
+              message: `Total penggunaan (${fmt(viewUsedTotal)} token) dan daftar pengeluaran per task pada ${dateText} akan dihapus permanen.`,
+              confirmLabel: 'Ya, Reset Hitungan',
+            });
+            if (!ok) return;
+            onSaveSettings({ resetUsage: true, resetDate: viewDate || undefined });
+          }}
+          disabled={busy || (viewUsedTotal === 0 && tasks.length === 0)}
+        >
+          🗑 Reset Hitungan {isViewingToday ? 'Hari Ini' : formatIndoDateInput(viewDate)}
+        </button>
+      </div>
+        </>
+      )}
+      </div>
+
+      <div className="ko-setting-col">
       {(onSaveAccount || accounts.length > 0) && (
         <div className="ko-sim-card">
           <div className="ko-sim-card-top">
@@ -698,6 +915,12 @@ export default function AiSettingCard({
                       {onActivateAccount && (
                         <button
                           type="button"
+                          className={
+                            !(item.kind === 'antigravity_oauth' && item.email && account?.email?.toLowerCase() !== item.email.toLowerCase()) &&
+                            isActive
+                              ? 'is-on'
+                              : undefined
+                          }
                           disabled={busy || loginSession?.active}
                           onClick={() => onActivateAccount(item.id, item.kind === 'antigravity_oauth' ? 'no-browser' : undefined)}
                         >
@@ -743,62 +966,12 @@ export default function AiSettingCard({
             <span className="ko-sim-badge warn">Perlu Login AI</span>
           </div>
           <ol className="ko-guide-steps">
-            <li>Login akun Google Antigravity pada kartu <b>Akun Antigravity</b> di atas.</li>
+            <li>Login akun Google Antigravity pada kartu <b>Akun Antigravity</b> di samping.</li>
             <li>Buka tab <b>Koneksi</b> untuk mengisi JWT Amora, Git Push (<code>GIT_USERNAME</code> &amp; <code>GIT_TOKEN</code>), dan cek MCP DB per lantai.</li>
             <li>Buka <b>🗂️ Kanban</b> untuk melihat task masuk atau klik <b>▶ Eksekusi AI</b> di <b>Maintenance PDAM</b>.</li>
           </ol>
         </div>
       ) : (
-        <>
-      <div className="ko-sim-card">
-        <div className="ko-sim-card-top">
-          <b>Model AI Antigravity</b>
-          <span className="ko-sim-badge ok">{modelVal ? modelVal : 'Default CLI'}</span>
-        </div>
-        <label className="ko-ai-field">
-          <span>Pilih model untuk eksekusi task</span>
-          <select
-            value={modelVal}
-            disabled={busy}
-            onChange={(e) => onSaveSettings({ model: e.target.value })}
-          >
-            <option value="">Default CLI (Otomatis)</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="ko-ai-field">
-          <span>Mode kecepatan eksekusi</span>
-          <select
-            value={speedVal}
-            disabled={busy}
-            onChange={(e) => onSaveSettings({ executionSpeed: e.target.value as 'auto' | 'fast' | 'full' })}
-          >
-            <option value="auto">Otomatis (Cepat untuk task ringan · Standar untuk fitur/DB)</option>
-            <option value="fast">Selalu Cepat (Fast-Track · Hemat Token)</option>
-            <option value="full">Standar Lengkap (Cek Penuh &amp; MCP DB)</option>
-          </select>
-        </label>
-        <label className="ko-ai-field">
-          <span>Model task ringan (Fast-Track)</span>
-          <select
-            value={fastModelVal}
-            disabled={busy}
-            onChange={(e) => onSaveSettings({ fastModel: e.target.value })}
-          >
-            <option value="auto">Otomatis Model Cepat (Low / Flash)</option>
-            {models.map((m) => (
-              <option key={`fast-${m.id}`} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
       <div className="ko-sim-card">
         <div className="ko-sim-card-top">
           <b>Sisa Token &amp; Kuota Akun</b>
@@ -841,7 +1014,7 @@ export default function AiSettingCard({
             onChange={(e) => setBudgetDraft(e.target.value)}
             aria-label="Target batas token harian"
           />
-          <button type="submit" disabled={busy}>
+          <button type="submit" className="ko-sim-primary" disabled={busy}>
             Simpan Limit
           </button>
         </form>
@@ -870,71 +1043,11 @@ export default function AiSettingCard({
           </div>
         )}
       </div>
-
-      <div className="ko-sim-card">
-        <div className="ko-sim-card-top">
-          <b>Pengeluaran Token Harian</b>
-          {availableDates.length > 1 ? (
-            <select
-              className="ko-ai-date-select"
-              value={viewDate}
-              aria-label="Pilih tanggal pengeluaran token"
-              onChange={(e) => setSelectedDate(e.target.value)}
-            >
-              {availableDates.map((d) => (
-                <option key={d} value={d}>
-                  {d === todayDate ? `${formatIndoDateInput(d)} (Hari Ini)` : formatIndoDateInput(d)}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="ko-sim-badge">{viewDaily?.date ? formatIndoDateInput(viewDaily.date) : '-'} · {viewDaily?.runs ?? 0}x run</span>
-          )}
-        </div>
-        <div className="ko-ai-daily-total">
-          <b>{fmt(viewUsedTotal)}</b>
-          <span>
-            token {isViewingToday ? 'hari ini' : `pada ${formatIndoDateInput(viewDate)}`} ({tasks.length} task · {viewDaily?.runs ?? 0}x run)
-            {addLive > 0 ? ` (+${fmt(addLive)} berjalan)` : ''}
-          </span>
-        </div>
-        <div className="ko-ai-breakdown">
-          <div>
-            <b>{fmt((viewDaily?.inputTokens ?? 0) + addLiveIn)}</b>
-            <span>Input</span>
-          </div>
-          <div>
-            <b>{fmt((viewDaily?.outputTokens ?? 0) + addLiveOut)}</b>
-            <span>Output</span>
-          </div>
-          <div>
-            <b>{fmt((viewDaily?.thinkingTokens ?? 0) + addLiveThink)}</b>
-            <span>Thinking</span>
-          </div>
-          <div>
-            <b>{fmt((viewDaily?.cacheReadTokens ?? 0) + addLiveCache)}</b>
-            <span>Cache</span>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={async () => {
-            const dateText = isViewingToday ? 'Hari Ini' : formatIndoDateInput(viewDate);
-            const ok = await confirm({
-              title: `Reset Hitungan Token ${dateText}?`,
-              message: `Total penggunaan (${fmt(viewUsedTotal)} token) dan daftar pengeluaran per task pada ${dateText} akan dihapus permanen.`,
-              confirmLabel: 'Ya, Reset Hitungan',
-            });
-            if (!ok) return;
-            onSaveSettings({ resetUsage: true, resetDate: viewDate || undefined });
-          }}
-          disabled={busy || (viewUsedTotal === 0 && tasks.length === 0)}
-        >
-          Reset Hitungan {isViewingToday ? 'Hari Ini' : formatIndoDateInput(viewDate)}
-        </button>
+      )}
       </div>
 
-      <div className="ko-sim-card">
+      {isAccountReady && (
+      <div className="ko-sim-card ko-setting-full">
         <div className="ko-sim-card-top">
           <b>Pengeluaran Token per Task</b>
           <span className="ko-sim-badge">{totalTaskCount} task · {viewDate ? formatIndoDateInput(viewDate) : '-'}</span>
@@ -979,7 +1092,6 @@ export default function AiSettingCard({
           </small>
         )}
       </div>
-        </>
       )}
       </div>
       )}
@@ -1070,6 +1182,25 @@ export default function AiSettingCard({
                 const skillsText = connectionTest
                   ? `${connectionTest.skills.ok ? '✅' : '⚠️'} ${connectionTest.skills.message}`
                   : `${skills.filter((s) => s.enabled).length} aktif · ${skills.length} total`;
+                const emSum = integrations?.email;
+                const emRecipTotal =
+                  (emSum?.toGlobalList.length || 0) + (emSum?.toFloor1List.length || 0) + (emSum?.toFloor2List.length || 0);
+                const emVerifyOk = Boolean(emSum?.lastVerifyStatus?.ok || emSum?.lastTestStatus?.ok);
+                const emVerifyErr =
+                  emSum?.lastTestStatus?.ok === false
+                    ? emSum.lastTestStatus.error
+                    : emSum?.lastVerifyStatus?.ok === false
+                      ? emSum.lastVerifyStatus.error
+                      : null;
+                const emailSummaryText = !emSum || !emSum.enabled
+                  ? '⚪ Nonaktif'
+                  : !emSum.configured
+                    ? `⚠️ ${!emSum.smtpConfigured ? 'SMTP belum lengkap' : 'Penerima belum diisi'}`
+                    : emVerifyErr
+                      ? `❌ Gagal SMTP: ${emVerifyErr}`
+                      : emVerifyOk
+                        ? `✅ Terverifikasi · ${emSum.host} (${emRecipTotal} penerima)`
+                        : `✅ Siap · ${emSum.host} (${emRecipTotal} penerima)`;
                 return (
                   <>
                     <div className="ko-know-summary-item">
@@ -1095,6 +1226,10 @@ export default function AiSettingCard({
                     <div className="ko-know-summary-item">
                       <small>Custom Skills</small>
                       <b title={skillsText}>{skillsText}</b>
+                    </div>
+                    <div className="ko-know-summary-item is-wide">
+                      <small>Notifikasi Email (09:00 &amp; Task Done)</small>
+                      <b title={emailSummaryText}>{emailSummaryText}</b>
                     </div>
                   </>
                 );
@@ -1405,12 +1540,408 @@ export default function AiSettingCard({
             )}
             <AutoNotice as="small" className="ko-sim-notice" message={syncNotice} onDone={onClearSyncNotice} />
           </div>
+
+          {onSaveEmailConfig && (() => {
+            const em = integrations?.email;
+            const k1 = floorAccess?.floors?.['1'];
+            const k2 = floorAccess?.floors?.['2'];
+            const f1Locked = Boolean(workerOnline && k1?.required && !k1?.unlocked);
+            const f2Locked = Boolean(workerOnline && k2?.required && !k2?.unlocked);
+            const anyFloorLocked = f1Locked || f2Locked;
+            const lastDeliv = em?.lastAnomalyDelivery;
+            const lastTaskDeliv = em?.lastTaskDelivery;
+            const lastVer = em?.lastVerifyStatus;
+            const lastTest = em?.lastTestStatus;
+            const verifiedOk = Boolean(lastVer?.ok || lastTest?.ok);
+            const verifyErr =
+              lastTest?.ok === false ? lastTest.error : lastVer?.ok === false ? lastVer.error : null;
+
+            const parsePreview = (raw: string) => {
+              const tokens = raw
+                .split(/[,;\s\n]+/)
+                .map((x) => x.trim())
+                .filter(Boolean);
+              const invalid = tokens.filter((x) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+              const valid = tokens.filter((x) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+              return { validCount: valid.length, invalid };
+            };
+            const pGlobal = parsePreview(emailGlobalDraft);
+            const pF1 = parsePreview(emailFloor1Draft);
+            const pF2 = parsePreview(emailFloor2Draft);
+
+            const isDirty = Boolean(
+              em &&
+                (emailEnabledDraft !== (em.enabled !== false) ||
+                  smtpHostDraft.trim() !== (em.host || '') ||
+                  String(Number(smtpPortDraft) || 587) !== String(em.port || 587) ||
+                  smtpSecureDraft !== Boolean(em.secure) ||
+                  smtpUserDraft.trim() !== (em.user || '') ||
+                  smtpPassDraft.trim() !== '' ||
+                  smtpFromDraft.trim() !== (em.from && em.from !== 'kantor-ai@localhost' ? em.from : '') ||
+                  emailGlobalDraft.trim() !== (em.toGlobalText || '') ||
+                  (!f1Locked && emailFloor1Draft.trim() !== (em.toFloor1Text || '')) ||
+                  (!f2Locked && emailFloor2Draft.trim() !== (em.toFloor2Text || ''))),
+            );
+
+            const badgeClass = !em?.enabled
+              ? ''
+              : !em?.configured
+                ? 'warn'
+                : verifyErr
+                  ? 'warn'
+                  : verifiedOk
+                    ? 'ok'
+                    : 'warn';
+            const badgeText = !em?.enabled
+              ? 'Nonaktif'
+              : !em?.configured
+                ? 'Belum Lengkap'
+                : verifyErr
+                  ? '❌ SMTP Gagal'
+                  : verifiedOk
+                    ? '✅ Terverifikasi'
+                    : '✅ Siap';
+
+            return (
+              <div className="ko-sim-card ko-email-card">
+                <div className="ko-sim-card-top ko-know-conn-head">
+                  <div>
+                    <b>📧 Notifikasi Email (Anomali &amp; Task Selesai)</b>
+                    <small className="ko-know-sub">
+                      Anomali otomatis tiap 09:00 WIB · Task saat berstatus Done
+                    </small>
+                  </div>
+                  <span className={`ko-sim-badge ${badgeClass}`}>{badgeText}</span>
+                </div>
+
+                {anyFloorLocked && (
+                  <small className="ko-email-lock-hint">
+                    🔒 Key lantai masih terkunci — buka Key di panel <b>Koneksi</b> sebelah kiri untuk mengubah SMTP atau penerima.
+                  </small>
+                )}
+
+                <div className="ko-email-head-row">
+                  <label className="ko-email-toggle">
+                    <input
+                      type="checkbox"
+                      checked={emailEnabledDraft}
+                      disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                      onChange={(e) => setEmailEnabledDraft(e.target.checked)}
+                    />
+                    <span>Aktifkan kirim otomatis pukul 09:00 WIB</span>
+                  </label>
+                  {isDirty && <span className="ko-email-dirty-pill">● Belum disimpan</span>}
+                </div>
+
+                <div className="ko-email-section">
+                  <div className="ko-email-section-title">
+                    <span>1. Penerima Email (pisahkan koma jika &gt; 1)</span>
+                    {em?.recipientsSource && em.recipientsSource !== 'none' && (
+                      <em className="ko-know-src-pill">{em.recipientsSource === 'db_secret' ? 'Setting UI' : '.env'}</em>
+                    )}
+                  </div>
+
+                  <label className="ko-email-field">
+                    <span className="ko-email-lbl-row">
+                      <span>🌐 Global · Seluruh Lantai (Lt. 1 Inventori &amp; Lt. 2 Akuntansi)</span>
+                      {pGlobal.validCount > 0 && <em className="ko-email-count-ok">{pGlobal.validCount} penerima</em>}
+                    </span>
+                    <input
+                      type="text"
+                      value={emailGlobalDraft}
+                      onChange={(e) => setEmailGlobalDraft(e.target.value)}
+                      placeholder={anyFloorLocked ? 'Buka Key Lantai untuk ubah penerima Global' : 'mis. spv@pdam.id, lead@aurora.id'}
+                      disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                    />
+                    {pGlobal.invalid.length > 0 && (
+                      <small className="ko-email-field-err">⚠ Format email tidak valid: {pGlobal.invalid.join(', ')}</small>
+                    )}
+                  </label>
+
+                  {(activeFloor === 1 || activeFloor === 'all') && (
+                    <div className="ko-email-field">
+                      <span className="ko-email-lbl-row">
+                        <span>🏭 Khusus Lantai 1 · Inventori Saja</span>
+                        {pF1.validCount > 0 && <em className="ko-email-count-ok">{pF1.validCount} penerima</em>}
+                      </span>
+                      <div className="ko-email-row-save">
+                        <input
+                          type="text"
+                          value={emailFloor1Draft}
+                          onChange={(e) => setEmailFloor1Draft(e.target.value)}
+                          placeholder={f1Locked ? 'Buka Key Lt.1 untuk ubah email Lt.1' : 'mis. pic-inventori@pdam.id'}
+                          disabled={!workerOnline || f1Locked || emailBusy !== null}
+                        />
+                        <button
+                          type="button"
+                          className="ko-sim-primary"
+                          disabled={!workerOnline || f1Locked || emailBusy !== null}
+                          onClick={async () => {
+                            setEmailBusy('f1');
+                            try {
+                              const out = await onSaveEmailConfig({ toFloor1: emailFloor1Draft });
+                              if (out?.message) setEmailLocalNotice(out.message);
+                            } finally {
+                              setEmailBusy(null);
+                            }
+                          }}
+                        >
+                          {emailBusy === 'f1' ? '⏳' : 'Simpan Lt.1'}
+                        </button>
+                      </div>
+                      {pF1.invalid.length > 0 && (
+                        <small className="ko-email-field-err">⚠ Format email tidak valid: {pF1.invalid.join(', ')}</small>
+                      )}
+                    </div>
+                  )}
+
+                  {(activeFloor === 2 || activeFloor === 'all') && (
+                    <div className="ko-email-field">
+                      <span className="ko-email-lbl-row">
+                        <span>📊 Khusus Lantai 2 · Akuntansi Saja</span>
+                        {pF2.validCount > 0 && <em className="ko-email-count-ok">{pF2.validCount} penerima</em>}
+                      </span>
+                      <div className="ko-email-row-save">
+                        <input
+                          type="text"
+                          value={emailFloor2Draft}
+                          onChange={(e) => setEmailFloor2Draft(e.target.value)}
+                          placeholder={f2Locked ? 'Buka Key Lt.2 untuk ubah email Lt.2' : 'mis. pic-akuntansi@pdam.id'}
+                          disabled={!workerOnline || f2Locked || emailBusy !== null}
+                        />
+                        <button
+                          type="button"
+                          className="ko-sim-primary"
+                          disabled={!workerOnline || f2Locked || emailBusy !== null}
+                          onClick={async () => {
+                            setEmailBusy('f2');
+                            try {
+                              const out = await onSaveEmailConfig({ toFloor2: emailFloor2Draft });
+                              if (out?.message) setEmailLocalNotice(out.message);
+                            } finally {
+                              setEmailBusy(null);
+                            }
+                          }}
+                        >
+                          {emailBusy === 'f2' ? '⏳' : 'Simpan Lt.2'}
+                        </button>
+                      </div>
+                      {pF2.invalid.length > 0 && (
+                        <small className="ko-email-field-err">⚠ Format email tidak valid: {pF2.invalid.join(', ')}</small>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="ko-email-section">
+                  <div className="ko-email-section-title">
+                    <span>2. Server SMTP (nodemailer)</span>
+                    <div className="ko-email-presets">
+                      <button
+                        type="button"
+                        className={smtpHostDraft === 'smtp.gmail.com' && smtpPortDraft === '587' ? 'is-active' : ''}
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                        onClick={() => {
+                          setSmtpHostDraft('smtp.gmail.com');
+                          setSmtpPortDraft('587');
+                          setSmtpSecureDraft(false);
+                        }}
+                        title="Isi cepat host Gmail & Port 587 STARTTLS"
+                      >
+                        Gmail (587)
+                      </button>
+                      <button
+                        type="button"
+                        className={smtpPortDraft === '465' && smtpSecureDraft ? 'is-active' : ''}
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                        onClick={() => {
+                          setSmtpPortDraft('465');
+                          setSmtpSecureDraft(true);
+                        }}
+                        title="Ubah Port 465 SSL/TLS Langsung"
+                      >
+                        SSL (465)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="ko-email-grid-2">
+                    <label className="ko-email-field">
+                      <span>SMTP Host</span>
+                      <input
+                        type="text"
+                        value={smtpHostDraft}
+                        onChange={(e) => setSmtpHostDraft(e.target.value)}
+                        placeholder="smtp.gmail.com"
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                      />
+                    </label>
+                    <label className="ko-email-field">
+                      <span>Port</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={smtpPortDraft}
+                        onChange={(e) => setSmtpPortDraft(e.target.value)}
+                        placeholder="587"
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="ko-email-grid-2">
+                    <label className="ko-email-field">
+                      <span>Username SMTP</span>
+                      <input
+                        type="text"
+                        value={smtpUserDraft}
+                        onChange={(e) => setSmtpUserDraft(e.target.value)}
+                        placeholder="email@gmail.com"
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                      />
+                    </label>
+                    <div className="ko-email-field">
+                      <span>Password / App Password</span>
+                      <div className="ko-email-pass-wrap">
+                        <input
+                          type={showSmtpPass ? 'text' : 'password'}
+                          value={smtpPassDraft}
+                          onChange={(e) => setSmtpPassDraft(e.target.value)}
+                          placeholder={em?.hasPass ? `Tersimpan (${em.passMask})` : 'App Password / Pass'}
+                          disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                          autoComplete="new-password"
+                        />
+                        <button
+                          type="button"
+                          className="ko-email-eye-btn"
+                          onClick={() => setShowSmtpPass((v) => !v)}
+                          aria-label={showSmtpPass ? 'Sembunyikan password' : 'Tampilkan password'}
+                          title={showSmtpPass ? 'Sembunyikan password' : 'Tampilkan password'}
+                        >
+                          {showSmtpPass ? '🙈' : '👁'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="ko-email-grid-2">
+                    <label className="ko-email-field">
+                      <span>Email Pengirim (From)</span>
+                      <input
+                        type="text"
+                        value={smtpFromDraft}
+                        onChange={(e) => setSmtpFromDraft(e.target.value)}
+                        placeholder={smtpUserDraft || 'Kantor AI <noreply@domain>'}
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                      />
+                    </label>
+                    <label className="ko-email-toggle" style={{ alignSelf: 'end', paddingBottom: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={smtpSecureDraft}
+                        disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                        onChange={(e) => setSmtpSecureDraft(e.target.checked)}
+                      />
+                      <span>SSL/TLS Langsung (465)</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className={`ko-email-acts${onSendAnomalyEmailNow ? '' : ' is-single'}`}>
+                  <button
+                    type="button"
+                    className="ko-sim-primary"
+                    disabled={!workerOnline || anyFloorLocked || emailBusy !== null}
+                    onClick={async () => {
+                      setEmailBusy('save');
+                      try {
+                        const out = await onSaveEmailConfig({
+                          enabled: emailEnabledDraft,
+                          host: smtpHostDraft,
+                          port: Number(smtpPortDraft) || 587,
+                          secure: smtpSecureDraft,
+                          user: smtpUserDraft,
+                          ...(smtpPassDraft.trim() ? { pass: smtpPassDraft.trim() } : {}),
+                          from: smtpFromDraft,
+                          toGlobal: emailGlobalDraft,
+                          ...(!f1Locked ? { toFloor1: emailFloor1Draft } : {}),
+                          ...(!f2Locked ? { toFloor2: emailFloor2Draft } : {}),
+                        });
+                        if (out.ok) setSmtpPassDraft('');
+                        if (out?.message) setEmailLocalNotice(out.message);
+                      } finally {
+                        setEmailBusy(null);
+                      }
+                    }}
+                  >
+                    <span aria-hidden="true">{emailBusy === 'save' ? '⏳' : '💾'}</span>
+                    <span>{emailBusy === 'save' ? 'Mengecek SMTP…' : 'Simpan & Cek'}</span>
+                  </button>
+                  {onSendAnomalyEmailNow && (
+                    <button
+                      type="button"
+                      className="ko-email-send-btn"
+                      disabled={!workerOnline || anyFloorLocked || emailBusy !== null || !em?.configured}
+                      title="Jalankan audit MCP DB & kirim laporan anomali langsung ke email penerima"
+                      onClick={async () => {
+                        setEmailBusy('send');
+                        try {
+                          const out = await onSendAnomalyEmailNow();
+                          if (out?.message) setEmailLocalNotice(out.message);
+                        } finally {
+                          setEmailBusy(null);
+                        }
+                      }}
+                    >
+                      <span aria-hidden="true">{emailBusy === 'send' ? '⏳' : '📨'}</span>
+                      <span>{emailBusy === 'send' ? 'Memproses…' : 'Kirim Laporan'}</span>
+                    </button>
+                  )}
+                </div>
+                <AutoNotice as="small" className="ko-sim-notice" message={emailLocalNotice} onDone={() => setEmailLocalNotice(null)} />
+
+                {lastDeliv && (
+                  <div className="ko-email-history">
+                    <div>
+                      <b>Pengiriman Laporan Anomali Terakhir:</b> {formatJakartaDateTime(lastDeliv.at)} ({lastDeliv.ok ? '✅ Berhasil' : lastDeliv.partialOk ? '⚠️ Sebagian' : '❌ Gagal'})
+                    </div>
+                    {lastDeliv.deliveries?.length > 0 && (
+                      <div className="ko-email-history-pills">
+                        {lastDeliv.deliveries.map((d) => (
+                          <span key={d.scope} className={`ko-sim-badge ${d.ok ? 'ok' : 'warn'}`} title={d.error || d.to.join(', ')}>
+                            {d.scope === 'global' ? 'Global' : d.scope === 'floor1' ? 'Lt.1' : 'Lt.2'} · {d.ok ? `${d.totalCount} kasus` : 'Gagal'}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {lastTaskDeliv && (
+                  <div className="ko-email-history">
+                    <div>
+                      <b>Notif Task Selesai Terakhir ({lastTaskDeliv.ticketId}):</b> {formatJakartaDateTime(lastTaskDeliv.at)} ({lastTaskDeliv.ok ? '✅ Berhasil' : lastTaskDeliv.partialOk ? '⚠️ Sebagian' : '❌ Gagal'})
+                    </div>
+                    {lastTaskDeliv.deliveries?.length > 0 && (
+                      <div className="ko-email-history-pills">
+                        {lastTaskDeliv.deliveries.map((d) => (
+                          <span key={`td-${d.scope}`} className={`ko-sim-badge ${d.ok ? 'ok' : 'warn'}`} title={d.error || d.to.join(', ')}>
+                            {d.scope === 'global' ? 'Global' : d.scope === 'floor1' ? 'Lt.1' : 'Lt.2'} · {d.ok ? 'Terkirim' : 'Gagal'}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
       {tab === 'knowledge' && (
-        <div className="ko-sim-body ko-sim-kb-body">
-          <div className="ko-sim-card">
+        <div className={`ko-sim-body ko-sim-kb-body ko-setting-kb-grid${floorApps.length === 1 ? ' is-single-floor' : ''}`}>
+          <div className="ko-sim-card ko-setting-full">
             <div className="ko-sim-card-top">
               <b>Alur Kerja Kantor AI</b>
               <span className="ko-sim-badge ok">4 Langkah</span>
@@ -1468,6 +1999,8 @@ export default function AiSettingCard({
           })}
         </div>
       )}
-    </section>
+        </div>
+      </div>
+    </div>
   );
 }

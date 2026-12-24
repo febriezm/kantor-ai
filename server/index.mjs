@@ -22,6 +22,16 @@ import { createTicketExecutor } from './executor.mjs';
 import { createSkillsStore } from './skills.mjs';
 import { createWorkflowStore } from './store.mjs';
 import { createAppDatabase } from './storage.mjs';
+import { createAmoraTaskNotifier } from './notifications.mjs';
+import {
+  getEmailStatus,
+  resolveEmailConfig,
+  saveStoredEmailConfig,
+  sendAnomalyEmails,
+  sendTaskCompletedEmails,
+  sendTestEmail,
+  verifySmtpConnection,
+} from './mailer.mjs';
 import {
   SECURITY_HEADERS,
   SESSION_COOKIE_NAME,
@@ -152,6 +162,7 @@ export function createDeskCoordinator() {
 }
 
 const defaultCoordinator = createDeskCoordinator();
+export const defaultAmoraNotifier = createAmoraTaskNotifier();
 
 const sendJson = (req, res, status, data, extraHeaders = {}) => {
   const corsOrigin = resolveCorsOrigin(req, process.env);
@@ -289,6 +300,8 @@ export function createApiHandler(opts = {}) {
   const skillsStore = opts.skillsStore ?? defaultSkillsStore;
   const executor = opts.executor ?? defaultExecutor;
   const coordinator = opts.coordinator ?? createDeskCoordinator();
+  const amoraNotifier =
+    opts.amoraNotifier ?? (opts.stateFile || opts.dbPath || opts.db ? createAmoraTaskNotifier() : defaultAmoraNotifier);
   const rateLimiter = opts.rateLimiter ?? createRateLimiter({ maxRequests: 180, windowMs: 60_000 });
   const loginThrottle = opts.loginThrottle ?? createLoginThrottle();
   const toPublicFloorAccess = (fa) => ({
@@ -585,6 +598,7 @@ export function createApiHandler(opts = {}) {
           amora: getAmoraStatus(process.env, { db, rootDir }),
           mcp: getMcpConfigStatus(process.env),
           git: getGitCredentialsStatus(process.env, { db }),
+          email: getEmailStatus(process.env, { db }),
           skills: skillsStore.getSummary(),
           knowledgeCount: readKnowledgeDocs(rootDir).length,
           auditDailyTime: process.env.AUDIT_DAILY_TIME || '09:00',
@@ -623,12 +637,14 @@ export function createApiHandler(opts = {}) {
             amora: getAmoraStatus(process.env, { db, rootDir }),
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
+            email: getEmailStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
           execution: execStatus,
           ai: aiStore.get(),
           pendingActors: coordinator.getPendingActors(),
           floorAccess: toPublicFloorAccess(resolveFloorAccess(req, auth)),
+          amoraAlerts: amoraNotifier.listRecent(),
         });
       }
 
@@ -901,6 +917,7 @@ export function createApiHandler(opts = {}) {
         if (executor.getStatus?.()?.runningTicketId === targetId) {
           return json(res, 409, { ok: false, error: `Task ${targetId} sedang dieksekusi AI; hentikan terlebih dahulu sebelum memindahkan kolom.` });
         }
+        const prevStage = targetTk.stage;
         const out = store.moveTicketStage(targetId, stage);
         if (!out.moved && out.reason) {
           return json(res, 400, { ok: false, error: out.reason });
@@ -913,7 +930,27 @@ export function createApiHandler(opts = {}) {
             error: e instanceof Error ? e.message : String(e),
           }));
         }
-        return json(res, 200, { ok: true, moved: out.moved, state: store.get(), ...(amoraSync ? { amoraSync } : {}) });
+        let emailNotify = null;
+        if (out.moved && prevStage !== 'done' && movedTk?.stage === 'done') {
+          reloadMcpEnv(rootDir);
+          const emailCfg = resolveEmailConfig(process.env, { db });
+          if (opts.sendTaskCompletedFn || emailCfg.configured) {
+            emailNotify = await (opts.sendTaskCompletedFn ?? sendTaskCompletedEmails)({
+              env: process.env,
+              db,
+              ticket: movedTk,
+              trigger: 'kanban_manual',
+              transportFactory: opts.emailTransportFactory,
+            }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+          }
+        }
+        return json(res, 200, {
+          ok: true,
+          moved: out.moved,
+          state: store.get(),
+          ...(amoraSync ? { amoraSync } : {}),
+          ...(emailNotify ? { emailNotify } : {}),
+        });
       }
 
       if (req.method === 'POST' && p === '/api/advance') {
@@ -921,6 +958,7 @@ export function createApiHandler(opts = {}) {
         const beforeState = store.get();
         const targetId = body.ticketId || beforeState.activeTicketId;
         const prevTk = beforeState.tickets.find((t) => t.id === targetId);
+        const prevStage = prevTk?.stage;
         const prevOwnerKey = prevTk && prevTk.stage !== 'done' ? roleKeyForApp(STAGE_INFO[prevTk.stage].owner, prevTk.appKey) : null;
 
         let commitResult = null;
@@ -962,6 +1000,20 @@ export function createApiHandler(opts = {}) {
         if (tk?.externalId && !managedByExecutorDone) {
           syncTicketProgressToAmora(process.env, tk, { db, rootDir, appKey: tk.appKey }).catch(() => undefined);
         }
+        let emailNotify = null;
+        if (tk?.stage === 'done' && prevStage !== 'done' && !managedByExecutorDone) {
+          reloadMcpEnv(rootDir);
+          const emailCfg = resolveEmailConfig(process.env, { db });
+          if (opts.sendTaskCompletedFn || emailCfg.configured) {
+            emailNotify = await (opts.sendTaskCompletedFn ?? sendTaskCompletedEmails)({
+              env: process.env,
+              db,
+              ticket: tk,
+              trigger: 'workflow_advance',
+              transportFactory: opts.emailTransportFactory,
+            }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+          }
+        }
         let qaResult = null;
         if (body.autoQa && tk) {
           const tkApp = findApp(tk.appKey);
@@ -973,6 +1025,7 @@ export function createApiHandler(opts = {}) {
           state: store.get(),
           ...(commitResult ? { commit: commitResult, commitHash: commitResult.commitHash || null } : {}),
           ...(qaResult ? { qa: qaResult } : {}),
+          ...(emailNotify ? { emailNotify } : {}),
         });
       }
 
@@ -1250,7 +1303,14 @@ export function createApiHandler(opts = {}) {
         }
         const body = await readBody(req);
         const norm = normalizeWebhookPayload(body);
-        return json(res, 201, { ok: true, state: store.addTicket(norm) });
+        const beforeIds = new Set((store.get()?.tickets || []).map((t) => t.id));
+        const nextWebhookState = store.addTicket(norm);
+        const createdWebhookTk =
+          (nextWebhookState?.tickets || []).find((t) => !beforeIds.has(t.id)) ??
+          nextWebhookState?.tickets?.[0] ??
+          norm;
+        amoraNotifier.recordNewTasks([createdWebhookTk], 'webhook');
+        return json(res, 201, { ok: true, state: nextWebhookState });
       }
 
       if (req.method === 'POST' && p === '/api/amora/token') {
@@ -1271,7 +1331,7 @@ export function createApiHandler(opts = {}) {
         }
         db.deleteKey?.('amora_api_token');
         const floorApp = floorNum === 2 ? 'akuntansi' : 'inventori';
-        await syncAndImportAmoraTasks(store, process.env, { appKey: floorApp, db, rootDir }).catch(() => undefined);
+        await syncAndImportAmoraTasks(store, process.env, { appKey: floorApp, db, rootDir, amoraNotifier }).catch(() => undefined);
         const connection = await testAmoraConnection(process.env, { db, rootDir });
         return json(res, 200, {
           ok: true,
@@ -1330,10 +1390,130 @@ export function createApiHandler(opts = {}) {
         });
       }
 
+      if (req.method === 'GET' && p === '/api/email/status') {
+        reloadMcpEnv(rootDir);
+        return json(res, 200, { ok: true, email: getEmailStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/email/config') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const touchesF1 = 'toFloor1' in body;
+        const touchesF2 = 'toFloor2' in body;
+        const touchesGlobalOrSmtp = [
+          'enabled',
+          'host',
+          'port',
+          'secure',
+          'user',
+          'pass',
+          'clearPass',
+          'from',
+          'toGlobal',
+          'clearSmtp',
+          'clearAll',
+        ].some((k) => k in body);
+        const accessScope =
+          touchesGlobalOrSmtp || (touchesF1 && touchesF2)
+            ? 'all'
+            : touchesF1
+              ? 1
+              : touchesF2
+                ? 2
+                : 'all';
+        if (!checkFloorAccess(req, res, auth, accessScope).ok) return;
+        if (!db) {
+          return json(res, 500, { ok: false, error: 'Penyimpanan terenkripsi tidak tersedia pada mode ini.' });
+        }
+        saveStoredEmailConfig(db, body);
+        const touchesSmtp = ['host', 'port', 'secure', 'user', 'pass', 'clearPass', 'clearSmtp', 'clearAll'].some(
+          (k) => k in body,
+        );
+        let verify = null;
+        if (touchesSmtp || body.verify === true) {
+          const curCfg = resolveEmailConfig(process.env, { db });
+          if (curCfg.smtpConfigured) {
+            verify = await verifySmtpConnection({
+              env: process.env,
+              db,
+              transportFactory: opts.emailTransportFactory,
+            });
+          } else {
+            db.deleteKey?.('email_last_verify_status');
+          }
+        }
+        db.logSecurityEvent?.('email', 'config_updated', `Pengaturan email diperbarui (${accessScope})`);
+        return json(res, 200, { ok: true, verify, email: getEmailStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/email/test') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const rawScope = body.scope === 'floor1' || body.scope === 'floor2' || body.scope === 'global' ? body.scope : 'auto';
+        const accessTarget = rawScope === 'floor1' ? 1 : rawScope === 'floor2' ? 2 : 'all';
+        if (!checkFloorAccess(req, res, auth, accessTarget).ok) return;
+        const out = await sendTestEmail({
+          env: process.env,
+          db,
+          to: body.to,
+          scope: rawScope,
+          transportFactory: opts.emailTransportFactory,
+        });
+        return json(res, out.ok ? 200 : 400, { ...out, email: getEmailStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/email/send-anomaly') {
+        reloadMcpEnv(rootDir);
+        if (!checkFloorAccess(req, res, auth, 'all').ok) return;
+        const body = await readBody(req).catch(() => ({}));
+        const clock = getClockPartsInZone(new Date(), getAuditTimezone());
+        const mcpStatus = getMcpConfigStatus(process.env);
+        let invRes = null;
+        let akRes = null;
+        if (body.runAudit !== false) {
+          invRes = await executeAudit(store, 'inventori').catch((err) => ({
+            mode: 'error',
+            mcp: { ok: false, error: err instanceof Error ? err.message : String(err) },
+          }));
+          if (mcpStatus.akuntansi?.configured) {
+            akRes = await executeAudit(store, 'akuntansi').catch((err) => ({
+              mode: 'error',
+              mcp: { ok: false, error: err instanceof Error ? err.message : String(err) },
+            }));
+          }
+        }
+        const floorReports = buildAnomalyEmailFloorReports({
+          invResult: invRes,
+          akResult: akRes,
+          storeState: store.get(),
+          mcpStatus,
+          clock,
+        });
+        const sendOut = await sendAnomalyEmails({
+          env: process.env,
+          db,
+          floorReports,
+          dateLabel: clock.indoDate,
+          timeLabel: clock.hm,
+          transportFactory: opts.emailTransportFactory,
+        });
+        return json(res, sendOut.ok || sendOut.partialOk ? 200 : 400, {
+          ...sendOut,
+          state: store.get(),
+          email: getEmailStatus(process.env, { db }),
+        });
+      }
+
       if (req.method === 'GET' && p === '/api/amora/notifications') {
         const fl = Number(url.searchParams.get('floor') || 0);
         const out = await fetchAmoraNotifications(process.env, { db, rootDir, ...(fl === 1 || fl === 2 ? { floor: fl } : {}) });
         return json(res, 200, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/amora/alerts/clear') {
+        await readBody(req).catch(() => ({}));
+        amoraNotifier.clear?.();
+        return json(res, 200, { ok: true, amoraAlerts: [] });
       }
 
       if (req.method === 'POST' && p === '/api/amora/comment') {
@@ -1396,7 +1576,7 @@ export function createApiHandler(opts = {}) {
         reloadMcpEnv(rootDir);
         const body = await readBody(req).catch(() => ({}));
         const appKey = body.appKey === 'inventori' || body.appKey === 'akuntansi' ? body.appKey : undefined;
-        const result = await syncAndImportAmoraTasks(store, process.env, { appKey, db, rootDir });
+        const result = await syncAndImportAmoraTasks(store, process.env, { appKey, db, rootDir, amoraNotifier });
         return json(res, 200, { ...result, state: store.get() });
       }
 
@@ -1443,6 +1623,7 @@ export function createApiHandler(opts = {}) {
       if (req.method === 'POST' && p === '/api/reset') {
         if (!checkFloorAccess(req, res, auth, 'all').ok) return;
         const execState = executor.resetExecution?.() ?? executor.getStatus?.() ?? null;
+        amoraNotifier.clear?.();
         const uniqueRepos = [...new Set(APP_CATALOG.map((a) => resolveAppRepoPath(a)).filter(Boolean))];
         await Promise.all(uniqueRepos.map((rp) => cleanupTicketWorktrees(rp).catch(() => undefined)));
         return json(res, 200, { state: store.reset(), ...(execState ? { execution: execState } : {}) });
@@ -1459,10 +1640,127 @@ export function createWorkerServer(opts = {}) {
   return http.createServer(createApiHandler(opts));
 }
 
+function buildAnomalyFloorEntry({ floor, appKey, appName, database, auditResult, storeState, clock }) {
+  if (auditResult) {
+    if (auditResult.mode === 'mcp_live') {
+      const mcp = auditResult.mcp || {};
+      let details = Array.isArray(mcp.details) && mcp.details.length > 0 ? mcp.details : null;
+      let totalCount = mcp.totalCount;
+      if (!details) {
+        const latest = (storeState?.anomalies || []).find(
+          (a) => a.appKey === appKey && (!clock?.indoDate || a.reportedDate === clock.indoDate),
+        );
+        if (latest) {
+          details = latest.details || [];
+          if (totalCount === undefined) totalCount = latest.count;
+        }
+      }
+      if (!details || details.length === 0) {
+        details = [
+          {
+            judul: `Database ${appName} Aman — Tidak Ada Anomali`,
+            rincian: `Pemeriksaan audit harian pada ${database || appKey} selesai dengan 0 temuan.`,
+            tabel: `Audit ${clock?.hm || '09:00'} · ${database || appKey}`,
+            jumlah: 0,
+            tingkat: 'sedang',
+          },
+        ];
+      }
+      const computedTotal =
+        totalCount !== undefined ? Number(totalCount) : details.reduce((s, d) => s + Number(d.jumlah || 0), 0);
+      return {
+        floor,
+        appKey,
+        appName,
+        pdam: mcp.pdam || 'PDAM Tirta Sukapura',
+        database,
+        ok: true,
+        error: null,
+        totalCount: computedTotal,
+        details,
+      };
+    }
+    return {
+      floor,
+      appKey,
+      appName,
+      pdam: 'PDAM Tirta Sukapura',
+      database,
+      ok: false,
+      error: auditResult.mcp?.error || auditResult.mcp?.reason || 'Audit MCP gagal dijalankan.',
+      totalCount: 0,
+      details: [],
+    };
+  }
+
+  const latest = (storeState?.anomalies || []).find((a) => a.appKey === appKey);
+  if (latest) {
+    return {
+      floor,
+      appKey,
+      appName,
+      pdam: latest.pdam || 'PDAM Tirta Sukapura',
+      database,
+      ok: true,
+      error: null,
+      totalCount: Number(latest.count ?? 0),
+      details: latest.details || [],
+    };
+  }
+  return {
+    floor,
+    appKey,
+    appName,
+    pdam: 'PDAM Tirta Sukapura',
+    database,
+    ok: true,
+    error: null,
+    totalCount: 0,
+    details: [
+      {
+        judul: `Database ${appName} Aman — Tidak Ada Anomali`,
+        rincian: `Belum ada temuan anomali tercatat pada ${database || appKey}.`,
+        tabel: `Audit ${clock?.hm || '09:00'} · ${database || appKey}`,
+        jumlah: 0,
+        tingkat: 'sedang',
+      },
+    ],
+  };
+}
+
+function buildAnomalyEmailFloorReports({ invResult, akResult, storeState, mcpStatus, clock }) {
+  const reports = [
+    buildAnomalyFloorEntry({
+      floor: 1,
+      appKey: 'inventori',
+      appName: 'Inventori',
+      database: mcpStatus?.http?.database || 'db_inventori_sukapura',
+      auditResult: invResult,
+      storeState,
+      clock,
+    }),
+  ];
+  if (akResult || mcpStatus?.akuntansi?.configured || (storeState?.anomalies || []).some((a) => a.appKey === 'akuntansi')) {
+    reports.push(
+      buildAnomalyFloorEntry({
+        floor: 2,
+        appKey: 'akuntansi',
+        appName: 'Akuntansi',
+        database: mcpStatus?.akuntansi?.database || 'db_akuntansi_sukapura',
+        auditResult: akResult,
+        storeState,
+        clock,
+      }),
+    );
+  }
+  return reports;
+}
+
 export function createAuditSchedulerRunner(targetStore = defaultStore, coord = defaultCoordinator, opts = {}) {
   const aiStore = opts.aiStore ?? defaultAiStore;
   const db = opts.db === undefined ? defaultDb : opts.db;
   const auditFn = opts.auditFn ?? executeAudit;
+  const sendEmailFn = opts.sendEmailFn ?? sendAnomalyEmails;
   const cooldownMs = opts.cooldownMs ?? 5 * 60_000;
   let lastAuditDay = db?.getJson?.('audit_scheduler_meta', null)?.lastAuditDay || '';
   let lastAttemptMs = 0;
@@ -1505,12 +1803,21 @@ export function createAuditSchedulerRunner(targetStore = defaultStore, coord = d
         return { ran: false, reason: 'account_locked' };
       }
       if (coord?.isUiActive?.()) await coord.waitForReady('anomali', 6500);
-      const res = await auditFn(targetStore, 'inventori');
-      if (res?.mode === 'mcp_live') {
-        const mcpStatus = getMcpConfigStatus(process.env);
-        if (mcpStatus.akuntansi?.configured) {
-          await auditFn(targetStore, 'akuntansi').catch((err) => console.error('[Audit 09:00 akuntansi gagal]', err));
-        }
+      const mcpStatus = getMcpConfigStatus(process.env);
+      const invRes = await auditFn(targetStore, 'inventori').catch((err) => ({
+        mode: 'error',
+        mcp: { ok: false, error: err instanceof Error ? err.message : String(err) },
+      }));
+      let akRes = null;
+      if (mcpStatus.akuntansi?.configured) {
+        akRes = await auditFn(targetStore, 'akuntansi').catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error('[Audit 09:00 akuntansi gagal]', msg);
+          return { mode: 'error', mcp: { ok: false, error: msg } };
+        });
+      }
+      const anyLive = invRes?.mode === 'mcp_live' || akRes?.mode === 'mcp_live';
+      if (anyLive) {
         lastAuditDay = clock.dayKey;
         db?.setJson?.('audit_scheduler_meta', {
           lastAuditDay: clock.dayKey,
@@ -1518,9 +1825,38 @@ export function createAuditSchedulerRunner(targetStore = defaultStore, coord = d
           updatedAt: new Date().toISOString(),
         });
         console.log(`[Audit Otomatis ${clock.hm} WIB] Selesai untuk ${clock.dayKey}`);
-        return { ran: true, dayKey: clock.dayKey, hm: clock.hm };
+        let emailResult = null;
+        try {
+          reloadMcpEnv(rootDir);
+          const emailCfg = resolveEmailConfig(opts.env || process.env, { db });
+          if (opts.sendEmailFn || emailCfg.configured) {
+            const floorReports = buildAnomalyEmailFloorReports({
+              invResult: invRes,
+              akResult: akRes,
+              storeState: targetStore.get?.(),
+              mcpStatus,
+              clock,
+            });
+            emailResult = await sendEmailFn({
+              env: opts.env || process.env,
+              db,
+              floorReports,
+              dateLabel: clock.indoDate,
+              timeLabel: clock.hm,
+              transportFactory: opts.emailTransportFactory,
+            });
+            if (emailResult?.ok && !emailResult.skipped && emailResult.deliveries?.length > 0) {
+              console.log(`[Email Anomali ${clock.hm} WIB] Terkirim ke ${emailResult.deliveries.map((d) => `${d.scope}:${d.to.join(',')}`).join(' | ')}`);
+            } else if (emailResult && !emailResult.ok && !emailResult.skipped) {
+              console.warn('[Email Anomali gagal]', emailResult.error || 'tidak diketahui');
+            }
+          }
+        } catch (emailErr) {
+          console.error('[Email Anomali gagal]', emailErr instanceof Error ? emailErr.message : String(emailErr));
+        }
+        return { ran: true, dayKey: clock.dayKey, hm: clock.hm, email: emailResult };
       }
-      return { ran: false, reason: 'audit_failed', error: res?.mcp?.error || 'unknown' };
+      return { ran: false, reason: 'audit_failed', error: invRes?.mcp?.error || akRes?.mcp?.error || 'unknown' };
     } catch (err) {
       console.error('[Audit 09:00 gagal]', err);
       return { ran: false, reason: 'exception', error: err instanceof Error ? err.message : String(err) };
@@ -1678,11 +2014,22 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
     const titleKey = `${tk.pdam}:${tk.appKey}:${tk.title}`;
     const extKey = tk.externalId ? `${tk.appKey}:${tk.externalId}` : null;
     if (!existingTitles.has(titleKey) && (!extKey || !existingExternal.has(extKey))) {
-      targetStore.addTicket(tk);
+      const prevIds = new Set((targetStore.get()?.tickets || []).map((t) => t.id));
+      const nextAddState = targetStore.addTicket(tk);
+      const createdTk =
+        (nextAddState?.tickets || []).find((t) => !prevIds.has(t.id)) ??
+        (tk.externalId
+          ? (nextAddState?.tickets || []).find((t) => String(t.externalId || '') === String(tk.externalId) && t.appKey === tk.appKey)
+          : null) ??
+        tk;
       existingTitles.add(titleKey);
       if (extKey) existingExternal.add(extKey);
-      newTickets.push(tk);
+      newTickets.push(createdTk);
     }
+  }
+  if (newTickets.length > 0) {
+    const notifier = opts.amoraNotifier === undefined ? (targetStore === defaultStore ? defaultAmoraNotifier : null) : opts.amoraNotifier;
+    notifier?.recordNewTasks?.(newTickets, sync.querySource || 'amora_sync');
   }
   return {
     ok: true,
@@ -1714,7 +2061,11 @@ export function createAmoraSyncRunner(targetStore = defaultStore, opts = {}) {
         amoraSt.mode !== 'mcp' &&
         (targetStore.get()?.tickets || []).some((t) => t.source === 'amora' && t.externalId && /^\d+$/.test(String(t.externalId).trim()));
       if (!amoraSt.configured && !hasCachedAmora) return { ran: false, reason: 'not_configured' };
-      const res = await syncAndImportAmoraTasks(targetStore, env, { ...opts, ...runCtx });
+      const res = await syncAndImportAmoraTasks(targetStore, env, {
+        ...opts,
+        ...runCtx,
+        amoraNotifier: opts.amoraNotifier ?? defaultAmoraNotifier,
+      });
       if (res.imported > 0) {
         const labels = res.newTickets.map((t) => `${t.appKey}#${t.externalId || '-'}`).join(', ');
         console.log(`[Amora Auto-Sync] ${res.imported} task baru masuk otomatis (${labels})`);
@@ -1738,8 +2089,8 @@ export function createAmoraSyncRunner(targetStore = defaultStore, opts = {}) {
 
 export function startAmoraSyncScheduler(targetStore = defaultStore, opts = {}) {
   const runSync = createAmoraSyncRunner(targetStore, opts);
-  const rawMs = Number(process.env.AMORA_SYNC_INTERVAL_MS || opts.intervalMs || 10_000);
-  const intervalMs = Number.isFinite(rawMs) && rawMs >= 5_000 ? rawMs : 10_000;
+  const rawMs = Number(process.env.AMORA_SYNC_INTERVAL_MS || opts.intervalMs || 5_000);
+  const intervalMs = Number.isFinite(rawMs) && rawMs >= 5_000 ? rawMs : 5_000;
   const bootTimer = setTimeout(() => {
     runSync().catch((err) => console.error('[Amora Auto-Sync awal gagal]', err));
   }, 2000);

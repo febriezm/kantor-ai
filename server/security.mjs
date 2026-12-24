@@ -422,24 +422,24 @@ export function authorizeApiRequest(req, pathname, env = process.env, opts = {})
     return { ok: true, status: 200 };
   }
 
-  const cfg = getAuthConfig(env);
-  if (!cfg.enabled) {
-    return { ok: true, status: 200, username: 'operator' };
-  }
-
   const authHeader = String(req?.headers?.authorization || '').trim();
   const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
   const altToken = String(req?.headers?.['x-api-token'] || '').trim();
   const candidate = bearerToken || altToken;
   const internalToken = String(opts.internalToken || '').trim();
+  const cfg = getAuthConfig(env);
 
   if (candidate) {
-    if (cfg.apiTokenConfigured && timingSafeMatch(candidate, cfg.apiToken)) {
-      return { ok: true, status: 200, via: 'api_token', username: cfg.username || 'api' };
-    }
     if (internalToken && timingSafeMatch(candidate, internalToken)) {
       return { ok: true, status: 200, via: 'internal_token', username: 'executor' };
     }
+    if (cfg.apiTokenConfigured && timingSafeMatch(candidate, cfg.apiToken)) {
+      return { ok: true, status: 200, via: 'api_token', username: cfg.username || 'api' };
+    }
+  }
+
+  if (!cfg.enabled) {
+    return { ok: true, status: 200, username: 'operator' };
   }
 
   if (opts.masterKey) {

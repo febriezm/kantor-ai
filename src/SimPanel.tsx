@@ -95,6 +95,76 @@ export interface GitFloorCredentialsStatus {
   updatedAt: string | null;
 }
 
+export interface EmailDeliveryItem {
+  scope: 'global' | 'floor1' | 'floor2';
+  scopeLabel: string;
+  to: string[];
+  totalCount: number;
+  ok: boolean;
+  messageId?: string | null;
+  error?: string;
+}
+
+export interface EmailIntegrationStatus {
+  enabled: boolean;
+  smtpConfigured: boolean;
+  anyRecipientConfigured: boolean;
+  configured: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  from: string;
+  hasPass: boolean;
+  passMask: string | null;
+  toGlobalList: string[];
+  toFloor1List: string[];
+  toFloor2List: string[];
+  toGlobalText: string;
+  toFloor1Text: string;
+  toFloor2Text: string;
+  smtpSource: 'db_secret' | 'env' | 'none';
+  recipientsSource: 'db_secret' | 'env' | 'none';
+  updatedAt: string | null;
+  lastVerifyStatus?: {
+    at: string;
+    ok: boolean;
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string | null;
+    error: string | null;
+  } | null;
+  lastTestStatus?: {
+    at: string;
+    ok: boolean;
+    scope: string;
+    to: string[];
+    messageId: string | null;
+    error: string | null;
+  } | null;
+  lastAnomalyDelivery: {
+    at: string;
+    dateLabel: string;
+    timeLabel: string;
+    ok: boolean;
+    partialOk: boolean;
+    deliveries: EmailDeliveryItem[];
+  } | null;
+  lastTaskDelivery?: {
+    at: string;
+    ticketId: string;
+    title: string;
+    floor: number;
+    trigger: string;
+    dateLabel: string;
+    timeLabel: string;
+    ok: boolean;
+    partialOk: boolean;
+    deliveries: EmailDeliveryItem[];
+  } | null;
+}
+
 export interface IntegrationStatus {
   amora: {
     configured: boolean;
@@ -123,6 +193,7 @@ export interface IntegrationStatus {
     anyConfigured: boolean;
     floors: Record<string, GitFloorCredentialsStatus>;
   };
+  email?: EmailIntegrationStatus;
   skills?: SkillsSummary;
 }
 

@@ -1811,6 +1811,7 @@ try {
         aiStore: { getAccountStatus: async () => ({ signedIn: true }), get: () => ({ loginSession: null }) },
         targetTime: '09:00',
         timeZone: 'Asia/Jakarta',
+        sendEmailFn: async () => ({ ok: true, skipped: 'unit_test', deliveries: [] }),
         auditFn: async (_store, appKey = 'inventori') => {
           auditedApps.push(appKey);
           return { mode: 'mcp_live' };
@@ -2054,7 +2055,9 @@ try {
         AMORA_MCP_TOKEN: 'am-tok',
         AMORA_MCP_DATABASE: 'db_aurora_apps_amora',
       };
-      const autoRunner = createAmoraSyncRunner(autoStore, { env: connEnv });
+      const { createAmoraTaskNotifier } = await import('../server/notifications.mjs');
+      const testNotifier = createAmoraTaskNotifier();
+      const autoRunner = createAmoraSyncRunner(autoStore, { env: connEnv, amoraNotifier: testNotifier });
       const firstRun = await autoRunner();
       assert.equal(firstRun.ran, true);
       assert.equal(firstRun.imported, 2);
@@ -2062,11 +2065,71 @@ try {
       assert.equal(fakeTickets.length, 3);
       assert.equal(fakeTickets[1].appKey, 'inventori');
       assert.equal(fakeTickets[2].appKey, 'akuntansi');
+      assert.equal(testNotifier.listRecent().length, 2);
+      assert.ok(testNotifier.listRecent().some((a) => a.externalId === '4401' && a.floor === 1));
+      assert.ok(testNotifier.listRecent().some((a) => a.externalId === '3706' && a.floor === 2));
       const secondRun = await autoRunner();
       assert.equal(secondRun.ran, true);
       assert.equal(secondRun.imported, 0);
       assert.equal(secondRun.removed, 0);
       assert.equal(fakeTickets.length, 3);
+      assert.equal(testNotifier.listRecent().length, 2);
+
+      // Uji HTTP webhook + /api/state amoraAlerts + /api/reset membersihkan amoraAlerts
+      const alertStateFile = path.join(os.tmpdir(), `aurora-alert-state-${Date.now()}.json`);
+      const alertSrv = httpMod.createServer(
+        createApiHandler({ stateFile: alertStateFile, internalToken: 'tok-alert-int' }),
+      );
+      await new Promise((r) => alertSrv.listen(0, '127.0.0.1', r));
+      const aBase = `http://127.0.0.1:${alertSrv.address().port}`;
+      try {
+        const hdrs = { 'Content-Type': 'application/json', Authorization: 'Bearer tok-alert-int' };
+        const wh = await (
+          await fetch(`${aBase}/api/amora/webhook`, {
+            method: 'POST',
+            headers: hdrs,
+            body: JSON.stringify({
+              externalId: '8801',
+              pdam: 'PDAM Tirta Sukapura',
+              appKey: 'akuntansi',
+              kind: 'bug',
+              title: 'Task baru notifikasi Amora Lt.2',
+            }),
+          })
+        ).json();
+        assert.equal(wh.ok, true);
+        const stAfterWh = await (await fetch(`${aBase}/api/state`, { headers: { Authorization: 'Bearer tok-alert-int' } })).json();
+        assert.equal(Array.isArray(stAfterWh.amoraAlerts), true);
+        assert.equal(stAfterWh.amoraAlerts.length, 1);
+        assert.equal(stAfterWh.amoraAlerts[0].floor, 2);
+        assert.equal(stAfterWh.amoraAlerts[0].externalId, '8801');
+        assert.ok(stAfterWh.amoraAlerts[0].ticketId);
+        const clrAlerts = await (await fetch(`${aBase}/api/amora/alerts/clear`, { method: 'POST', headers: hdrs, body: '{}' })).json();
+        assert.equal(clrAlerts.ok, true);
+        assert.equal(clrAlerts.amoraAlerts.length, 0);
+        const stAfterClrAlerts = await (await fetch(`${aBase}/api/state`, { headers: { Authorization: 'Bearer tok-alert-int' } })).json();
+        assert.equal(stAfterClrAlerts.amoraAlerts.length, 0);
+
+        // Webhook kedua lalu uji /api/reset juga membersihkan amoraAlerts
+        await fetch(`${aBase}/api/amora/webhook`, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({
+            externalId: '8802',
+            pdam: 'PDAM Tirta Sukapura',
+            appKey: 'inventori',
+            kind: 'request',
+            title: 'Task baru kedua',
+          }),
+        });
+        const rstRes = await fetch(`${aBase}/api/reset`, { method: 'POST', headers: hdrs, body: '{}' });
+        assert.equal(rstRes.status, 200);
+        const stAfterReset = await (await fetch(`${aBase}/api/state`, { headers: { Authorization: 'Bearer tok-alert-int' } })).json();
+        assert.equal(stAfterReset.amoraAlerts.length, 0);
+      } finally {
+        await new Promise((r) => alertSrv.close(r));
+        if (fsSync.existsSync(alertStateFile)) fsSync.rmSync(alertStateFile, { force: true });
+      }
 
       // Task #4401 dihapus di Amora -> Mission Board otomatis menghapus AMR-1, membiarkan AMR-MANUAL & #3706
       amoraDeleted = true;
@@ -2810,6 +2873,277 @@ try {
   } finally {
     restDb?.close();
     if (fsSync.existsSync(tmpRestDir)) fsSync.rmSync(tmpRestDir, { recursive: true, force: true });
+  }
+}
+
+// Uji Point 2: Pengiriman email temuan anomali jam 09:00 WIB (Global, Lt.1, Lt.2 + kondisi 0 kasus + API & scheduler)
+{
+  const fsSync = await import('node:fs');
+  const mailerMod = await import('../server/mailer.mjs');
+  const { createAppDatabase } = await import('../server/storage.mjs');
+  const { createWorkflowStore } = await import('../server/store.mjs');
+  const { createApiHandler, createAuditSchedulerRunner } = await import('../server/index.mjs');
+  const tmpMailDir = path.join(os.tmpdir(), `kantor-mailer-${Date.now()}`);
+  fsSync.mkdirSync(tmpMailDir, { recursive: true });
+  let mailDb = null;
+  try {
+    mailDb = createAppDatabase(root, { dbPath: path.join(tmpMailDir, 'mail.db') });
+    mailerMod.saveStoredEmailConfig(mailDb, {
+      enabled: true,
+      host: 'smtp.example.test',
+      port: 587,
+      secure: false,
+      user: 'bot@aurora.test',
+      pass: 'rahasia-smtp-1234',
+      from: 'Kantor AI <bot@aurora.test>',
+      toGlobal: 'lead@pdam.test, boss@pdam.test',
+      toFloor1: 'inv@pdam.test, lead@pdam.test', // lead@pdam.test terdeduplikasi agar tidak dobel
+      toFloor2: 'akunt@pdam.test',
+    });
+
+    const emailStatus = mailerMod.getEmailStatus({}, { db: mailDb });
+    assert.equal(emailStatus.smtpConfigured, true);
+    assert.equal(emailStatus.configured, true);
+    assert.equal(emailStatus.passMask, '••••1234');
+    assert.deepEqual(emailStatus.toGlobalList, ['lead@pdam.test', 'boss@pdam.test']);
+    assert.deepEqual(emailStatus.toFloor1List, ['inv@pdam.test', 'lead@pdam.test']);
+    assert.deepEqual(emailStatus.toFloor2List, ['akunt@pdam.test']);
+
+    const sentMails = [];
+    const mockTransportFactory = () => ({
+      verify: async () => true,
+      sendMail: async (payload) => {
+        sentMails.push(payload);
+        return { messageId: `<msg-${sentMails.length}@aurora.test>` };
+      },
+    });
+
+    const reportsZeroAndPositive = [
+      {
+        floor: 1,
+        appKey: 'inventori',
+        appName: 'Inventori',
+        database: 'db_inventori_sukapura',
+        ok: true,
+        totalCount: 0,
+        details: [
+          {
+            judul: 'Database Aman — Tidak Ada Anomali',
+            rincian: 'Seluruh 15 pengecekan normal.',
+            tabel: 'Audit 09:00 · db_inventori_sukapura',
+            jumlah: 0,
+            tingkat: 'sedang',
+          },
+        ],
+      },
+      {
+        floor: 2,
+        appKey: 'akuntansi',
+        appName: 'Akuntansi',
+        database: 'db_accis_sukapura_tasik',
+        ok: true,
+        totalCount: 3,
+        details: [
+          {
+            judul: 'Jurnal Tidak Balance <Selisih>',
+            rincian: 'Ditemukan 3 jurnal selisih.',
+            tabel: 'trx_jurnal · cek_anomali',
+            jumlah: 3,
+            tingkat: 'tinggi',
+          },
+        ],
+      },
+    ];
+
+    const outBatch = await mailerMod.sendAnomalyEmails({
+      env: {},
+      db: mailDb,
+      floorReports: reportsZeroAndPositive,
+      dateLabel: '24 Des 2026',
+      timeLabel: '09:00',
+      transportFactory: mockTransportFactory,
+    });
+    assert.equal(outBatch.ok, true);
+    assert.equal(sentMails.length, 3);
+
+    const mGlobal = sentMails.find((m) => m.to.includes('lead@pdam.test'));
+    const mFloor1 = sentMails.find((m) => m.to === 'inv@pdam.test');
+    const mFloor2 = sentMails.find((m) => m.to === 'akunt@pdam.test');
+    assert.ok(mGlobal && mGlobal.html.includes('Inventori') && mGlobal.html.includes('Akuntansi'));
+    assert.ok(mGlobal.html.includes('https://kantor.aurora-ai-rnd.web.id'));
+    assert.ok(mGlobal.subject.includes('3 Temuan Anomali'));
+    assert.ok(mFloor1 && mFloor1.subject.includes('Nihil / Aman 0 Kasus'));
+    assert.ok(mFloor1.html.includes('Inventori') && !mFloor1.html.includes('Jurnal Tidak Balance'));
+    assert.ok(mFloor2 && mFloor2.subject.includes('3 Temuan Anomali'));
+    assert.ok(mFloor2.html.includes('&lt;Selisih&gt;') && !mFloor2.html.includes('db_inventori_sukapura'));
+
+    // Verifikasi scheduler 09:00 WIB tetap mengirim email meski hasil audit 0 kasus
+    sentMails.length = 0;
+    const schedStore = createWorkflowStore(root, { db: mailDb });
+    const prevAkUrl = process.env.MCP_AKUNTANSI_URL;
+    const prevAkTok = process.env.MCP_AKUNTANSI_TOKEN;
+    process.env.MCP_AKUNTANSI_URL = 'https://mcp.example.test/mcp';
+    process.env.MCP_AKUNTANSI_TOKEN = 'tok-ak';
+    try {
+      const schedRunner = createAuditSchedulerRunner(
+        schedStore,
+        { isUiActive: () => false },
+        {
+          db: mailDb,
+          aiStore: { getAccountStatus: async () => ({ signedIn: true }), get: () => ({ loginSession: null }) },
+          targetTime: '09:00',
+          timeZone: 'Asia/Jakarta',
+          ignoreExistingState: true,
+          env: {},
+          emailTransportFactory: mockTransportFactory,
+          auditFn: async (st, appKey = 'inventori') => {
+            const next = st.auditAnomalies({
+              appKey,
+              pdam: 'PDAM Tirta Sukapura',
+              count: 0,
+              reportedAt: '09:00',
+              reportedDate: '25 Des 2026',
+              details: [{ judul: 'Database Aman', rincian: '0 kasus', tabel: appKey, jumlah: 0, tingkat: 'sedang' }],
+            });
+            return {
+              state: next,
+              mode: 'mcp_live',
+              mcp: {
+                ok: true,
+                pdam: 'PDAM Tirta Sukapura',
+                appKey,
+                totalCount: 0,
+                details: [{ judul: 'Database Aman', rincian: '0 kasus', tabel: appKey, jumlah: 0, tingkat: 'sedang' }],
+              },
+            };
+          },
+        },
+      );
+      const schedOut = await schedRunner(new Date('2026-12-25T02:00:00Z')); // 09:00 WIB
+      assert.equal(schedOut.ran, true);
+      assert.equal(schedOut.email?.ok, true);
+      assert.equal(sentMails.length, 3);
+      assert.ok(sentMails.every((m) => m.subject.includes('0 Kasus')));
+    } finally {
+      if (prevAkUrl === undefined) delete process.env.MCP_AKUNTANSI_URL;
+      else process.env.MCP_AKUNTANSI_URL = prevAkUrl;
+      if (prevAkTok === undefined) delete process.env.MCP_AKUNTANSI_TOKEN;
+      else process.env.MCP_AKUNTANSI_TOKEN = prevAkTok;
+    }
+
+    // Verifikasi HTTP endpoints /api/email/config & /api/email/test
+    const apiHandler = createApiHandler({
+      db: mailDb,
+      internalToken: 'tok-mail-int',
+      aiStore: { getAccountStatus: async () => ({ signedIn: true }), get: () => ({ accounts: [] }), getQuota: async () => [] },
+      emailTransportFactory: mockTransportFactory,
+    });
+    const invokeMailApi = (method, reqPath, bodyObj = null) =>
+      new Promise((resolve) => {
+        const res = {
+          statusCode: 200,
+          headers: {},
+          body: '',
+          writeHead(code, hdrs) {
+            this.statusCode = code;
+            this.headers = hdrs || {};
+          },
+          end(chunk) {
+            this.body = chunk ? String(chunk) : '';
+            resolve({ status: this.statusCode, data: JSON.parse(this.body || '{}') });
+          },
+        };
+        apiHandler(
+          {
+            method,
+            url: reqPath,
+            headers: { host: '127.0.0.1:3001', authorization: 'Bearer tok-mail-int' },
+            socket: { remoteAddress: '127.0.0.1' },
+            ...(bodyObj !== null ? { __rawBody: JSON.stringify(bodyObj) } : {}),
+          },
+          res,
+        );
+      });
+
+    const cfgPost = await invokeMailApi('POST', '/api/email/config', {
+      host: 'smtp.example.test',
+      port: 587,
+      toFloor1: 'only-f1@pdam.test',
+    });
+    assert.equal(cfgPost.status, 200);
+    assert.equal(cfgPost.data.verify?.ok, true);
+    assert.equal(cfgPost.data.email?.lastVerifyStatus?.ok, true);
+    assert.deepEqual(cfgPost.data.email?.toFloor1List, ['only-f1@pdam.test']);
+
+    sentMails.length = 0;
+    const testMailRes = await invokeMailApi('POST', '/api/email/test', { scope: 'floor1' });
+    assert.equal(testMailRes.status, 200);
+    assert.equal(testMailRes.data.ok, true);
+    assert.equal(testMailRes.data.email?.lastTestStatus?.ok, true);
+    assert.equal(sentMails[0]?.to, 'only-f1@pdam.test');
+
+    // Point 3: Notifikasi email saat task selesai (Global + per lantai, via AI execution & Kanban Done)
+    sentMails.length = 0;
+    const taskF1Out = await mailerMod.sendTaskCompletedEmails({
+      env: {},
+      db: mailDb,
+      trigger: 'ai_execution',
+      durationSec: 42,
+      featureBranch: 'feat/amr-701-inventori',
+      branchPushed: true,
+      transportFactory: mockTransportFactory,
+      ticket: {
+        id: 'AMR-701',
+        appKey: 'inventori',
+        pdam: 'PDAM Tirta Sukapura',
+        kind: 'request',
+        source: 'amora',
+        externalId: '701',
+        title: 'Tambah filter tanggal pada laporan mutasi stok',
+        checklist: [{ id: '1', text: 'Tambah filter tanggal', done: true }],
+        reportSummary: 'Filter tanggal mutasi stok berhasil ditambahkan.',
+      },
+    });
+    assert.equal(taskF1Out.ok, true);
+    assert.equal(sentMails.length, 2); // Global + Lt.1 saja (bukan Lt.2)
+    assert.ok(sentMails.some((m) => m.to.includes('lead@pdam.test')));
+    assert.ok(sentMails.some((m) => m.to === 'only-f1@pdam.test'));
+    assert.ok(!sentMails.some((m) => m.to === 'akunt@pdam.test'));
+    assert.ok(sentMails.every((m) => m.subject.includes('Task Selesai: AMR-701')));
+    assert.ok(sentMails.every((m) => m.html.includes('feat/amr-701-inventori')));
+    assert.ok(sentMails.every((m) => m.html.includes('https://kantor.aurora-ai-rnd.web.id')));
+
+    // Uji trigger manual Kanban (/api/tickets/stage -> done) mengirim email khusus lantai task tersebut + Global
+    sentMails.length = 0;
+    const createdAk = await invokeMailApi('POST', '/api/tickets', {
+      pdam: 'PDAM Tirta Sukapura',
+      appKey: 'akuntansi',
+      kind: 'bug',
+      title: 'Perbaiki saldo neraca bulanan',
+    });
+    assert.equal(createdAk.status, 201);
+    const akId = createdAk.data.state?.tickets?.[0]?.id;
+    assert.ok(akId);
+    const movedDone = await invokeMailApi('POST', '/api/tickets/stage', { ticketId: akId, stage: 'done' });
+    assert.equal(movedDone.status, 200);
+    assert.equal(movedDone.data.moved, true);
+    assert.equal(movedDone.data.emailNotify?.ok, true);
+    assert.equal(sentMails.length, 2); // Global + Lt.2 saja (bukan Lt.1)
+    assert.ok(sentMails.some((m) => m.to.includes('lead@pdam.test')));
+    assert.ok(sentMails.some((m) => m.to === 'akunt@pdam.test'));
+    assert.ok(!sentMails.some((m) => m.to === 'only-f1@pdam.test'));
+    assert.ok(sentMails.every((m) => m.html.includes('Dipindahkan ke kolom Done (Kanban)')));
+    assert.ok(mailerMod.getEmailStatus({}, { db: mailDb }).lastTaskDelivery?.ticketId === akId);
+
+    // Pindah keluar dari done ke dev_work tidak boleh mengirim email selesai lagi
+    sentMails.length = 0;
+    const movedBack = await invokeMailApi('POST', '/api/tickets/stage', { ticketId: akId, stage: 'dev_work' });
+    assert.equal(movedBack.status, 200);
+    assert.equal(sentMails.length, 0);
+    n++;
+  } finally {
+    mailDb?.close();
+    if (fsSync.existsSync(tmpMailDir)) fsSync.rmSync(tmpMailDir, { recursive: true, force: true });
   }
 }
 console.log(`${n} tes lulus`);
