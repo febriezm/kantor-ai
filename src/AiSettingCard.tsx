@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
+import type { ConnectionTestResult, FloorAccessState, IntegrationStatus, KnowledgeDoc } from './SimPanel';
+import SkillsTab, { type CustomSkillItem, type SkillFormPayload } from './SkillsTab';
+import { APP_CATALOG, formatIndoDateInput, formatJakartaTime } from './workflow';
 
 export interface AiModelOption {
   id: string;
@@ -117,6 +120,7 @@ export interface AiLiveTokenUsage {
 
 interface Props {
   open: boolean;
+  onClose?: () => void;
   ai: AiSettingsState | null;
   models: AiModelOption[];
   liveTicketId?: string | null;
@@ -125,6 +129,31 @@ interface Props {
   busy?: boolean;
   notice?: string | null;
   onClearNotice?: () => void;
+  workerOnline?: boolean;
+  activeFloor?: 1 | 2 | 'all';
+  floorAccess?: FloorAccessState | null;
+  onUnlockFloor?: (floor: number, key: string, operator?: string) => Promise<{ ok: boolean; error?: string }>;
+  onLockFloor?: (floor: number | 'all') => Promise<void> | void;
+  integrations?: IntegrationStatus | null;
+  knowledgeDocs?: KnowledgeDoc[];
+  connectionTest?: ConnectionTestResult | null;
+  connectionTestBusy?: boolean;
+  onTestConnections?: () => void;
+  onSaveAmoraToken?: (floor: 1 | 2, token: string) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
+  onSaveGitCredentials?: (
+    floor: 1 | 2,
+    payload: { username: string; token: string; clear?: boolean },
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
+  skills?: CustomSkillItem[];
+  skillsBusy?: boolean;
+  skillsNotice?: string | null;
+  syncNotice?: string | null;
+  onClearSkillsNotice?: () => void;
+  onClearSyncNotice?: () => void;
+  onRefreshSkills?: () => void;
+  onSaveSkill?: (payload: SkillFormPayload, isEdit: boolean) => Promise<boolean> | boolean;
+  onToggleSkill?: (id: string, enabled: boolean) => void;
+  onDeleteSkill?: (id: string) => void;
   onRefreshQuota: () => void;
   onLoginAccount: (opts: { mode: 'browser' | 'no-browser'; switchAccount?: boolean }) => void;
   onSubmitLoginCode: (code: string) => void;
@@ -179,14 +208,12 @@ function fmtSyncedAgo(iso: string | null, nowMs: number) {
 }
 
 function fmtTimeWib(iso: string | undefined) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return formatJakartaTime(iso);
 }
 
 export default function AiSettingCard({
   open,
+  onClose,
   ai,
   models,
   liveTicketId,
@@ -195,6 +222,28 @@ export default function AiSettingCard({
   busy,
   notice,
   onClearNotice,
+  workerOnline = false,
+  activeFloor = 1,
+  floorAccess = null,
+  onUnlockFloor,
+  onLockFloor,
+  integrations = null,
+  knowledgeDocs = [],
+  connectionTest = null,
+  connectionTestBusy = false,
+  onTestConnections,
+  onSaveAmoraToken,
+  onSaveGitCredentials,
+  skills = [],
+  skillsBusy = false,
+  skillsNotice = null,
+  syncNotice = null,
+  onClearSkillsNotice,
+  onClearSyncNotice,
+  onRefreshSkills,
+  onSaveSkill,
+  onToggleSkill,
+  onDeleteSkill,
   onRefreshQuota,
   onLoginAccount,
   onSubmitLoginCode,
@@ -217,6 +266,15 @@ export default function AiSettingCard({
   const [accCustomBin, setAccCustomBin] = useState('');
   const [accApiKey, setAccApiKey] = useState('');
   const [accPrefModel, setAccPrefModel] = useState('');
+  const [amoraTokenDrafts, setAmoraTokenDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [amoraTokenBusyFloor, setAmoraTokenBusyFloor] = useState<1 | 2 | null>(null);
+  const [gitUserDrafts, setGitUserDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [gitTokenDrafts, setGitTokenDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [gitBusyFloor, setGitBusyFloor] = useState<1 | 2 | null>(null);
+  const [fkInputs, setFkInputs] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [fkBusy, setFkBusy] = useState<1 | 2 | null>(null);
+  const [fkErr, setFkErr] = useState<Record<1 | 2, string | null>>({ 1: null, 2: null });
+  const [tab, setTab] = useState<'ai' | 'koneksi' | 'skills' | 'knowledge'>('ai');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const budgetEditing = useRef(false);
   const lastOpenedAuthUrlRef = useRef<string | null>(null);
@@ -303,23 +361,49 @@ export default function AiSettingCard({
     Boolean(ai?.headlessServer) ||
     (typeof window !== 'undefined' && !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname));
 
+  const floorApps = activeFloor === 'all' ? APP_CATALOG : APP_CATALOG.filter((a) => a.floor === activeFloor);
+
   return (
-    <section className="ko-sim ko-sim-panel ko-ai-card" aria-label="Pengaturan AI dan Token">
+    <section className={`ko-sim ko-sim-panel ko-ai-card${tab === 'knowledge' || tab === 'koneksi' ? ' is-knowledge' : ''}`} aria-label="Setting">
       <div className="ko-sim-head">
         <div>
-          <b>Setting AI</b>
+          <b>Setting</b>
           <small>
             <span className="ko-ai-live-dot" aria-hidden="true" style={!isAccountReady ? { background: '#f87171', boxShadow: 'none', animation: 'none' } : undefined} />
             {isAccountReady ? `Realtime · ${fmtSyncedAgo(ai?.quotaUpdatedAt ?? null, nowTick)}` : 'Belum Login / Terkunci'}
           </small>
         </div>
         <div className="ko-sim-head-acts">
-          <button type="button" disabled={busy || !isAccountReady} onClick={onRefreshQuota} title="Sinkronkan akun, model & kuota sekarang">
-            {busy ? '⏳' : '↻ Sync'}
-          </button>
+          {tab === 'ai' && (
+            <button type="button" disabled={busy || !isAccountReady} onClick={onRefreshQuota} title="Sinkronkan akun, model & kuota sekarang">
+              {busy ? '⏳' : '↻ Sync'}
+            </button>
+          )}
+          {onClose && (
+            <button type="button" className="ko-sim-close-btn" onClick={onClose} title="Tutup Setting">
+              <span className="ko-btn-ico" aria-hidden="true">✕</span>
+              <span>Tutup</span>
+            </button>
+          )}
         </div>
       </div>
 
+      <div className="ko-sim-tabs cols-4" role="tablist" aria-label="Tab Setting">
+        <button type="button" role="tab" aria-selected={tab === 'ai'} onClick={() => setTab('ai')}>
+          AI &amp; Token
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'koneksi'} onClick={() => setTab('koneksi')}>
+          Koneksi
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')}>
+          Skills ({skills.filter((s) => s.enabled).length})
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'knowledge'} onClick={() => setTab('knowledge')}>
+          Knowledge
+        </button>
+      </div>
+
+      {tab === 'ai' && (
       <div className="ko-sim-body ko-ai-body">
       <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
 
@@ -655,12 +739,14 @@ export default function AiSettingCard({
       {!isAccountReady ? (
         <div className="ko-sim-card">
           <div className="ko-sim-card-top">
-            <b>Setting AI Kosong</b>
-            <span className="ko-sim-badge warn">Terkunci</span>
+            <b>Langkah Mulai Pengguna Baru</b>
+            <span className="ko-sim-badge warn">Perlu Login AI</span>
           </div>
-          <small>
-            Seluruh informasi Model, Sisa Token &amp; Kuota, serta Pengeluaran Token dikosongkan. Maintenance PDAM dan Cek Anomali tidak dapat dilakukan sampai akun Antigravity login kembali.
-          </small>
+          <ol className="ko-guide-steps">
+            <li>Login akun Google Antigravity pada kartu <b>Akun Antigravity</b> di atas.</li>
+            <li>Buka tab <b>Koneksi</b> untuk mengisi JWT Amora, Git Push (<code>GIT_USERNAME</code> &amp; <code>GIT_TOKEN</code>), dan cek MCP DB per lantai.</li>
+            <li>Buka <b>🗂️ Kanban</b> untuk melihat task masuk atau klik <b>▶ Eksekusi AI</b> di <b>Maintenance PDAM</b>.</li>
+          </ol>
         </div>
       ) : (
         <>
@@ -797,18 +883,18 @@ export default function AiSettingCard({
             >
               {availableDates.map((d) => (
                 <option key={d} value={d}>
-                  {d === todayDate ? `${d} (Hari Ini)` : d}
+                  {d === todayDate ? `${formatIndoDateInput(d)} (Hari Ini)` : formatIndoDateInput(d)}
                 </option>
               ))}
             </select>
           ) : (
-            <span className="ko-sim-badge">{viewDaily?.date ?? '-'} · {viewDaily?.runs ?? 0}x run</span>
+            <span className="ko-sim-badge">{viewDaily?.date ? formatIndoDateInput(viewDaily.date) : '-'} · {viewDaily?.runs ?? 0}x run</span>
           )}
         </div>
         <div className="ko-ai-daily-total">
           <b>{fmt(viewUsedTotal)}</b>
           <span>
-            token {isViewingToday ? 'hari ini' : `pada ${viewDate}`} ({tasks.length} task · {viewDaily?.runs ?? 0}x run)
+            token {isViewingToday ? 'hari ini' : `pada ${formatIndoDateInput(viewDate)}`} ({tasks.length} task · {viewDaily?.runs ?? 0}x run)
             {addLive > 0 ? ` (+${fmt(addLive)} berjalan)` : ''}
           </span>
         </div>
@@ -833,7 +919,7 @@ export default function AiSettingCard({
         <button
           type="button"
           onClick={async () => {
-            const dateText = isViewingToday ? 'Hari Ini' : viewDate;
+            const dateText = isViewingToday ? 'Hari Ini' : formatIndoDateInput(viewDate);
             const ok = await confirm({
               title: `Reset Hitungan Token ${dateText}?`,
               message: `Total penggunaan (${fmt(viewUsedTotal)} token) dan daftar pengeluaran per task pada ${dateText} akan dihapus permanen.`,
@@ -844,14 +930,14 @@ export default function AiSettingCard({
           }}
           disabled={busy || (viewUsedTotal === 0 && tasks.length === 0)}
         >
-          Reset Hitungan {isViewingToday ? 'Hari Ini' : viewDate}
+          Reset Hitungan {isViewingToday ? 'Hari Ini' : formatIndoDateInput(viewDate)}
         </button>
       </div>
 
       <div className="ko-sim-card">
         <div className="ko-sim-card-top">
           <b>Pengeluaran Token per Task</b>
-          <span className="ko-sim-badge">{totalTaskCount} task · {viewDate || '-'}</span>
+          <span className="ko-sim-badge">{totalTaskCount} task · {viewDate ? formatIndoDateInput(viewDate) : '-'}</span>
         </div>
         {totalTaskCount > 0 ? (
           <ul className="ko-ai-task-list">
@@ -889,13 +975,499 @@ export default function AiSettingCard({
           </ul>
         ) : (
           <small>
-            Belum ada pemakaian token per task {isViewingToday ? 'hari ini' : `pada ${viewDate}`}. Klik ▶ Eksekusi pada task untuk mencatat token.
+            Belum ada pemakaian token per task {isViewingToday ? 'hari ini' : `pada ${formatIndoDateInput(viewDate)}`}. Klik ▶ Eksekusi pada task untuk mencatat token.
           </small>
         )}
       </div>
         </>
       )}
       </div>
+      )}
+
+      {tab === 'skills' && (
+        <SkillsTab
+          skills={skills}
+          workerOnline={workerOnline}
+          busy={skillsBusy}
+          notice={skillsNotice}
+          onClearNotice={onClearSkillsNotice}
+          onRefresh={() => onRefreshSkills?.()}
+          onSaveSkill={(payload, isEdit) => (onSaveSkill ? onSaveSkill(payload, isEdit) : false)}
+          onToggleSkill={(id, enabled) => onToggleSkill?.(id, enabled)}
+          onDeleteSkill={(id) => onDeleteSkill?.(id)}
+        />
+      )}
+
+      {tab === 'koneksi' && (
+        <div className="ko-sim-body ko-sim-kb-body">
+          <div className="ko-sim-card ko-know-conn-card">
+            <div className="ko-sim-card-top ko-know-conn-head">
+              <div>
+                <b>Koneksi Worker, Amora, Git &amp; MCP</b>
+                <small className="ko-know-sub">Atur Token JWT Amora, Kredensial Git Push &amp; uji MCP per lantai</small>
+              </div>
+              <span className={`ko-sim-badge ${workerOnline ? 'ok' : ''}`}>{workerOnline ? '● Online' : '● Offline'}</span>
+            </div>
+
+            <div className="ko-know-summary-grid">
+              {(() => {
+                const amoraText = (() => {
+                  if (activeFloor === 1 || activeFloor === 2) {
+                    const fTest = connectionTest?.amora.floors?.[String(activeFloor)];
+                    const fInfo = integrations?.amora.floors?.[String(activeFloor)];
+                    if (fTest) {
+                      if (!fTest.configured) return '⚠️ JWT belum diisi';
+                      if (fTest.ok) return `✅ Aktif (${fTest.activeTasks ?? 0} task aktif)`;
+                      return `⚠️ ${fTest.message.replace(/^Lt\.\d+:\s*/i, '')}`;
+                    }
+                    if (integrations?.amora.mode === 'mcp' && integrations.amora.configured) {
+                      return `Auto-Sync (${integrations.amora.database || integrations.amora.tool || 'MCP'})`;
+                    }
+                    if (fInfo?.configured) {
+                      return `Aktif · Write-Back ${fInfo.writeBackEnabled ? 'ON' : 'OFF'}`;
+                    }
+                    return '⚪ JWT belum diisi';
+                  }
+                  if (connectionTest) {
+                    if (!connectionTest.amora.configured) return '⚠️ JWT belum diisi';
+                    return `${connectionTest.amora.ok ? '✅' : '⚠️'} ${connectionTest.amora.message}`;
+                  }
+                  if (integrations?.amora.configured) {
+                    return integrations.amora.mode === 'rest'
+                      ? `Aktif · Write-Back ${integrations.amora.writeBackEnabled ? 'ON' : 'OFF'}`
+                      : `Auto-Sync (${integrations.amora.database || integrations.amora.tool || 'MCP'})`;
+                  }
+                  return '⚪ JWT belum diisi';
+                })();
+                const gitSummaryText = (() => {
+                  const floorsToShow = activeFloor === 1 || activeFloor === 2 ? [activeFloor] : [1, 2];
+                  const readyCount = floorsToShow.filter((fl) => integrations?.git?.floors?.[String(fl)]?.configured).length;
+                  if (floorsToShow.length === 1) {
+                    const fl = floorsToShow[0]!;
+                    const g = integrations?.git?.floors?.[String(fl)];
+                    return g?.configured ? `✅ ${g.username || 'Token'} (${g.tokenMask || '••••'})` : `⚪ Lt.${fl} belum diisi`;
+                  }
+                  return readyCount === 2 ? '✅ Lt.1 & Lt.2 siap' : readyCount === 1 ? '⚠️ 1 dari 2 lantai siap' : '⚪ Belum diisi';
+                })();
+                const mcpSummaryText = (() => {
+                  if (activeFloor === 1) {
+                    return connectionTest?.mcpInventori
+                      ? `${connectionTest.mcpInventori.ok ? '✅' : '⚠️'} ${connectionTest.mcpInventori.message}`
+                      : integrations?.mcp.http.configured
+                        ? `✅ ${integrations.mcp.http.database}`
+                        : '⚪ Belum disetel';
+                  }
+                  if (activeFloor === 2) {
+                    return connectionTest?.mcpAkuntansi
+                      ? `${connectionTest.mcpAkuntansi.ok ? '✅' : '⚠️'} ${connectionTest.mcpAkuntansi.message}`
+                      : integrations?.mcp.akuntansi?.configured
+                        ? `✅ ${integrations.mcp.akuntansi.database}`
+                        : '⚪ Belum disetel';
+                  }
+                  const okCount = [integrations?.mcp.http.configured, integrations?.mcp.akuntansi?.configured].filter(Boolean).length;
+                  return okCount === 2 ? '✅ Lt.1 & Lt.2 siap' : okCount === 1 ? '⚠️ 1 dari 2 siap' : '⚪ Belum disetel';
+                })();
+                const skillsText = connectionTest
+                  ? `${connectionTest.skills.ok ? '✅' : '⚠️'} ${connectionTest.skills.message}`
+                  : `${skills.filter((s) => s.enabled).length} aktif · ${skills.length} total`;
+                return (
+                  <>
+                    <div className="ko-know-summary-item">
+                      <small>
+                        Amora (
+                        {integrations?.amora.mode === 'rest'
+                          ? `REST API${integrations.amora.mcpFallbackAvailable ? ' + MCP' : ''}`
+                          : integrations?.amora.mode === 'mcp'
+                            ? 'MCP Auto-Sync'
+                            : 'REST / MCP'}
+                        )
+                      </small>
+                      <b title={amoraText}>{amoraText}</b>
+                    </div>
+                    <div className="ko-know-summary-item">
+                      <small>Git Push (Branch)</small>
+                      <b title={gitSummaryText}>{gitSummaryText}</b>
+                    </div>
+                    <div className="ko-know-summary-item">
+                      <small>MCP Database</small>
+                      <b title={mcpSummaryText}>{mcpSummaryText}</b>
+                    </div>
+                    <div className="ko-know-summary-item">
+                      <small>Custom Skills</small>
+                      <b title={skillsText}>{skillsText}</b>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="ko-know-floors">
+              {(([1, 2] as const).filter((fl) => activeFloor === 'all' || activeFloor === fl)).map((fl) => {
+                const fInfo = integrations?.amora.floors?.[String(fl)];
+                const fMeta = fInfo?.tokenMeta ?? null;
+                const fSource = fInfo?.tokenSource || 'none';
+                const fLabel = fl === 1 ? 'Lt. 1 · Inventori' : 'Lt. 2 · Akuntansi';
+                const sourceLabel =
+                  fSource === 'db_secret'
+                    ? 'Setting UI'
+                    : fSource === 'env'
+                      ? `.env`
+                      : fSource === 'auth_json'
+                        ? `Auth File`
+                        : null;
+                const keyItem = floorAccess?.floors?.[String(fl)];
+                const keyRequired = Boolean(keyItem?.required);
+                const floorKeyLocked = Boolean(workerOnline && keyRequired && !keyItem?.unlocked);
+                const mcpTest = fl === 1 ? connectionTest?.mcpInventori : connectionTest?.mcpAkuntansi;
+                const mcpCfg = fl === 1 ? integrations?.mcp.http : integrations?.mcp.akuntansi;
+                const mcpStatusText = mcpTest
+                  ? `${mcpTest.ok ? '✅' : '⚠️'} ${mcpTest.message}`
+                  : mcpCfg?.configured
+                    ? `Siap · ${mcpCfg.database}`
+                    : 'Belum disetel (.env)';
+                const jwtTest = (connectionTest?.amora as { floors?: Record<string, { ok?: boolean; configured?: boolean; message?: string }> } | undefined)?.floors?.[String(fl)];
+                const busyNow = amoraTokenBusyFloor === fl;
+                const draftVal = amoraTokenDrafts[fl] || '';
+                const gitInfo = integrations?.git?.floors?.[String(fl)];
+                const gitSourceLabel =
+                  gitInfo?.source === 'db_secret'
+                    ? 'Setting UI'
+                    : gitInfo?.source === 'env_floor'
+                      ? `.env Lt.${fl}`
+                      : gitInfo?.source === 'env_global'
+                        ? '.env Global'
+                        : null;
+                const gitBusyNow = gitBusyFloor === fl;
+                const gitUserDraft = gitUserDrafts[fl] || '';
+                const gitTokenDraft = gitTokenDrafts[fl] || '';
+                const floorReady = Boolean(fMeta?.valid && !fMeta.expired && (mcpTest ? mcpTest.ok : mcpCfg?.configured));
+                return (
+                  <div key={`amora-jwt-${fl}`} className={`ko-know-floor-box${floorKeyLocked ? ' is-locked' : ''}`}>
+                    <div className="ko-know-floor-head">
+                      <b>{fLabel}</b>
+                      <div className="ko-know-floor-pills">
+                        {keyRequired && (
+                          <span className={`ko-sim-badge ${floorKeyLocked ? 'warn' : 'ok'}`}>
+                            {floorKeyLocked ? '🔒 Key Terkunci' : '🔓 Key Terbuka'}
+                          </span>
+                        )}
+                        {keyRequired && !floorKeyLocked && onLockFloor && (
+                          <button
+                            type="button"
+                            className="ko-floor-mini-lock-btn"
+                            onClick={() => void onLockFloor(fl)}
+                            title={`Kunci kembali Key Lantai ${fl}`}
+                          >
+                            🔒 Kunci
+                          </button>
+                        )}
+                        <span className={`ko-sim-badge ${floorReady ? 'ok' : fMeta?.expired ? 'warn' : ''}`}>
+                          {jwtTest?.ok ? '✅ Terhubung' : fMeta?.valid && !fMeta.expired ? 'JWT Aktif' : 'Belum Lengkap'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {floorKeyLocked && onUnlockFloor && (
+                      <form
+                        className="ko-floor-mini-unlock"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const k = (fkInputs[fl] || '').trim();
+                          if (!k || fkBusy !== null) return;
+                          setFkErr((prev) => ({ ...prev, [fl]: null }));
+                          setFkBusy(fl);
+                          try {
+                            const res = await onUnlockFloor(fl, k);
+                            if (res.ok) setFkInputs((prev) => ({ ...prev, [fl]: '' }));
+                            else setFkErr((prev) => ({ ...prev, [fl]: res.error || `Key Lantai ${fl} salah.` }));
+                          } finally {
+                            setFkBusy(null);
+                          }
+                        }}
+                      >
+                        <input
+                          type="password"
+                          value={fkInputs[fl] || ''}
+                          onChange={(e) => setFkInputs((prev) => ({ ...prev, [fl]: e.target.value }))}
+                          placeholder={`Masukkan Key Lantai ${fl} untuk ubah koneksi...`}
+                          disabled={fkBusy === fl}
+                          autoComplete="current-password"
+                        />
+                        <button type="submit" disabled={fkBusy !== null || !(fkInputs[fl] || '').trim()}>
+                          {fkBusy === fl ? '⏳' : `🔓 Buka Lt.${fl}`}
+                        </button>
+                        {fkErr[fl] && <small className="ko-floor-auth-err">⚠ {fkErr[fl]}</small>}
+                      </form>
+                    )}
+
+                    <div className="ko-know-kv-list">
+                      <div className="ko-know-kv-row">
+                        <span className="ko-know-kv-k">MCP DB</span>
+                        <span className="ko-know-kv-v" title={mcpStatusText}>{mcpStatusText}</span>
+                      </div>
+                      <div className="ko-know-kv-row">
+                        <span className="ko-know-kv-k">JWT Amora</span>
+                        <span className="ko-know-kv-v">
+                          {!fMeta ? (
+                            <span className="ko-know-muted">⚪ Belum diisi · task Amora Lt.{fl} nonaktif</span>
+                          ) : fMeta.expired ? (
+                            <span className="ko-know-warn">⚠️ Kedaluwarsa · tempel JWT baru</span>
+                          ) : fMeta.valid ? (
+                            <>
+                              <span>
+                                ✅ Aktif{fMeta.username ? ` · #${fMeta.username}` : ''}
+                                {fMeta.expiresInDays !== null && fMeta.expiresInDays !== undefined ? ` · ~${Math.round(fMeta.expiresInDays)} hari` : ''}
+                              </span>
+                              {sourceLabel && <em className="ko-know-src-pill">{sourceLabel}</em>}
+                            </>
+                          ) : (
+                            <span className="ko-know-warn">⚠️ Format JWT tidak valid</span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="ko-know-kv-row">
+                        <span className="ko-know-kv-k">Git Push</span>
+                        <span className="ko-know-kv-v">
+                          {gitInfo?.configured ? (
+                            <>
+                              <span>
+                                ✅ Siap · {gitInfo.username || 'token'}
+                                {gitInfo.tokenMask ? ` (${gitInfo.tokenMask})` : ''}
+                              </span>
+                              {gitSourceLabel && <em className="ko-know-src-pill">{gitSourceLabel}</em>}
+                            </>
+                          ) : (
+                            <span className="ko-know-muted">⚪ Belum diisi · isi GIT_USERNAME &amp; GIT_TOKEN</span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+
+                    {onSaveAmoraToken && (
+                      <form
+                        className="ko-amora-jwt-form"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = draftVal.trim();
+                          if (!clean || amoraTokenBusyFloor !== null || floorKeyLocked) return;
+                          setAmoraTokenBusyFloor(fl);
+                          try {
+                            const out = await onSaveAmoraToken(fl, clean);
+                            if (out.ok) setAmoraTokenDrafts((prev) => ({ ...prev, [fl]: '' }));
+                          } finally {
+                            setAmoraTokenBusyFloor(null);
+                          }
+                        }}
+                      >
+                        <input
+                          type="password"
+                          value={draftVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAmoraTokenDrafts((prev) => ({ ...prev, [fl]: val }));
+                          }}
+                          placeholder={floorKeyLocked ? `Buka Key Lt.${fl} untuk ubah JWT` : `Tempel JWT Amora Lt.${fl}...`}
+                          disabled={!workerOnline || busyNow || floorKeyLocked}
+                          autoComplete="off"
+                        />
+                        <button
+                          type="submit"
+                          className="ko-sim-primary"
+                          disabled={!workerOnline || amoraTokenBusyFloor !== null || floorKeyLocked || !draftVal.trim()}
+                        >
+                          {busyNow ? '⏳' : `Simpan Lt.${fl}`}
+                        </button>
+                        {fSource === 'db_secret' && (
+                          <button
+                            type="button"
+                            className="warn"
+                            disabled={!workerOnline || amoraTokenBusyFloor !== null || floorKeyLocked}
+                            onClick={async () => {
+                              if (amoraTokenBusyFloor !== null || floorKeyLocked) return;
+                              setAmoraTokenBusyFloor(fl);
+                              try {
+                                await onSaveAmoraToken(fl, '');
+                              } finally {
+                                setAmoraTokenBusyFloor(null);
+                              }
+                            }}
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </form>
+                    )}
+
+                    {onSaveGitCredentials && (
+                      <div className="ko-git-cred-wrap">
+                        <form
+                          className="ko-git-cred-form"
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const u = gitUserDraft.trim();
+                            const t = gitTokenDraft.trim();
+                            if ((!u && !t) || gitBusyFloor !== null || floorKeyLocked) return;
+                            setGitBusyFloor(fl);
+                            try {
+                              const out = await onSaveGitCredentials(fl, { username: u, token: t });
+                              if (out.ok) {
+                                setGitUserDrafts((prev) => ({ ...prev, [fl]: '' }));
+                                setGitTokenDrafts((prev) => ({ ...prev, [fl]: '' }));
+                              }
+                            } finally {
+                              setGitBusyFloor(null);
+                            }
+                          }}
+                        >
+                          <input
+                            type="text"
+                            value={gitUserDraft}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setGitUserDrafts((prev) => ({ ...prev, [fl]: val }));
+                            }}
+                            placeholder={
+                              floorKeyLocked
+                                ? `Key Lt.${fl} terkunci`
+                                : gitInfo?.username
+                                  ? `GIT_USERNAME (${gitInfo.username})`
+                                  : `GIT_USERNAME Lt.${fl}`
+                            }
+                            disabled={!workerOnline || gitBusyNow || floorKeyLocked}
+                            autoComplete="off"
+                          />
+                          <input
+                            type="password"
+                            value={gitTokenDraft}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setGitTokenDrafts((prev) => ({ ...prev, [fl]: val }));
+                            }}
+                            placeholder={
+                              floorKeyLocked
+                                ? `Buka Key Lt.${fl}`
+                                : gitInfo?.configured
+                                  ? `GIT_TOKEN baru (opsional)`
+                                  : `GIT_TOKEN Lt.${fl}`
+                            }
+                            disabled={!workerOnline || gitBusyNow || floorKeyLocked}
+                            autoComplete="new-password"
+                          />
+                          <button
+                            type="submit"
+                            className="ko-sim-primary"
+                            disabled={
+                              !workerOnline ||
+                              gitBusyFloor !== null ||
+                              floorKeyLocked ||
+                              (!gitUserDraft.trim() && !gitTokenDraft.trim())
+                            }
+                          >
+                            {gitBusyNow ? '⏳' : `Simpan Git`}
+                          </button>
+                          {gitInfo?.source === 'db_secret' && (
+                            <button
+                              type="button"
+                              className="warn"
+                              disabled={!workerOnline || gitBusyFloor !== null || floorKeyLocked}
+                              onClick={async () => {
+                                if (gitBusyFloor !== null || floorKeyLocked) return;
+                                setGitBusyFloor(fl);
+                                try {
+                                  const out = await onSaveGitCredentials(fl, { username: '', token: '', clear: true });
+                                  if (out.ok) {
+                                    setGitUserDrafts((prev) => ({ ...prev, [fl]: '' }));
+                                    setGitTokenDrafts((prev) => ({ ...prev, [fl]: '' }));
+                                  }
+                                } finally {
+                                  setGitBusyFloor(null);
+                                }
+                              }}
+                            >
+                              Hapus
+                            </button>
+                          )}
+                        </form>
+                        <small className="ko-know-git-hint">
+                          Scope token GitLab/Git: centang <code>write_repository</code> (role minimal Developer).
+                        </small>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {onTestConnections && (
+              <button type="button" className="ko-sim-primary ko-know-test-btn" disabled={!workerOnline || connectionTestBusy} onClick={onTestConnections}>
+                {connectionTestBusy ? '⏳ Menguji Koneksi...' : '🔌 Test Koneksi MCP, Amora & Skills'}
+              </button>
+            )}
+            <AutoNotice as="small" className="ko-sim-notice" message={syncNotice} onDone={onClearSyncNotice} />
+          </div>
+        </div>
+      )}
+
+      {tab === 'knowledge' && (
+        <div className="ko-sim-body ko-sim-kb-body">
+          <div className="ko-sim-card">
+            <div className="ko-sim-card-top">
+              <b>Alur Kerja Kantor AI</b>
+              <span className="ko-sim-badge ok">4 Langkah</span>
+            </div>
+            <ol className="ko-guide-steps">
+              <li><b>Setup Koneksi:</b> Login Antigravity di <b>AI &amp; Token</b>, lalu isi JWT Amora &amp; Git Push di tab <b>Koneksi</b>.</li>
+              <li><b>Kelola Task:</b> Buka <b>🗂️ Kanban</b> untuk memantau task Amora, berdiskusi di komentar, atau klik <b>+ Buat Task</b>.</li>
+              <li><b>Eksekusi AI:</b> Pilih task lalu klik <b>▶ Eksekusi AI</b> di <b>Maintenance PDAM</b> sampai selesai &amp; QA lulus.</li>
+              <li><b>Review &amp; Push:</b> Klik <b>🔍 Diff Kode</b> lalu <b>🚀 Push Branch</b> ke origin, kemudian merge manual ke <code>development</code> → <code>production</code>.</li>
+            </ol>
+          </div>
+
+          {floorApps.map((app) => {
+            const liveDoc = knowledgeDocs.find((d) => d.appKey === app.key);
+            const mcpOk = app.key === 'akuntansi' ? integrations?.mcp.akuntansi?.configured : integrations?.mcp.http.configured;
+            return (
+              <div key={app.key} className="ko-sim-card">
+                <div className="ko-sim-card-top">
+                  <b>Lt. {app.floor} · {app.nama}</b>
+                  <span className={`ko-sim-badge ${app.ready === false && !mcpOk ? 'warn' : 'ok'}`}>
+                    {app.ready === false && !mcpOk ? 'Kerangka Siap' : 'Git + Read-Only DB'}
+                  </span>
+                </div>
+                <p>{app.ringkasanKnowledge}</p>
+                <div className="ko-sim-meta-row">
+                  <code>{app.knowledgeFile}</code>
+                  <code>{app.mcpDb}</code>
+                </div>
+                <div className="ko-sim-kb-grid">
+                  <div>
+                    <b>Modul Utama</b>
+                    <ul>
+                      {app.modulUtama.map((m) => (
+                        <li key={m}>{m}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <b>Tabel Kunci (Read-Only)</b>
+                    <ul>
+                      {app.tabelKunci.map((tb) => (
+                        <li key={tb}><code>{tb}</code></li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                {liveDoc && (
+                  <details className="ko-sim-details">
+                    <summary>Lihat dokumen lengkap {liveDoc.file}</summary>
+                    <pre className="ko-sim-md">{liveDoc.content}</pre>
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

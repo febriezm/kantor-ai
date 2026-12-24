@@ -17,6 +17,7 @@ import {
   slugifyAccountId,
 } from './accounts.mjs';
 import { resolveMasterKey } from './security.mjs';
+import { getClockPartsInZone } from '../src/workflow.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,13 +41,10 @@ function resolveAgyBin() {
 const toLocalDate = (dInput = new Date()) => {
   const d = dInput instanceof Date ? dInput : new Date(dInput);
   if (Number.isNaN(d.getTime())) return todayLocal();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return getClockPartsInZone(d, 'Asia/Jakarta').dayKey;
 };
 
-const todayLocal = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const todayLocal = () => getClockPartsInZone(new Date(), 'Asia/Jakarta').dayKey;
 
 const emptyDaily = (date = todayLocal()) => ({
   date,

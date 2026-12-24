@@ -8,3 +8,5 @@ server/logs
 server/attachments
 server/*.db*
 server/.aurora-master.key
+**/auth.json
+ai-amora-scanner/chrome-profile

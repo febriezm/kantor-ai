@@ -18,6 +18,11 @@ export interface TicketDiffResponse {
   appName?: string;
   mergeStatus?: string | null;
   worktreeCleaned?: boolean;
+  alreadyMergedInGit?: boolean;
+  hasOrigin?: boolean;
+  remoteBranchExists?: boolean;
+  branchAheadCount?: number;
+  needsPush?: boolean;
   mode?: 'worktree' | 'branch';
   workDir?: string;
   baseBranch?: string;
@@ -59,7 +64,7 @@ function classifyDiffLine(line: string): 'hdr' | 'hunk' | 'add' | 'del' | 'ctx' 
 export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked = false, floorNumber }: Props) {
   const confirm = useConfirm();
   const [loading, setLoading] = useState(false);
-  const [actionBusy, setActionBusy] = useState<'merge' | 'cleanup' | null>(null);
+  const [actionBusy, setActionBusy] = useState<'cleanup' | 'push' | null>(null);
   const [actionNotice, setActionNotice] = useState<{ kind: 'ok' | 'warn'; text: string; allowForceCleanup?: boolean } | null>(null);
   const [data, setData] = useState<TicketDiffResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,30 +110,31 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
     return () => window.removeEventListener('keydown', onKey);
   }, [ticketId, onClose]);
 
-  const handleGitMerge = async () => {
-    if (!ticketId || actionBusy) return;
-    setActionBusy('merge');
+  const handleGitPush = async () => {
+    if (!ticketId || actionBusy || !data?.branch) return;
+    setActionBusy('push');
     setActionNotice(null);
     try {
-      const res = await fetch('/api/tickets/git-merge', {
+      const res = await fetch('/api/tickets/git-push', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticketId, cleanupAfter: true }),
+        body: JSON.stringify({ ticketId, branch: data.branch }),
       });
       const body = await res.json();
       if (body?.state && onStateSync) onStateSync(body.state);
       if (!res.ok || !body?.ok) {
-        setActionNotice({ kind: 'warn', text: body?.error || 'Gagal menggabungkan branch.' });
+        setActionNotice({ kind: 'warn', text: body?.error || `Gagal push branch ${data.branch} ke origin.` });
       } else {
-        const wtNote = body.cleanedWorktree > 0 ? ' & worktree dibersihkan' : '';
         setActionNotice({
           kind: 'ok',
-          text: `Branch ${body.branch} digabungkan ke ${body.baseBranch} (${body.mergeCommitHash || 'commit baru'})${wtNote}.`,
+          text:
+            body.message ||
+            `Branch ${data.branch} berhasil di-push ke origin/${data.branch}. Silakan merge manual ke development lalu production.`,
         });
         await loadDiff();
       }
     } catch {
-      setActionNotice({ kind: 'warn', text: 'Gagal terhubung ke backend worker saat merge Git.' });
+      setActionNotice({ kind: 'warn', text: 'Gagal terhubung ke backend worker saat push branch Git.' });
     } finally {
       setActionBusy(null);
     }
@@ -136,12 +142,15 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
 
   const handleWorktreeCleanup = async (force = false) => {
     if (!ticketId || actionBusy) return;
+    const isWt = data?.mode === 'worktree';
     const ok = await confirm({
       title: force ? `Hapus Paksa Worktree ${ticketId}?` : `Hapus Worktree ${ticketId}?`,
       message: force
         ? `Seluruh perubahan yang belum di-commit pada worktree .aurora-worktrees/${ticketId} akan dihapus permanen.`
-        : `Folder worktree sementara .aurora-worktrees/${ticketId} akan dihapus.`,
-      detail: `Aksi Gabung ke ${data?.baseBranch || 'development'} akan dinonaktifkan permanen untuk task ini.`,
+        : isWt
+          ? `Folder worktree sementara .aurora-worktrees/${ticketId} akan dihapus.`
+          : `Worktree / penggabungan untuk branch ${data?.branch || ticketId} akan ditutup dan dibersihkan.`,
+      detail: `Hanya folder worktree sementara (.aurora-worktrees) yang dihapus; branch fitur (${data?.branch || ticketId}) dan commit Anda tetap tersimpan di Git.`,
       confirmLabel: force ? 'Ya, Hapus Paksa' : 'Ya, Hapus Worktree',
     });
     if (!ok) return;
@@ -165,8 +174,8 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
         setActionNotice({
           kind: 'ok',
           text: body.cleaned > 0
-            ? `Folder worktree ${ticketId} berhasil dibersihkan. Aksi Gabung ke development dinonaktifkan untuk task ini.`
-            : 'Worktree sudah tidak aktif. Aksi Gabung ke development dinonaktifkan untuk task ini.',
+            ? `Folder worktree ${ticketId} berhasil dibersihkan (branch ${data?.branch || ticketId} tetap tersimpan).`
+            : 'Worktree sudah dibersihkan.',
         });
         setData((prev) => (prev ? { ...prev, worktreeCleaned: true } : prev));
         await loadDiff();
@@ -182,9 +191,12 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
 
   const lines = data?.diffText ? data.diffText.split(/\r?\n/) : [];
   const files = data?.files ?? [];
-  const canMerge = Boolean(data?.branch && data?.baseBranch && data.branch !== data.baseBranch && data.branch !== '-');
-  const isMergedDev = data?.mergeStatus === 'merged_dev' || data?.mergeStatus === 'merged_prod';
-  const mergeBlockedByCleanup = Boolean(data?.worktreeCleaned);
+  const protectedBranches = new Set(['HEAD', 'development', 'production', 'main', 'master', '-']);
+  const isFeatureBranch = Boolean(data?.branch && !protectedBranches.has(data.branch));
+  const isMergedDev = Boolean(data?.mergeStatus === 'merged_dev' || data?.mergeStatus === 'merged_prod' || data?.alreadyMergedInGit);
+  const branchPushedSynced = Boolean(data?.hasOrigin && isFeatureBranch && data?.remoteBranchExists && !data?.needsPush);
+  const canPushBranch = Boolean(data?.hasOrigin && isFeatureBranch && data?.needsPush);
+  const canCleanWorktree = Boolean(data?.mode === 'worktree' && !data?.worktreeCleaned);
 
   return (
     <div className="ko-diff-overlay" role="dialog" aria-modal="true" aria-label={`Diff Kode ${ticketId}`} onClick={onClose}>
@@ -200,11 +212,16 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
               )}
               {isMergedDev && (
                 <span className="ko-sim-badge ok">
-                  {data?.mergeStatus === 'merged_prod' ? '✓ Merged ke production' : '✓ Merged ke development'}
+                  ✓ Merged ke {data?.baseBranch || 'development'}
                 </span>
               )}
-              {mergeBlockedByCleanup && (
-                <span className="ko-sim-badge warn">🧹 Worktree Dihapus (Gabung Diblokir)</span>
+              {data?.hasOrigin && isFeatureBranch && (
+                <span className={`ko-sim-badge ${branchPushedSynced ? 'ok' : 'warn'}`}>
+                  {branchPushedSynced ? `✓ Branch di-push ke origin` : `⬆ Siap push ke origin`}
+                </span>
+              )}
+              {data?.worktreeCleaned && (
+                <span className="ko-sim-badge">🧹 Worktree Dibersihkan</span>
               )}
               {data?.branch && (
                 <span className="ko-sim-badge">
@@ -220,10 +237,12 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
           </div>
           <div className="ko-diff-actions">
             <button type="button" className="ko-diff-btn" disabled={loading || Boolean(actionBusy)} onClick={loadDiff}>
-              {loading ? '⏳' : '↻ Muat Ulang'}
+              <span className="ko-btn-ico" aria-hidden="true">{loading ? '⏳' : '↻'}</span>
+              <span>{loading ? 'Memuat…' : 'Muat Ulang'}</span>
             </button>
-            <button type="button" className="ko-diff-btn close" onClick={onClose} aria-label="Tutup diff">
-              ✕
+            <button type="button" className="ko-diff-btn" onClick={onClose} aria-label="Tutup diff">
+              <span className="ko-btn-ico" aria-hidden="true">✕</span>
+              <span>Tutup</span>
             </button>
           </div>
         </header>
@@ -233,7 +252,7 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
             as="div"
             message={actionNotice?.text ?? null}
             className={`ko-diff-notice ${actionNotice?.kind || 'ok'}`}
-            durationMs={actionNotice?.allowForceCleanup ? 9000 : 5000}
+            durationMs={actionNotice?.allowForceCleanup || actionNotice?.kind === 'warn' ? 12000 : 5500}
             onDone={() => setActionNotice(null)}
           >
             {actionNotice ? (
@@ -259,7 +278,9 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
             <p className="ko-diff-empty warn">⚠ {error}</p>
           ) : files.length === 0 && !data?.diffText ? (
             <p className="ko-diff-empty">
-              Belum ada perubahan kode terdeteksi pada branch/worktree <code>{data?.branch || '-'}</code>.
+              {isMergedDev
+                ? `✓ Branch ${data?.branch || ticketId} sudah digabungkan ke ${data?.baseBranch || 'development'}.`
+                : `Belum ada perubahan kode terdeteksi pada branch/worktree ${data?.branch || '-'}.`}
             </p>
           ) : (
             <>
@@ -295,45 +316,39 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
           )}
         </div>
 
-        {(canMerge || data?.mode === 'worktree' || mergeBlockedByCleanup) && (
+        {(isFeatureBranch || canCleanWorktree || data?.worktreeCleaned) && (
           <footer className="ko-diff-foot">
             <span className="ko-diff-foot-hint">
-              {mergeBlockedByCleanup
-                ? `Worktree untuk ${ticketId} sudah dihapus — aksi Gabung ke ${data?.baseBranch || 'development'} dinonaktifkan.`
-                : floorLocked
-                  ? `🔑 Akses Lantai ${floorNumber ?? ''} terkunci. Buka Key Lantai ${floorNumber ?? ''} untuk gabung/hapus worktree.`
-                  : data?.mode === 'worktree'
-                    ? 'Gabung ke branch dasar & hapus worktree sementara, atau bersihkan worktree saja.'
-                    : 'Branch dapat digabungkan ke branch dasar langsung dari repo utama.'}
+              {floorLocked
+                ? `🔑 Akses Lantai ${floorNumber ?? ''} terkunci. Buka Key Lantai ${floorNumber ?? ''} untuk push/hapus worktree.`
+                : branchPushedSynced
+                  ? `✓ Branch ${data?.branch} sudah di-push ke origin/${data?.branch} — silakan merge manual ke development lalu production.`
+                  : canPushBranch
+                    ? `Push branch ${data?.branch} ke origin agar dapat Anda merge manual ke development → production.`
+                    : `Branch ${data?.branch || ticketId} siap pada repositori lokal.`}
             </span>
-            {!mergeBlockedByCleanup && (
-              <div className="ko-diff-foot-btns">
-                {data?.mode === 'worktree' && (
-                  <button
-                    type="button"
-                    className="ko-diff-btn cleanup"
-                    disabled={Boolean(actionBusy) || floorLocked}
-                    onClick={() => handleWorktreeCleanup(false)}
-                  >
-                    {actionBusy === 'cleanup' ? '⏳ Membersihkan…' : '🧹 Hapus Worktree'}
-                  </button>
-                )}
-                {canMerge && (
-                  <button
-                    type="button"
-                    className="ko-diff-btn merge"
-                    disabled={Boolean(actionBusy) || floorLocked}
-                    onClick={handleGitMerge}
-                  >
-                    {actionBusy === 'merge'
-                      ? '⏳ Menggabungkan…'
-                      : data?.mode === 'worktree'
-                        ? `🔀 Gabung ke ${data?.baseBranch || 'development'} & Cleanup`
-                        : `🔀 Gabung ke ${data?.baseBranch || 'development'}`}
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="ko-diff-foot-btns">
+              {canCleanWorktree && (
+                <button
+                  type="button"
+                  className="ko-diff-btn cleanup"
+                  disabled={Boolean(actionBusy) || floorLocked}
+                  onClick={() => handleWorktreeCleanup(false)}
+                >
+                  {actionBusy === 'cleanup' ? '⏳ Membersihkan…' : '🧹 Hapus Worktree'}
+                </button>
+              )}
+              {canPushBranch && (
+                <button
+                  type="button"
+                  className="ko-diff-btn push"
+                  disabled={Boolean(actionBusy) || floorLocked}
+                  onClick={handleGitPush}
+                >
+                  {actionBusy === 'push' ? '⏳ Mengirim branch…' : `🚀 Push ${data?.branch}`}
+                </button>
+              )}
+            </div>
           </footer>
         )}
       </div>

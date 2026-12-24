@@ -1,6 +1,6 @@
 /**
  * Paduan: Hologram Blueprint Malam (acuan hero laman AI Agent). Malam biru-hitam, lantai grid cyan bercahaya, dinding kaca
- * tipis berangka, meja & agen low-poly gelap bertepi garis cyan, monitor menyala, Mission Board hologram kuning,
+ * tipis berangka, meja & agen low-poly gelap bertepi garis cyan, monitor menyala, Kanban Board hologram kuning,
  * partikel data mengalir dari meja ke board.
  */
 import {
@@ -85,7 +85,7 @@ export const hologram: PembangunGaya = {
           s.simpan({ dispose: () => (g.geometry.dispose(), (g.material as LineBasicMaterial).dispose(), g.removeFromParent()) });
         }
         pasang(s.simpan(new PlaneGeometry(140, 140)), s.simpan(new MeshBasicMaterial({ color: '#02060d' })), 0, Y - 0.04, 0).rotation.x = -Math.PI / 2;
-        // Partikel data: dari tiap meja aktif (dicari saat render pertama / pergantian lantai) naik melengkung ke Mission Board.
+        // Partikel data: dari tiap meja aktif (dicari saat render pertama / pergantian lantai) naik melengkung ke Kanban Board.
         const N = 160;
         const geo = s.simpan(new BufferGeometry());
         const pos = new Float32Array(N * 3);

@@ -290,7 +290,7 @@ t('parseTabularMcp mengurai output sp_simentor_anomali', () => {
   assert.equal(parsed[1].keterangan, 'Jumlah stok yang minus');
   assert.equal(parsed[1].jumlah, '3');
 });
-const { parseAgyStreamLine, parseAgyStreamEvents, createTicketExecutor, buildExecutionPrompt, classifyExecutionProfile, buildAgySpawnConfig } = await import(
+const { parseAgyStreamLine, parseAgyStreamEvents, createTicketExecutor, buildExecutionPrompt, classifyExecutionProfile, buildAgySpawnConfig, markExecutedChecklistDone, buildChecklistCommitMessage } = await import(
   '../server/executor.mjs'
 );
 const { buildCleanCliEnv, createOutputDeduper, createSafeLogStreamOps } = await import('../server/process-tools.mjs');
@@ -314,11 +314,13 @@ const {
   cleanupTicketWorktrees,
   commitTicketBranch,
   discoverCandidateModuleFiles,
+  getGitCredentialsStatus,
   getTicketDiffSnapshot,
   getWorktreeMode,
   prepareTicketBranch,
   prepareTicketWorkspace,
   resolveAppRepoPath,
+  resolveFloorGitCredentials,
   resolveTicketWorkDir,
   runRepoQaVerification,
 } = await import('../server/repo-tools.mjs');
@@ -404,6 +406,51 @@ t('executor: Fast-Track task ringan, spawn args, & kelanjutan klarifikasi prompt
   fastSim = W.advanceSimulation(fastSim, { ticketId: fastSim.tickets[0].id, toStage: 'done', summary: 'Ringkasan: ubah label' });
   assert.equal(fastSim.tickets[0].stage, 'done');
   assert.equal(fastSim.tickets[0].mergeStatus, 'ready_for_merge');
+
+  // Uji markExecutedChecklistDone (parsial vs seluruh checklist)
+  const partialChk = markExecutedChecklistDone(
+    [
+      { id: 'c1', text: 'Checklist 1', done: false },
+      { id: 'c2', text: 'Checklist 2', done: false },
+      { id: 'c3', text: 'Checklist 3', done: false },
+    ],
+    [{ id: 'c1', text: 'Checklist 1', done: false }],
+  );
+  assert.equal(partialChk[0].done, true);
+  assert.equal(partialChk[1].done, false);
+  assert.equal(partialChk[2].done, false);
+  assert.equal(partialChk.filter((x) => !x.done).length, 2);
+
+  const finalChk = markExecutedChecklistDone(
+    partialChk,
+    [
+      { id: 'c2', text: 'Checklist 2', done: false },
+      { id: 'c3', text: 'Checklist 3', done: false },
+    ],
+  );
+  assert.equal(finalChk.filter((x) => !x.done).length, 0);
+
+  // Uji buildChecklistCommitMessage (1 checklist vs multi checklist vs task biasa) & prompt commitMessage
+  const singleChkMsg = buildChecklistCommitMessage(lightTicket, 'inventori', [
+    { id: '501', text: 'Perbaiki export excel mutasi stok', done: false },
+  ]);
+  assert.equal(singleChkMsg, 'feat(inventori): Perbaiki export excel mutasi stok (AMR-200 #501)');
+  const multiChkMsg = buildChecklistCommitMessage(
+    { ...lightTicket, kind: 'bug' },
+    'akuntansi',
+    [
+      { id: '601', text: 'Perbaiki jurnal selisih', done: false },
+      { id: '602', text: 'Tambah filter tanggal', done: false },
+    ],
+  );
+  assert.equal(multiChkMsg, 'fix(akuntansi): Perbaiki jurnal selisih; Tambah filter tanggal (AMR-200 · 2 checklist)');
+  const promptWithChecklist = buildExecutionPrompt(
+    { ...lightTicket, checklist: [{ id: '501', text: 'Perbaiki export excel mutasi stok', done: false }] },
+    'http://127.0.0.1:3001',
+    root,
+    { focusChecklist: [{ id: '501', text: 'Perbaiki export excel mutasi stok', done: false }] },
+  );
+  assert.ok(promptWithChecklist.includes('feat(inventori): Perbaiki export excel mutasi stok (AMR-200 #501)'));
 });
 
 // Uji pre-scan modul, auto-prepare branch, auto-commit aman, & Auto-QA pada repo sementara
@@ -1206,6 +1253,76 @@ try {
     assert.equal(gitMergeJson.state.tickets.find((t) => t.id === wtTicket2.id).mergeStatus, 'merged_dev');
     assert.ok(fs.readFileSync(path.join(tmpWtRepo, 'app', 'views', 'index.js'), 'utf8').includes('Footer Baru'));
     assert.equal(resolveTicketWorkDir(tmpWtRepo, wtTicket2.id), tmpWtRepo);
+    const mergedSnap2 = await getTicketDiffSnapshot(tmpWtRepo, wtTicket2.id, wtBranch2);
+    assert.equal(mergedSnap2.ok, true);
+    assert.equal(mergedSnap2.alreadyMergedInGit, true);
+    assert.ok(mergedSnap2.diffText.includes('Footer Baru'));
+
+    // Uji push branch fitur ke bare remote origin -> origin/development tetap bersih, hanya branch fitur yang ter-push
+    const tmpBareOrigin = fs.mkdtempSync(path.join(os.tmpdir(), 'aurora-bare-origin-'));
+    try {
+      execGit('git', ['init', '--bare', tmpBareOrigin], { windowsHide: true });
+      execGit('git', ['-C', tmpWtRepo, 'remote', 'add', 'origin', tmpBareOrigin], { windowsHide: true });
+      const beforePushDiff = await (await fetch(`${base}/api/tickets/diff?ticketId=${encodeURIComponent(wtTicket2.id)}`)).json();
+      assert.equal(beforePushDiff.hasOrigin, true);
+      assert.equal(beforePushDiff.remoteBranchExists, false);
+      assert.equal(beforePushDiff.needsPush, true);
+
+      const pushRes = await fetch(`${base}/api/tickets/git-push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId: wtTicket2.id, branch: wtBranch2 }),
+      });
+      assert.equal(pushRes.status, 200);
+      const pushJson = await pushRes.json();
+      assert.equal(pushJson.ok, true);
+      assert.equal(pushJson.pushed, true);
+      assert.equal(pushJson.branch, wtBranch2);
+      assert.equal(pushJson.remoteBranchExists, true);
+      assert.equal(pushJson.needsPush, false);
+      const diffAfterPush = await (await fetch(`${base}/api/tickets/diff?ticketId=${encodeURIComponent(wtTicket2.id)}`)).json();
+      assert.equal(diffAfterPush.hasOrigin, true);
+      assert.equal(diffAfterPush.remoteBranchExists, true);
+      assert.equal(diffAfterPush.branchAheadCount, 0);
+      assert.equal(diffAfterPush.needsPush, false);
+
+      // Push langsung ke branch development wajib ditolak (400)
+      const denyBasePush = await fetch(`${base}/api/tickets/git-push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId: wtTicket2.id, branch: 'development' }),
+      });
+      assert.equal(denyBasePush.status, 400);
+
+      // Uji kredensial Git per lantai (unit isolation: Lt.1 vs Lt.2, db_secret override, tokenMask)
+      const unitEnvCreds = resolveFloorGitCredentials(1, {
+        GIT_USERNAME_1: 'inv-user',
+        GIT_TOKEN_1: 'secret-inv-1234',
+        GIT_USERNAME_2: 'ak-user',
+        GIT_TOKEN_2: 'secret-ak-9876',
+      });
+      assert.equal(unitEnvCreds.username, 'inv-user');
+      assert.equal(unitEnvCreds.token, 'secret-inv-1234');
+      assert.equal(unitEnvCreds.source, 'env_floor');
+      const unitEnvF2 = resolveFloorGitCredentials(2, {
+        GIT_USERNAME_1: 'inv-user',
+        GIT_TOKEN_1: 'secret-inv-1234',
+      });
+      assert.equal(unitEnvF2.configured, false);
+      const unitStatus = getGitCredentialsStatus({
+        GIT_USERNAME_1: 'inv-user',
+        GIT_TOKEN_1: 'secret-inv-1234',
+      });
+      assert.equal(unitStatus.floors['1'].tokenMask, '••••1234');
+      assert.equal(unitStatus.floors['2'].configured, false);
+    } finally {
+      try {
+        execGit('git', ['-C', tmpWtRepo, 'remote', 'remove', 'origin'], { windowsHide: true });
+      } catch {
+        /* abaikan */
+      }
+      if (fs.existsSync(tmpBareOrigin)) fs.rmSync(tmpBareOrigin, { recursive: true, force: true });
+    }
 
     // Tiket ketiga: jika worktree sudah dihapus via POST /api/tickets/worktree-cleanup, maka POST /api/tickets/git-merge wajib ditolak (400)
     const wtCreate3 = await (
@@ -1679,6 +1796,12 @@ try {
     assert.equal(wibExact.dayKey, '2026-12-23');
     assert.equal(wibExact.hm, '09:00');
     assert.equal(wibExact.indoDate, '23 Des 2026');
+    assert.equal(wibExact.indoDateLong, 'Rabu, 23 Desember 2026');
+    assert.equal(wibExact.isoDay, 3);
+    assert.equal(W.formatIndoDateInput('2026-12-24'), '24 Des 2026');
+    assert.equal(W.formatJakartaTime('2026-12-24T05:30:00Z'), '12:30');
+    assert.equal(W.formatJakartaDateTime('2026-12-24T05:30:00Z'), '24 Des 2026 · 12:30 WIB');
+    assert.equal(W.formatJakartaCommentDateTime('2026-12-24T06:34:00Z'), '24 Desember 2026, 13:34 WIB');
     const auditedApps = [];
     const runSched = createAuditSchedulerRunner(
       { get: () => ({ anomalies: [] }) },
@@ -2187,6 +2310,119 @@ try {
       assert.equal(relock2.status, 200);
       const relockJson = await relock2.json();
       assert.equal(relockJson.floorAccess.floors['2'].unlocked, false);
+
+      // Uji Simpan JWT Amora per lantai: hanya perlu Key lantai terkait (Lt.1 terbuka -> 200, Lt.2 terkunci -> 403)
+      const saveJwtLt1 = await fPost(
+        '/api/amora/token',
+        { floor: 1, token: '' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(saveJwtLt1.status, 200);
+      const saveJwtLt2Denied = await fPost(
+        '/api/amora/token',
+        { floor: 2, token: '' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(saveJwtLt2Denied.status, 403);
+
+      // Uji Simpan Kredensial Git per lantai (AES-256-GCM DB + pembatasan Key per lantai + masking di /api/state)
+      const saveGitLt1 = await fPost(
+        '/api/git/credentials',
+        { floor: 1, username: 'dev-inv', token: 'tok_inv_secret_1234' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(saveGitLt1.status, 200);
+      const saveGitLt1Json = await saveGitLt1.json();
+      assert.equal(saveGitLt1Json.ok, true);
+      assert.equal(saveGitLt1Json.git.floors['1'].configured, true);
+      assert.equal(saveGitLt1Json.git.floors['1'].username, 'dev-inv');
+      assert.equal(saveGitLt1Json.git.floors['1'].tokenMask, '••••1234');
+      assert.equal(saveGitLt1Json.git.floors['1'].source, 'db_secret');
+
+      const saveGitLt2Denied = await fPost(
+        '/api/git/credentials',
+        { floor: 2, username: 'dev-ak', token: 'tok_ak_secret_5678' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(saveGitLt2Denied.status, 403);
+
+      // Unlock Lt.2 lewat unlock cookie baru untuk menyimpan Lt.2
+      const unl2ForGit = await fPost('/api/floors/unlock', { floor: 2, key: 'kunci-lt2-scrypt', operator: 'Budi' }, { Cookie: cookieLt1Only });
+      assert.equal(unl2ForGit.status, 200);
+      const cookieBothForGit = [
+        cookieLt1Only.split('; ')[0],
+        ...(unl2ForGit.headers.getSetCookie ? unl2ForGit.headers.getSetCookie() : [unl2ForGit.headers.get('set-cookie')])
+          .filter(Boolean)
+          .map((c) => c.split(';')[0]),
+      ].join('; ');
+      const saveGitLt2 = await fPost(
+        '/api/git/credentials',
+        { floor: 2, username: 'dev-ak', token: 'tok_ak_secret_5678' },
+        { Cookie: cookieBothForGit },
+      );
+      assert.equal(saveGitLt2.status, 200);
+      const saveGitLt2Json = await saveGitLt2.json();
+      assert.equal(saveGitLt2Json.git.floors['2'].username, 'dev-ak');
+      assert.equal(saveGitLt2Json.git.floors['2'].tokenMask, '••••5678');
+
+      // Update username saja pada Lt.1 mempertahankan token terenkripsi sebelumnya
+      const updGitUser1 = await fPost(
+        '/api/git/credentials',
+        { floor: 1, username: 'dev-inv-2', token: '' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(updGitUser1.status, 200);
+      const updGitUser1Json = await updGitUser1.json();
+      assert.equal(updGitUser1Json.git.floors['1'].username, 'dev-inv-2');
+      assert.equal(updGitUser1Json.git.floors['1'].tokenMask, '••••1234');
+
+      // Raw token tidak pernah bocor ke GET /api/state
+      const floorStateRaw = await (await fetch(`${fBase}/api/state`)).text();
+      assert.equal(floorStateRaw.includes('tok_inv_secret_1234'), false);
+      assert.equal(floorStateRaw.includes('tok_ak_secret_5678'), false);
+      const floorStateJson = JSON.parse(floorStateRaw);
+      assert.equal(floorStateJson.integrations.git.floors['1'].username, 'dev-inv-2');
+      assert.equal(floorStateJson.integrations.git.floors['2'].username, 'dev-ak');
+
+      // Hapus Lt.1 tidak menghapus Lt.2, dan simpan username tanpa token setelah hapus ditolak (400)
+      const clrGitLt1 = await (await fPost('/api/git/credentials', { floor: 1, clear: true }, { Cookie: cookieLt1Only })).json();
+      assert.equal(clrGitLt1.ok, true);
+      assert.equal(clrGitLt1.cleared, true);
+      assert.equal(clrGitLt1.git.floors['2'].username, 'dev-ak');
+      const missTokGit1 = await fPost('/api/git/credentials', { floor: 1, username: 'dev-inv-3', token: '' }, { Cookie: cookieLt1Only });
+      assert.equal(missTokGit1.status, 400);
+      await fPost('/api/git/credentials', { floor: 2, clear: true }, { Cookie: cookieBothForGit });
+      await fPost('/api/floors/lock', { floor: 2 }, { Cookie: cookieBothForGit });
+
+      // Uji Kanban stage move endpoint (Lt.1 terbuka boleh pindah, Lt.2 terkunci 403)
+      const moveLt1 = await fPost(
+        '/api/tickets/stage',
+        { ticketId: createdTicketId, stage: 'qa_test' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(moveLt1.status, 200);
+      const moveLt1Json = await moveLt1.json();
+      assert.equal(moveLt1Json.moved, true);
+      assert.equal(moveLt1Json.state.tickets.find((x) => x.id === createdTicketId)?.stage, 'qa_test');
+
+      const lt2TicketId = (await allowLt2.json()).state.tickets[0].id;
+      const moveLt2Denied = await fPost(
+        '/api/tickets/stage',
+        { ticketId: lt2TicketId, stage: 'done' },
+        { Cookie: cookieLt1Only },
+      );
+      assert.equal(moveLt2Denied.status, 403);
+
+      // Uji fungsi murni Kanban column mapping & moveTicketStage
+      assert.equal(W.KANBAN_COLUMNS.length, 4);
+      assert.equal(W.ticketKanbanColumn({ id: 'T-1', stage: 'intake_pm' }), 'todo');
+      assert.equal(W.ticketKanbanColumn({ id: 'T-1', stage: 'intake_pm' }, 'T-1'), 'in_progress');
+      assert.equal(W.ticketKanbanColumn({ id: 'T-1', stage: 'dev_work' }), 'in_progress');
+      assert.equal(W.ticketKanbanColumn({ id: 'T-1', stage: 'qa_test' }), 'review_qa');
+      assert.equal(W.ticketKanbanColumn({ id: 'T-1', stage: 'done' }), 'done');
+      const movedLocal = W.moveTicketStage(moveLt1Json.state, createdTicketId, 'done', '21:40');
+      assert.equal(movedLocal.moved, true);
+      assert.equal(movedLocal.state.tickets.find((x) => x.id === createdTicketId)?.stage, 'done');
     } finally {
       if (prevFloorAuthEnabled === undefined) delete process.env.AUTH_ENABLED;
       else process.env.AUTH_ENABLED = prevFloorAuthEnabled;
@@ -2210,6 +2446,370 @@ try {
     db1?.close();
     db2?.close();
     if (fsSync.existsSync(tmpSecDir)) fsSync.rmSync(tmpSecDir, { recursive: true, force: true });
+  }
+}
+
+// Uji parse ringkasan riwayat log persisten untuk card Eksekusi AI pasca-restart / ganti task
+{
+  const fsSync = await import('node:fs');
+  const { createTicketExecutor } = await import('../server/executor.mjs');
+  const tmpExecDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'aurora-exec-log-'));
+  try {
+    const logsDir = path.join(tmpExecDir, 'server', 'logs');
+    fsSync.mkdirSync(logsDir, { recursive: true });
+    fsSync.writeFileSync(
+      path.join(logsDir, 'AMR-999.log'),
+      [
+        '===== eksekusi AMR-999 mulai 2026-12-22T12:30:38.945Z | profil=Mode Cepat =====',
+        '[20:30:38] 🚀 Mulai AMR-999: "Tes task selesai"',
+        '[20:30:41] 🔗 Sesi AI Terhubung: ID sesi a7ba3bb8 aktif.',
+        '[20:31:24] ✅ SELESAI (46 dtk): AMR-999 selesai dieksekusi dalam 46 dtk.',
+      ].join('\n'),
+    );
+    const ex = createTicketExecutor(tmpExecDir, null);
+    const logRes = ex.getExecutionLogs('AMR-999', 100);
+    assert.equal(logRes.exists, true);
+    assert.equal(logRes.summary?.status, 'done');
+    assert.equal(logRes.summary?.durationSec, 46);
+    assert.equal(logRes.summary?.conversationId, 'a7ba3bb8');
+    assert.equal(logRes.summary?.feed?.length, 3);
+    assert.equal(logRes.summary?.feed?.[0]?.kind, 'success');
+    n++;
+  } finally {
+    if (fsSync.existsSync(tmpExecDir)) fsSync.rmSync(tmpExecDir, { recursive: true, force: true });
+  }
+}
+
+// Uji Amora REST API (Bearer JWT, board/detail sync, download resmi /tasks/attachments/{id}/download, write-back, & MCP fallback)
+{
+  const fsSync = await import('node:fs');
+  const {
+    decodeAmoraJwtMeta,
+    getAmoraStatus,
+    resolveAmoraRestAuth,
+    syncAmoraTasks,
+    syncTicketProgressToAmora,
+    writeBackAmoraStatus,
+  } = await import('../server/amora.mjs');
+  const { prepareTaskAttachmentsContext } = await import('../server/attachments.mjs');
+  const { createAppDatabase } = await import('../server/storage.mjs');
+
+  const futureExp = Math.floor(Date.now() / 1000) + 86400 * 10;
+  const fakePayload = Buffer.from(JSON.stringify({ username: '950', role: 'staff', role_level: 4, iat: futureExp - 100, exp: futureExp })).toString('base64url');
+  const fakeJwt = `hdr.${fakePayload}.sig`;
+
+  const meta = decodeAmoraJwtMeta(fakeJwt);
+  assert.equal(meta?.valid, true);
+  assert.equal(meta?.expired, false);
+  assert.equal(meta?.username, '950');
+  assert.ok((meta?.expiresInDays ?? 0) >= 9);
+
+  const tmpRestDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'aurora-amora-rest-'));
+  let restDb = null;
+  try {
+    restDb = createAppDatabase(tmpRestDir, { dbPath: path.join(tmpRestDir, 'test.db') });
+    // Pastikan ai-amora-scanner/auth.json tidak otomatis aktif jika AMORA_AUTH_FILE kosong & Token DB kosong
+    const scannerDir = path.join(tmpRestDir, 'ai-amora-scanner');
+    fsSync.mkdirSync(scannerDir, { recursive: true });
+    fsSync.writeFileSync(path.join(scannerDir, 'auth.json'), JSON.stringify({ accessToken: fakeJwt }), 'utf8');
+    const noFallbackAuth = resolveAmoraRestAuth(
+      { AMORA_MODE: 'rest', AMORA_BASE_URL: 'https://task-api.erpsystempdam.com', AMORA_API_TOKEN: '', AMORA_AUTH_FILE: '' },
+      { db: restDb, rootDir: tmpRestDir },
+    );
+    assert.equal(noFallbackAuth.configured, false);
+    assert.equal(noFallbackAuth.tokenSource, 'none');
+
+    restDb.setSecret('amora_api_token_1', fakeJwt);
+    const mockEnv = {
+      AMORA_MODE: 'auto',
+      AMORA_BASE_URL: 'https://task-api.erpsystempdam.com',
+      AMORA_WRITE_BACK: 'true',
+      AMORA_MCP_URL: 'http://127.0.0.1:8788/mcp',
+      AMORA_MCP_DATABASE: 'db_amora_fallback',
+    };
+    const st = getAmoraStatus(mockEnv, { db: restDb, rootDir: tmpRestDir });
+    assert.equal(st.mode, 'rest');
+    assert.equal(st.mcpFallbackAvailable, true);
+    assert.equal(st.writeBackEnabled, true);
+    assert.equal(st.tokenSource, 'db_secret');
+    assert.equal(st.floors?.['1']?.configured, true);
+    assert.equal(st.floors?.['2']?.configured, false);
+    assert.equal(resolveAmoraRestAuth(mockEnv, { db: restDb, rootDir: tmpRestDir, floor: 2 }).configured, false);
+
+    let card3811Status = 'in_progress';
+    const calls = [];
+    const mockFetch = async (url, init = {}) => {
+      const commentText =
+        typeof FormData !== 'undefined' && init.body instanceof FormData
+          ? String(init.body.get('comment_text') || '')
+          : String(init.body || '');
+      calls.push({ url: String(url), method: init.method || 'GET', headers: init.headers || {}, body: init.body, commentText });
+      if (String(url).includes('/references/user')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: [
+                { id: 698, username: '950', name: 'Febrie Zaeni Muchtar' },
+                { id: 676, username: '945', name: 'Ramdani Pratama Saepudin' },
+              ],
+            }),
+        };
+      }
+      if (String(url).includes('/tasks/board')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: [
+                {
+                  id: 3811,
+                  title: 'Lap Barang PRC',
+                  status: card3811Status,
+                  priority: 'High',
+                  client_id: 51,
+                  product_id: 44,
+                  categories: [{ name: 'BE' }],
+                },
+                {
+                  id: 3812,
+                  title: 'Task Done Lt.1',
+                  status: 'done',
+                  priority: 'Low',
+                  client_id: 51,
+                  product_id: 44,
+                },
+                {
+                  id: 3901,
+                  title: 'Task Lt.2 Akuntansi (Belum Isi JWT Lt.2)',
+                  status: 'todo',
+                  client_id: 51,
+                  product_id: 21,
+                },
+                {
+                  id: 3785,
+                  title: 'Task PDAM Lain (Tirta Patriot)',
+                  status: 'todo',
+                  client_id: 50,
+                  product_id: 21,
+                },
+                {
+                  id: 3430,
+                  title: 'Manajemen Aset Sukapura (Produk di luar Lantai 1 & 2)',
+                  status: 'todo',
+                  client_id: 51,
+                  product_id: 29,
+                },
+              ],
+            }),
+        };
+      }
+      if (String(url).endsWith('/tasks/3811') && (!init.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: {
+                id: 3811,
+                title: 'Lap Barang PRC',
+                description: '<p>Sesuaikan laporan barang</p>',
+                status: card3811Status,
+                client_id: 51,
+                product_id: 44,
+                can_edit: true,
+                can_interact: true,
+                checklist_items: [{ id: 8771, title: 'Cek query Excel', is_done: false, position: 1 }],
+                task_comments: [
+                  {
+                    id: 2080,
+                    sender_user_id: 698,
+                    created_at: '2026-12-24T06:34:00.000Z',
+                    comment_text: 'Contoh laporan',
+                    task_attachments: [
+                      {
+                        id: 1217,
+                        file_name: 'contoh-prc.txt',
+                        file_path: 'resources/uploads/tasks/3811/1798-contoh-prc.txt',
+                        mime_type: 'text/plain',
+                        file_size: 16,
+                      },
+                    ],
+                  },
+                  {
+                    id: 2081,
+                    sender_user_id: 698,
+                    created_at: '2026-12-24T06:35:00.000Z',
+                    comment_text: '',
+                    task_attachments: [
+                      {
+                        id: 1218,
+                        file_name: 'contoh-only.xlsx',
+                        mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        file_size: 722944,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+        };
+      }
+      if (String(url).endsWith('/tasks/3812') && (!init.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: {
+                id: 3812,
+                title: 'Task Done Lt.1',
+                status: 'done',
+                client_id: 51,
+                product_id: 44,
+              },
+            }),
+        };
+      }
+      if (String(url).endsWith('/tasks/attachments/1217/download')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([['content-type', 'text/plain']]),
+          arrayBuffer: async () => Buffer.from('ISI CONTOH PRC\n'),
+        };
+      }
+      if (String(url).endsWith('/resources/uploads/tasks/3811/1798-contoh-prc.txt')) {
+        return { ok: false, status: 404, headers: new Map(), arrayBuffer: async () => new ArrayBuffer(0) };
+      }
+      if (String(url).endsWith('/tasks/3811/status') || String(url).includes('/checklists/') || String(url).endsWith('/tasks/3811/comments')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 200, data: { id: 999 } }) };
+      }
+      return { ok: false, status: 404, text: async () => '' };
+    };
+
+    const synced = await syncAmoraTasks(mockEnv, { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch });
+    assert.equal(synced.ok, true);
+    assert.equal(synced.mode, 'rest');
+    assert.equal(synced.tasks.length, 2);
+    const t3811 = synced.tasks.find((x) => x.externalId === '3811');
+    const t3812 = synced.tasks.find((x) => x.externalId === '3812');
+    assert.equal(t3811?.stage, 'dev_work');
+    assert.equal(t3812?.stage, 'done');
+    assert.equal(synced.tasks.some((x) => x.externalId === '3901'), false);
+    assert.equal(synced.unconfiguredFloors.includes(2), true);
+    assert.equal(t3811.attachments[0].url, 'https://task-api.erpsystempdam.com/tasks/attachments/1217/download');
+    assert.equal(t3811.checklist[0].id, '8771');
+    assert.equal(t3811.amoraComments?.length, 2);
+    assert.equal(t3811.amoraComments[0].text, 'Contoh laporan');
+    assert.equal(t3811.amoraComments[0].senderId, '698');
+    assert.equal(t3811.amoraComments[0].author, 'Febrie Zaeni Muchtar');
+    assert.equal(t3811.amoraComments[1].text, '');
+    assert.equal(t3811.amoraComments[1].attachments?.[0]?.name, 'contoh-only.xlsx');
+    assert.equal(synced.restOutOfScopeIds.has('3785'), true);
+    assert.equal(synced.restOutOfScopeIds.has('3430'), true);
+
+    // Uji auto-prune task PDAM/produk lain & task Lt.2 saat JWT Lt.2 belum diisi, sekaligus pertahankan task manual
+    const { syncAndImportAmoraTasks } = await import('../server/index.mjs');
+    const { createWorkflowStore } = await import('../server/store.mjs');
+    const pruneStore = createWorkflowStore(tmpRestDir, { db: restDb });
+    pruneStore.addTicket({ externalId: '3785', source: 'amora', pdam: 'Tirta Patriot', appKey: 'akuntansi', kind: 'request', title: 'Bocor PDAM lain' });
+    pruneStore.addTicket({ source: 'amora', pdam: 'PDAM Tirta Sukapura', appKey: 'inventori', kind: 'request', title: 'Task Manual Lokal' });
+    const restOnlyEnv = { ...mockEnv, AMORA_MODE: 'rest' };
+    const pruneOut = await syncAndImportAmoraTasks(pruneStore, restOnlyEnv, { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch });
+    assert.equal(pruneOut.ok, true);
+    assert.equal(pruneOut.removed, 1);
+    assert.equal(pruneOut.imported, 2);
+    assert.equal(pruneStore.get().tickets.some((x) => x.externalId === '3785'), false);
+    assert.equal(pruneStore.get().tickets.some((x) => x.externalId === '3811'), true);
+    assert.equal(pruneStore.get().tickets.some((x) => x.externalId === '3812' && x.stage === 'done'), true);
+
+    // Uji sinkronisasi status Amora -> Kantor AI (In Progress -> Review -> Done, serta tetap pertahankan sub-tahap tech_doc dalam Review)
+    card3811Status = 'review';
+    const revOut = await syncAndImportAmoraTasks(pruneStore, restOnlyEnv, { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch });
+    assert.equal(revOut.updated, 1);
+    const local3811Rev = pruneStore.get().tickets.find((x) => x.externalId === '3811');
+    assert.equal(local3811Rev?.stage, 'qa_test');
+
+    // Sub-tahap tech_doc di kolom yang sama (Review / QA) tidak ditimpa balik ke qa_test
+    pruneStore.moveTicketStage(local3811Rev.id, 'tech_doc');
+    const keepSubOut = await syncAndImportAmoraTasks(pruneStore, restOnlyEnv, { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch });
+    assert.equal(keepSubOut.updated, 0);
+    assert.equal(pruneStore.get().tickets.find((x) => x.externalId === '3811')?.stage, 'tech_doc');
+
+    card3811Status = 'done';
+    const doneOut = await syncAndImportAmoraTasks(pruneStore, restOnlyEnv, { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch });
+    assert.equal(doneOut.updated, 1);
+    assert.equal(pruneStore.get().tickets.find((x) => x.externalId === '3811')?.stage, 'done');
+
+    // Jika JWT Lt.1 dihapus, task sinkronisasi Amora Lt.1 ikut dibersihkan sementara task manual tetap aman
+    restDb.deleteKey('amora_api_token_1');
+    const clearedOut = await syncAndImportAmoraTasks(pruneStore, restOnlyEnv, { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch });
+    assert.equal(clearedOut.removed, 2);
+    assert.equal(pruneStore.get().tickets.some((x) => x.externalId), false);
+    assert.equal(pruneStore.get().tickets.some((x) => x.title === 'Task Manual Lokal'), true);
+    restDb.setSecret('amora_api_token_1', fakeJwt);
+
+    // Uji auto-upgrade unduhan lampiran URL lama resources/uploads/ -> /tasks/attachments/1217/download
+    const attCtx = await prepareTaskAttachmentsContext(
+      [{ id: '1217', name: 'contoh-prc.txt', url: 'https://task-api.erpsystempdam.com/resources/uploads/tasks/3811/1798-contoh-prc.txt' }],
+      tmpRestDir,
+      'AMR-3811',
+      { db: restDb, appKey: 'inventori', fetchFn: mockFetch },
+    );
+    assert.equal(attCtx.items[0].status, 'ok');
+    assert.ok(attCtx.items[0].extractedText.includes('ISI CONTOH PRC'));
+
+    // Uji write-back status, checklist toggle, & komentar hasil
+    card3811Status = 'in_progress';
+    const wb = await syncTicketProgressToAmora(
+      mockEnv,
+      {
+        id: 'AMR-3811',
+        externalId: '3811',
+        stage: 'done',
+        devBranch: 'feat/amr-3811-inventori',
+        reportSummary: 'Ringkasan: Laporan PRC selesai',
+      },
+      { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch, completedChecklist: [{ id: '8771', text: 'Cek query Excel' }] },
+    );
+    assert.equal(wb.ok, true);
+    assert.equal(wb.status?.amoraStatus, 'done');
+    assert.equal(wb.checklist?.toggled, 1);
+    assert.equal(wb.comment?.ok, true);
+    assert.equal(wb.comment?.senderId, '698');
+    assert.equal(wb.comment?.author, 'Febrie Zaeni Muchtar');
+
+    const wbClarify = await syncTicketProgressToAmora(
+      mockEnv,
+      {
+        id: 'AMR-3811',
+        externalId: '3811',
+        stage: 'pm_clarify',
+        pmNotes: ['Apakah filter berlaku untuk semua gudang?'],
+        pmClarifyCount: 1,
+      },
+      { db: restDb, rootDir: tmpRestDir, fetchFn: mockFetch },
+    );
+    assert.equal(wbClarify.ok, true);
+    assert.equal(wbClarify.comment?.ok, true);
+    assert.ok(calls.some((c) => c.url.endsWith('/tasks/3811/comments') && c.commentText.includes('Klarifikasi #1')));
+
+    // Uji respect flag can_edit=false menolak mutasi status secara aman
+    const roFetch = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ data: { id: 3811, status: 'todo', can_edit: false, client_id: 51 } }),
+    });
+    const noPerm = await writeBackAmoraStatus(mockEnv, '3811', 'done', { db: restDb, rootDir: tmpRestDir, fetchFn: roFetch });
+    assert.equal(noPerm.ok, false);
+    assert.equal(noPerm.skipped, 'no_permission');
+    n++;
+  } finally {
+    restDb?.close();
+    if (fsSync.existsSync(tmpRestDir)) fsSync.rmSync(tmpRestDir, { recursive: true, force: true });
   }
 }
 console.log(`${n} tes lulus`);

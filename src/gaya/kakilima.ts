@@ -98,7 +98,7 @@ export function tekstur(s: Pelacak, r: () => number) {
   return { kuas, tikar, terpal, kayu, aspal, paving };
 }
 
-/** Tekstur papan kapur Mission Board (judul + garis, tanpa butir: butir tetap kertas tempel dari template). */
+/** Tekstur papan kapur Kanban Board (judul + garis, tanpa butir: butir tetap kertas tempel dari template). */
 export const papanKapur = (s: Pelacak, r: () => number, judul: string) =>
   kanvas(s, 512, 256, (g, w, h) => {
     g.fillStyle = '#24382c';

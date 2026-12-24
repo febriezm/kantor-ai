@@ -4,6 +4,7 @@ import path from 'node:path';
 import mammoth from 'mammoth';
 import { extractText } from 'unpdf';
 import * as XLSX from 'xlsx';
+import { resolveAmoraRestAuth } from './amora.mjs';
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -172,7 +173,7 @@ export async function prepareTaskAttachmentsContext(attachments, rootDir, ticket
     let downloadError = null;
     let detectedMime = att.mimeType || '';
 
-    if (!absFile && att.url) {
+    if (!absFile && (att.url || (att.id && /^\d+$/.test(String(att.id).trim())))) {
       try {
         fs.mkdirSync(cacheDir, { recursive: true });
         const cleanName = sanitizeFileName(att.name, `lampiran-${i + 1}`);
@@ -180,29 +181,55 @@ export async function prepareTaskAttachmentsContext(attachments, rootDir, ticket
         if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 0) {
           absFile = cachedPath;
         } else {
-          const headers = {};
-          const token = String(opts.amoraApiToken || process.env.AMORA_API_TOKEN || '').trim();
-          const baseApi = String(opts.amoraBaseUrl || process.env.AMORA_BASE_URL || '').trim();
-          if (token && (!baseApi || att.url.startsWith(baseApi))) {
-            headers.Authorization = `Bearer ${token}`;
-          }
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 15_000);
+          const restAuth = resolveAmoraRestAuth(process.env, { db: opts.db, rootDir, appKey: opts.appKey, floor: opts.floor });
+          const token = String(opts.amoraApiToken || restAuth.token || '').trim();
+          const baseApi = String(opts.amoraBaseUrl || restAuth.baseUrl || 'https://task-api.erpsystempdam.com')
+            .trim()
+            .replace(/\/+$/, '');
+          const officialAttUrl =
+            att.id && /^\d+$/.test(String(att.id).trim()) ? `${baseApi}/tasks/attachments/${String(att.id).trim()}/download` : '';
+          const primaryUrl =
+            officialAttUrl && (!att.url || /\/resources\/uploads\//i.test(att.url)) ? officialAttUrl : att.url || officialAttUrl;
+
+          const buildReqHeaders = (targetUrl) => {
+            const headers = {};
+            if (token && (!baseApi || targetUrl.startsWith(baseApi) || /task-api\.erpsystempdam\.com/i.test(targetUrl))) {
+              headers.Authorization = `Bearer ${token}`;
+              headers.Origin = restAuth.origin || 'https://task.erpsystempdam.com';
+              headers.Referer = restAuth.referer || 'https://task.erpsystempdam.com/kanban';
+            }
+            return headers;
+          };
+
+          const tryFetchBuffer = async (targetUrl) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15_000);
+            try {
+              const res = await fetchFn(targetUrl, { headers: buildReqHeaders(targetUrl), signal: controller.signal });
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              detectedMime = res.headers.get('content-type') || detectedMime;
+              const buf = Buffer.from(await res.arrayBuffer());
+              if (buf.length > MAX_DOWNLOAD_BYTES) {
+                throw new Error(`Ukuran unduhan melebihi 20 MB (${Math.round(buf.length / (1024 * 1024))} MB)`);
+              }
+              return buf;
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+
+          let buf;
           try {
-            const res = await fetchFn(att.url, { headers, signal: controller.signal });
-            if (!res.ok) {
-              throw new Error(`HTTP ${res.status}`);
+            buf = await tryFetchBuffer(primaryUrl);
+          } catch (firstErr) {
+            if (officialAttUrl && primaryUrl !== officialAttUrl) {
+              buf = await tryFetchBuffer(officialAttUrl);
+            } else {
+              throw firstErr;
             }
-            detectedMime = res.headers.get('content-type') || detectedMime;
-            const buf = Buffer.from(await res.arrayBuffer());
-            if (buf.length > MAX_DOWNLOAD_BYTES) {
-              throw new Error(`Ukuran unduhan melebihi 20 MB (${Math.round(buf.length / (1024 * 1024))} MB)`);
-            }
-            fs.writeFileSync(cachedPath, buf);
-            absFile = cachedPath;
-          } finally {
-            clearTimeout(timer);
           }
+          fs.writeFileSync(cachedPath, buf);
+          absFile = cachedPath;
         }
       } catch (err) {
         downloadError = err instanceof Error ? err.message : String(err);

@@ -23,7 +23,7 @@ export function loadEnv(rootDir, opts = {}) {
   return true;
 }
 
-/** Muat ulang konfigurasi MCP & Amora dari `.env` tanpa perlu restart worker. */
+/** Muat ulang konfigurasi MCP, Amora & Git dari `.env` tanpa perlu restart worker. */
 export function reloadMcpEnv(rootDir) {
-  return loadEnv(rootDir, { overridePrefixes: ['MCP_', 'AMORA_', 'AUDIT_'] });
+  return loadEnv(rootDir, { overridePrefixes: ['MCP_', 'AMORA_', 'AUDIT_', 'GIT_'] });
 }

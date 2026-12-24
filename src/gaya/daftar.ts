@@ -98,7 +98,7 @@ export const DAFTAR_GAYA = [
     id: 'hologram',
     nama: 'Hologram malam',
     jenis: 'paduan',
-    ket: 'Blueprint malam: lantai grid cyan, dinding kaca, tepi garis cahaya, Mission Board hologram, partikel data.',
+    ket: 'Blueprint malam: lantai grid cyan, dinding kaca, tepi garis cahaya, Kanban Board hologram, partikel data.',
     latar: { siang: 'radial-gradient(130% 90% at 50% 20%, #0a1a33 0%, #03060d 70%)', malam: 'radial-gradient(130% 90% at 50% 20%, #0a1a33 0%, #03060d 70%)' },
     malam: true,
   },

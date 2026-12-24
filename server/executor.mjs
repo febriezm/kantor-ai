@@ -2,12 +2,15 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { findApp } from '../src/workflow.ts';
+import { findApp, getClockPartsInZone } from '../src/workflow.ts';
+import { syncTicketProgressToAmora } from './amora.mjs';
 import { prepareTaskAttachmentsContext } from './attachments.mjs';
 import {
+  commitTicketBranch,
   discoverCandidateModuleFiles,
   getWorktreeMode,
   prepareTicketWorkspace,
+  pushBranchToOrigin,
   resolveAppRepoPath,
   resolveTicketWorkDir,
 } from './repo-tools.mjs';
@@ -31,6 +34,46 @@ function readNonNegInt(raw, fallback) {
 
 const RATE_LIMIT_RE = /429|rate[\s_-]?limit|quota\s+exceeded|resource_exhausted|too\s+many\s+requests/i;
 
+export function markExecutedChecklistDone(allItems, executedItems) {
+  if (!Array.isArray(allItems) || allItems.length === 0) return [];
+  const execList = Array.isArray(executedItems) ? executedItems : [];
+  const execIds = new Set(execList.map((c) => (c?.id ? String(c.id).trim() : '')).filter(Boolean));
+  const execTexts = new Set(execList.map((c) => String(c?.text || '').trim().toLowerCase()).filter(Boolean));
+  return allItems.map((item) => {
+    if (item.done) return item;
+    const itemId = item?.id ? String(item.id).trim() : '';
+    const itemTxt = String(item?.text || '').trim().toLowerCase();
+    const matched = (itemId && execIds.has(itemId)) || (itemTxt && execTexts.has(itemTxt));
+    return matched ? { ...item, done: true } : item;
+  });
+}
+
+export function buildChecklistCommitMessage(ticket, appKey, focusChecklist = []) {
+  const prefix = ticket?.kind === 'request' ? 'feat' : 'fix';
+  const scope = String(appKey || ticket?.appKey || 'app').trim() || 'app';
+  const tid = String(ticket?.id || '').trim() || 'TASK';
+  const cleanLine = (s) =>
+    String(s || '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/"/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const items = Array.isArray(focusChecklist) ? focusChecklist.filter((c) => cleanLine(c?.text)) : [];
+  if (items.length === 1) {
+    const item = items[0];
+    const itemTxt = cleanLine(item.text).slice(0, 68);
+    const refTag = item.id ? `${tid} #${String(item.id).trim()}` : tid;
+    return `${prefix}(${scope}): ${itemTxt} (${refTag})`;
+  }
+  if (items.length > 1) {
+    const joined = items.map((c) => cleanLine(c.text)).join('; ').slice(0, 68);
+    return `${prefix}(${scope}): ${joined} (${tid} · ${items.length} checklist)`;
+  }
+  const titleTxt = cleanLine(ticket?.title || 'Update task').slice(0, 68);
+  return `${prefix}(${scope}): ${titleTxt} (${tid})`;
+}
+
 function isRateLimitError(errMsg) {
   return RATE_LIMIT_RE.test(String(errMsg || '').trim());
 }
@@ -53,10 +96,7 @@ function resolveAgyBin() {
   return 'agy';
 }
 
-const hmNow = () => {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-};
+const hmNow = () => getClockPartsInZone(new Date(), 'Asia/Jakarta').hms;
 
 function shortPath(p) {
   if (!p || typeof p !== 'string') return '';
@@ -317,6 +357,8 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
   const pendingChecklist = checklistList.filter((c) => !c.done);
   const doneChecklistCount = checklistList.length - pendingChecklist.length;
   const focusChecklist = rawFocus.length > 0 ? rawFocus : pendingChecklist;
+  const defaultCommitMsg = buildChecklistCommitMessage(ticket, app.key, focusChecklist);
+  const defaultCommitMsgJson = JSON.stringify(defaultCommitMsg);
   const metaDetails = [
     Array.isArray(ticket.categories) && ticket.categories.length ? `- Kategori: ${ticket.categories.join(', ')}` : '',
     ticket.deadline ? `- Deadline: ${ticket.deadline}` : '',
@@ -348,7 +390,7 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
       `2. Developer (di ${targetDir}):`,
       `   - ${branchStatusLine}`,
       `   - Baca & edit bagian yang diperlukan secara presisi (JANGAN merge dev/prod).`,
-      `   - Setelah edit selesai, panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":"fix(${app.key}): ${ticket.title.slice(0, 60).replace(/"/g, "'")} (${ticket.id})","autoQa":true}. Worker akan meng-commit ke "${branchSlug}" dan menjalankan php -l + node --check otomatis lalu mengembalikan {commitHash, qa}.`,
+      `   - Setelah edit selesai, panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":${defaultCommitMsgJson},"autoQa":true}. Worker akan meng-commit ke "${branchSlug}" dan menjalankan php -l + node --check otomatis lalu mengembalikan {commitHash, qa}.`,
       `3. Tester QA:`,
       `   - Periksa respons {qa} dari langkah 2. Jika qa.ok=false: panggil {"ticketId":"${ticket.id}","failQa":true}, perbaiki, lalu kirim ulang step 2.`,
       `   - Jika qa.ok=true: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false}.`,
@@ -376,7 +418,7 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
     `2. Developer (di ${targetDir}):`,
     `   - ${branchStatusLine}`,
     `   - Gunakan HTTP MCP ${app.mcpDb} hanya secara Read-Only. Jika perlu perubahan DB (ALTER/CREATE/INSERT/UPDATE/SP), siapkan QUERY SQL lengkap di bagian "DB:" laporan untuk operator.`,
-    `   - Terapkan perubahan PHP 8.4/Phalcon 5/Volt/JS sesuai standar proyek & aturan Read-Only DB, lalu kirim ke QA via POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":"${ticket.kind === 'request' ? 'feat' : 'fix'}(${app.key}): ${ticket.title.slice(0, 60).replace(/"/g, "'")} (${ticket.id})","autoQa":true} (JANGAN merge dev/prod).`,
+    `   - Terapkan perubahan PHP 8.4/Phalcon 5/Volt/JS sesuai standar proyek & aturan Read-Only DB, lalu kirim ke QA via POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":${defaultCommitMsgJson},"autoQa":true} (JANGAN merge dev/prod).`,
     `3. Tester QA:`,
     `   - Periksa hasil {qa} (php -l, node --check, DB Write Guard) + git diff (kepatuhan standar proyek) & MCP Read-Only bila perlu.`,
     `   - Jika ada error/bug atau qa.ok=false: POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":true}, perbaiki, kirim ulang. Bila lolos: POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false}.`,
@@ -532,6 +574,54 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       while (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop();
       const limit = Math.max(20, Math.min(2000, Number(tailLines) || 250));
       const slice = allLines.length > limit ? allLines.slice(-limit) : allLines;
+      let startedAt = null;
+      let conversationId = null;
+      let durationSec = null;
+      let lastMessage = null;
+      let parsedStatus = 'done';
+      const parsedFeed = [];
+      for (let i = 0; i < allLines.length; i++) {
+        const ln = allLines[i];
+        const hdr = ln.match(/^=+\s*eksekusi\s+\S+\s+mulai\s+([^\s|]+)/i);
+        if (hdr) {
+          const ts = Date.parse(hdr[1]);
+          if (!Number.isNaN(ts)) startedAt = ts;
+          continue;
+        }
+        const m = ln.match(/^\[(\d{2}:\d{2}(?::\d{2})?)\]\s+([^\s]+)\s+([^:]+):\s*(.*)$/);
+        if (!m) continue;
+        const [, timeStr, icon, title, detail] = m;
+        const safeDetail = redactSecrets(detail || '');
+        if (/Sesi AI/i.test(title)) {
+          const idM = safeDetail.match(/ID sesi\s+([A-Za-z0-9_-]+)/i);
+          if (idM) conversationId = idM[1];
+        }
+        const doneM = title.match(/^SELESAI\s*\((\d+)\s*dtk\)/i);
+        if (doneM) {
+          durationSec = Number(doneM[1]);
+          parsedStatus = 'done';
+          lastMessage = safeDetail;
+        } else if (/^GAGAL/i.test(title)) {
+          parsedStatus = 'error';
+          lastMessage = safeDetail;
+        }
+        const kind = /^SELESAI|^✅/.test(title) || icon === '✅'
+          ? 'success'
+          : /^GAGAL|^⚠/.test(title) || icon === '⚠' || icon === '⏱️'
+            ? 'warn'
+            : icon === '💻' || icon === '🧪'
+              ? 'tool'
+              : 'info';
+        parsedFeed.unshift({
+          id: `saved-${safeId}-${i}`,
+          time: timeStr.slice(0, 5),
+          icon,
+          title: title.trim(),
+          detail: safeDetail,
+          kind,
+        });
+      }
+      const trimmedFeed = parsedFeed.slice(0, 60);
       return {
         ok: true,
         ticketId: safeId,
@@ -539,6 +629,18 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         logFile: relLog,
         content: redactSecrets(slice.join('\n')),
         totalLines: allLines.length,
+        summary: trimmedFeed.length > 0
+          ? {
+              ticketId: safeId,
+              status: parsedStatus,
+              startedAt,
+              finishedAt: startedAt && durationSec ? startedAt + durationSec * 1000 : null,
+              durationSec,
+              conversationId,
+              lastMessage,
+              feed: trimmedFeed,
+            }
+          : null,
       };
     } catch (err) {
       return {
@@ -824,6 +926,8 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     const candidateSearchText = effectiveFocus.length
       ? `${ticket.title} ${effectiveFocus.map((c) => c.text).join(' ')}`
       : ticket.title;
+    const runCommitMessage = buildChecklistCommitMessage(ticket, app.key, effectiveFocus);
+    const hasFocusedChecklist = effectiveFocus.length > 0;
 
     const agyBin = resolveAgyBin();
     const aiCfg = aiStore?.get() || {};
@@ -836,7 +940,10 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     const branchPrep = await prepareWorkspaceFn(resolvedRepoPath, ticket.id, branchSlug, workMode);
     const workDir = branchPrep?.workDir && fs.existsSync(branchPrep.workDir) ? branchPrep.workDir : resolvedRepoPath;
     const candidates = await Promise.resolve(discoverCandidatesFn(workDir, candidateSearchText));
-    const attCtx = await prepareTaskAttachmentsContext(ticket.attachments, rootDir, ticket.id).catch(() => ({
+    const attCtx = await prepareTaskAttachmentsContext(ticket.attachments, rootDir, ticket.id, {
+      db: opts.db,
+      appKey: app.key,
+    }).catch(() => ({
       items: [],
       promptLines: [],
     }));
@@ -961,7 +1068,14 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         windowsHide: true,
       });
       child = spawned;
-      activeExecMeta = { ticketId: ticket.id, title: ticket.title, model: attemptModel || '', accountId: target?.accountId || null };
+      activeExecMeta = {
+        ticketId: ticket.id,
+        title: ticket.title,
+        model: attemptModel || '',
+        accountId: target?.accountId || null,
+        commitMessage: runCommitMessage,
+        hasFocusedChecklist,
+      };
       usageCommittedForRun = false;
       status = { ...status, pid: spawned.pid ?? null };
       writeActiveRunMarker({
@@ -1190,12 +1304,36 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         const durSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
         if (!isFail) {
           aiStore?.markExecutionSuccess?.(target?.accountId);
+          const rawChecklist = Array.isArray(curTicket?.checklist) ? curTicket.checklist : [];
+          const nextChecklist =
+            curTicket?.stage === 'done' && rawChecklist.length > 0
+              ? markExecutedChecklistDone(rawChecklist, effectiveFocus)
+              : rawChecklist;
+          const remainingPending = nextChecklist.filter((c) => !c.done);
+          const hasMoreChecklist = Boolean(curTicket?.stage === 'done' && nextChecklist.length > 0 && remainingPending.length > 0);
+          const doneChecklistTotal = nextChecklist.length - remainingPending.length;
+
+          if (curTicket?.stage === 'done' && nextChecklist.length > 0) {
+            store?.syncTicketChecklist?.(
+              curTicket.id,
+              nextChecklist,
+              curTicket.description,
+              curTicket.attachments,
+              curTicket.amoraComments,
+            );
+            if (hasMoreChecklist) {
+              store?.moveTicketStage?.(curTicket.id, 'intake_pm');
+            }
+          }
+
           const msg =
             curTicket?.stage === 'pm_clarify'
               ? `${ticket.id} dikembalikan PM untuk klarifikasi: ${curTicket.pmNotes?.[curTicket.pmNotes.length - 1] || ''}`
-              : curTicket?.stage === 'done'
-                ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${profileLabel}).`
-                : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
+              : hasMoreChecklist
+                ? `${ticket.id}: checklist selesai (${doneChecklistTotal}/${nextChecklist.length}) dalam ${durSec} dtk — sisa ${remainingPending.length} checklist, tombol Eksekusi direset ke awal.`
+                : curTicket?.stage === 'done'
+                  ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${profileLabel}).`
+                  : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
           appendRunLog(`✅ SELESAI (${durSec} dtk): ${msg}`);
           status = {
             ...status,
@@ -1207,6 +1345,63 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
             currentAction: `✅ ${msg}`,
             lastMessage: msg,
           };
+          if (curTicket?.externalId && curTicket.stage === 'done') {
+            syncTicketProgressToAmora(process.env, curTicket, {
+              db: opts.db,
+              rootDir,
+              appKey: curTicket.appKey,
+              completedChecklist: effectiveFocus,
+              remainingPendingCount: remainingPending.length,
+              doneCount: doneChecklistTotal,
+              totalCount: nextChecklist.length,
+            })
+              .then((wb) => {
+                if (wb?.ok) {
+                  pushFeed(
+                    '🔗',
+                    `Amora Write-Back (${curTicket.id})`,
+                    `Status → ${hasMoreChecklist ? 'In Progress' : 'Done'}${wb.checklist?.toggled ? `, ${wb.checklist.toggled} checklist ditandai` : ''}${wb.comment?.ok ? ', komentar laporan terkirim' : ''}.`,
+                    'success',
+                  );
+                }
+              })
+              .catch(() => undefined);
+          }
+          if (curTicket?.stage === 'done') {
+            const featureBranch = curTicket.devBranch || branchSlug;
+            const autoPush = !['0', 'false', 'off', 'no'].includes(
+              String(process.env.GIT_AUTO_PUSH ?? 'true').trim().toLowerCase(),
+            );
+            void (async () => {
+              const safetyCommit = await commitTicketBranch(
+                workDir,
+                featureBranch,
+                runCommitMessage,
+              ).catch(() => null);
+              if (safetyCommit?.committed) {
+                appendRunLog(`📌 Commit otomatis "${runCommitMessage}" pada ${featureBranch} (${safetyCommit.commitHash || '-'}).`);
+              }
+              if (autoPush && resolvedRepoPath && featureBranch) {
+                const pushRes = await pushBranchToOrigin(resolvedRepoPath, featureBranch, {
+                  db: opts.db,
+                  floor: app.floor,
+                  appKey: curTicket.appKey,
+                }).catch(() => null);
+                if (pushRes?.pushed) {
+                  pushFeed(
+                    '🚀',
+                    `Branch Di-push (${curTicket.id})`,
+                    `Branch ${featureBranch} dikirim ke origin/${featureBranch}. Siap Anda merge manual ke development → production.`,
+                    'success',
+                  );
+                  appendRunLog(`🚀 Auto-push branch ${featureBranch} ke origin selesai.`);
+                } else if (pushRes?.error) {
+                  pushFeed('⚠', `Branch Siap Push (${curTicket.id})`, pushRes.error, 'warn');
+                  appendRunLog(`⚠ Auto-push ${featureBranch} dilewati: ${pushRes.error}`);
+                }
+              }
+            })();
+          }
         } else {
           const errHint = classifyCliErrorHint(baseErr);
           const cleanErr = `${baseErr.slice(0, 220)}${errHint}`;
@@ -1257,6 +1452,14 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
 
   return {
     getStatus,
+    getActiveCommitContext: (ticketId) =>
+      activeExecMeta && (!ticketId || activeExecMeta.ticketId === ticketId)
+        ? {
+            ticketId: activeExecMeta.ticketId,
+            commitMessage: activeExecMeta.commitMessage,
+            hasFocusedChecklist: Boolean(activeExecMeta.hasFocusedChecklist),
+          }
+        : null,
     getExecutionLogs,
     refreshRepo,
     notifyStageProgress,

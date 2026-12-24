@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -392,6 +394,283 @@ export async function cleanupTicketWorktrees(repoPath, ticketId = null, opts = {
   return { ok: true, cleaned };
 }
 
+const PROTECTED_BASE_BRANCHES = new Set(['HEAD', 'development', 'production', 'main', 'master']);
+
+export function isProtectedBranch(branchName) {
+  return PROTECTED_BASE_BRANCHES.has(String(branchName || '').trim());
+}
+
+/** Cek status remote `origin` serta status push untuk branch fitur task (apakah sudah ada di origin & jumlah commit ahead). */
+export async function getBranchPushStatus(repoPath, branchName = '', baseBranch = 'development') {
+  if (!repoPath || !fs.existsSync(repoPath)) {
+    return { hasOrigin: false, remoteBranchExists: false, branchAheadCount: 0, needsPush: false };
+  }
+  try {
+    await gitCmd(repoPath, ['remote', 'get-url', 'origin']);
+  } catch {
+    return { hasOrigin: false, remoteBranchExists: false, branchAheadCount: 0, needsPush: false };
+  }
+  const cleanBranch = String(branchName || '').trim();
+  if (!cleanBranch || cleanBranch === '-' || isProtectedBranch(cleanBranch)) {
+    return { hasOrigin: true, remoteBranchExists: false, branchAheadCount: 0, needsPush: false };
+  }
+  const localExists = await gitBranchExists(repoPath, cleanBranch);
+  if (!localExists) {
+    return { hasOrigin: true, remoteBranchExists: false, branchAheadCount: 0, needsPush: false };
+  }
+  let remoteBranchExists = false;
+  try {
+    await gitCmd(repoPath, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${cleanBranch}`]);
+    remoteBranchExists = true;
+  } catch {
+    remoteBranchExists = false;
+  }
+  let branchAheadCount = 0;
+  try {
+    const compareRef = remoteBranchExists ? `origin/${cleanBranch}..${cleanBranch}` : `${baseBranch}..${cleanBranch}`;
+    const { stdout } = await gitCmd(repoPath, ['rev-list', '--count', compareRef]);
+    branchAheadCount = Number(stdout.trim()) || 0;
+  } catch {
+    branchAheadCount = remoteBranchExists ? 0 : 1;
+  }
+  return {
+    hasOrigin: true,
+    remoteBranchExists,
+    branchAheadCount,
+    needsPush: !remoteBranchExists || branchAheadCount > 0,
+  };
+}
+
+export function maskGitToken(rawToken) {
+  const clean = String(rawToken || '').trim();
+  if (!clean) return null;
+  return clean.length >= 6 ? `••••${clean.slice(-4)}` : '••••';
+}
+
+function parseGitSecretJson(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return { username: '', token: '', updatedAt: null };
+  try {
+    const parsed = JSON.parse(txt);
+    return {
+      username: String(parsed?.username || '').trim(),
+      token: String(parsed?.token || '').trim(),
+      updatedAt: parsed?.updatedAt ? String(parsed.updatedAt) : null,
+    };
+  } catch {
+    return { username: '', token: '', updatedAt: null };
+  }
+}
+
+function resolveGitFloorNumber(floorOrCtx) {
+  if (floorOrCtx === 2 || floorOrCtx === '2' || floorOrCtx === 'akuntansi') return 2;
+  if (floorOrCtx === 1 || floorOrCtx === '1' || floorOrCtx === 'inventori') return 1;
+  return null;
+}
+
+/**
+ * Ambil kredensial Git (`GIT_USERNAME` & `GIT_TOKEN`) per lantai tanpa fallback silang antar-lantai:
+ * 1. Encrypted DB (`git_credentials_1` / `git_credentials_2`) dari UI Setting → Koneksi
+ * 2. `.env` per lantai (`GIT_USERNAME_1`/`GIT_TOKEN_1` atau `GIT_USERNAME_2`/`GIT_TOKEN_2`)
+ * 3. `.env` global (`GIT_USERNAME`/`GIT_TOKEN` atau `GIT_PASSWORD`) sebagai fallback kompatibilitas lama
+ */
+export function resolveFloorGitCredentials(floorOrApp, env = process.env, ctx = {}) {
+  const floorNum = resolveGitFloorNumber(floorOrApp) ?? resolveGitFloorNumber(ctx?.floor) ?? resolveGitFloorNumber(ctx?.appKey);
+  if (floorNum === 1 || floorNum === 2) {
+    const rawDb =
+      typeof ctx?.db?.getSecret === 'function' ? ctx.db.getSecret(`git_credentials_${floorNum}`, '') : '';
+    const dbCred = parseGitSecretJson(rawDb);
+    if (dbCred.token) {
+      return {
+        floor: floorNum,
+        username: dbCred.username || 'x-access-token',
+        rawUsername: dbCred.username,
+        token: dbCred.token,
+        configured: true,
+        source: 'db_secret',
+        updatedAt: dbCred.updatedAt,
+      };
+    }
+
+    const envFloorUser = String(env[`GIT_USERNAME_${floorNum}`] || '').trim();
+    const envFloorPass = String(env[`GIT_TOKEN_${floorNum}`] || env[`GIT_PASSWORD_${floorNum}`] || '').trim();
+    if (envFloorPass) {
+      return {
+        floor: floorNum,
+        username: envFloorUser || 'x-access-token',
+        rawUsername: envFloorUser,
+        token: envFloorPass,
+        configured: true,
+        source: 'env_floor',
+        updatedAt: null,
+      };
+    }
+
+    if (ctx?.strictFloor !== true) {
+      const globalUser = String(env.GIT_USERNAME || '').trim();
+      const globalPass = String(env.GIT_TOKEN || env.GIT_PASSWORD || '').trim();
+      if (globalPass) {
+        return {
+          floor: floorNum,
+          username: globalUser || 'x-access-token',
+          rawUsername: globalUser,
+          token: globalPass,
+          configured: true,
+          source: 'env_global',
+          updatedAt: null,
+        };
+      }
+    }
+
+    return {
+      floor: floorNum,
+      username: dbCred.username || envFloorUser || '',
+      rawUsername: dbCred.username || envFloorUser || '',
+      token: '',
+      configured: false,
+      source: 'none',
+      updatedAt: dbCred.updatedAt,
+    };
+  }
+
+  const globalUser = String(env.GIT_USERNAME || '').trim();
+  const globalPass = String(env.GIT_TOKEN || env.GIT_PASSWORD || '').trim();
+  return {
+    floor: null,
+    username: globalPass ? globalUser || 'x-access-token' : globalUser,
+    rawUsername: globalUser,
+    token: globalPass,
+    configured: Boolean(globalPass),
+    source: globalPass ? 'env_global' : 'none',
+    updatedAt: null,
+  };
+}
+
+/** Ringkasan aman status kredensial Git per lantai untuk UI (tanpa mengekspose token mentah). */
+export function getGitCredentialsStatus(env = process.env, ctx = {}) {
+  const floors = {};
+  for (const fl of [1, 2]) {
+    const cred = resolveFloorGitCredentials(fl, env, ctx);
+    floors[String(fl)] = {
+      floor: fl,
+      appKey: fl === 2 ? 'akuntansi' : 'inventori',
+      label: fl === 2 ? 'Lt. 2 · Akuntansi' : 'Lt. 1 · Inventori',
+      configured: Boolean(cred.configured),
+      username: cred.rawUsername || (cred.configured ? cred.username : null),
+      tokenMask: maskGitToken(cred.token),
+      source: cred.source,
+      updatedAt: cred.updatedAt || null,
+    };
+  }
+  return {
+    anyConfigured: Boolean(floors['1']?.configured || floors['2']?.configured),
+    floors,
+  };
+}
+
+/**
+ * Push branch fitur baru (mis. `feat/amr-117-inventori`) ke `origin`, agar user bisa merge manual ke `development` → `production`.
+ * Dilarang push langsung ke branch dasar (`development`/`production`/`main`/`master`).
+ */
+export async function pushBranchToOrigin(repoPath, branchName, opts = {}) {
+  if (!repoPath || !fs.existsSync(repoPath)) {
+    return { pushed: false, error: 'Folder repositori target tidak ditemukan.' };
+  }
+  const cleanBranch = String(branchName || '').trim();
+  if (!cleanBranch || isProtectedBranch(cleanBranch)) {
+    return {
+      pushed: false,
+      error: `Push ditolak: hanya branch fitur baru (bukan "${cleanBranch || '-'}") yang dapat di-push.`,
+    };
+  }
+  const localExists = await gitBranchExists(repoPath, cleanBranch);
+  if (!localExists) {
+    return { pushed: false, error: `Branch "${cleanBranch}" belum ditemukan di repositori.` };
+  }
+  const statusBefore = await getBranchPushStatus(repoPath, cleanBranch);
+  if (!statusBefore.hasOrigin) {
+    return { pushed: false, skipped: 'no_origin', branch: cleanBranch, remoteBranchExists: false, branchAheadCount: 0, needsPush: false };
+  }
+
+  const envSrc = opts.env || process.env;
+  const floorNum = resolveGitFloorNumber(opts.floor) ?? resolveGitFloorNumber(opts.appKey);
+  const resolvedCred = resolveFloorGitCredentials(floorNum, envSrc, { db: opts.db });
+  const gitUser = String(resolvedCred.username || 'x-access-token').trim();
+  const gitPass = String(resolvedCred.token || '').trim();
+  let askpassPath = null;
+  const execEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+  };
+
+  try {
+    if (gitPass) {
+      const uid = crypto.randomBytes(6).toString('hex');
+      if (process.platform === 'win32') {
+        askpassPath = path.join(os.tmpdir(), `aurora-askpass-${uid}.cmd`);
+        fs.writeFileSync(
+          askpassPath,
+          '@echo off\r\necho %~1 | findstr /I "Username" >nul && (echo %AURORA_GIT_USER%) || (echo %AURORA_GIT_PASS%)\r\n',
+          'utf8',
+        );
+      } else {
+        askpassPath = path.join(os.tmpdir(), `aurora-askpass-${uid}.sh`);
+        fs.writeFileSync(
+          askpassPath,
+          '#!/bin/sh\ncase "$1" in\n  *Username*|*username*) printf "%s\\n" "$AURORA_GIT_USER" ;;\n  *) printf "%s\\n" "$AURORA_GIT_PASS" ;;\nesac\n',
+          { mode: 0o700 },
+        );
+      }
+      execEnv.GIT_ASKPASS = askpassPath;
+      execEnv.AURORA_GIT_USER = gitUser;
+      execEnv.AURORA_GIT_PASS = gitPass;
+    }
+
+    await execFileAsync('git', ['-C', repoPath, 'push', '-u', 'origin', cleanBranch], {
+      timeout: 25_000,
+      windowsHide: true,
+      env: execEnv,
+    });
+    const afterSt = await getBranchPushStatus(repoPath, cleanBranch);
+    return {
+      pushed: true,
+      branch: cleanBranch,
+      hasOrigin: true,
+      remoteBranchExists: afterSt.remoteBranchExists,
+      branchAheadCount: afterSt.branchAheadCount,
+      needsPush: afterSt.needsPush,
+      message: `Branch ${cleanBranch} berhasil di-push ke origin/${cleanBranch}. Silakan merge manual ke development lalu production.`,
+    };
+  } catch (err) {
+    const rawMsg = String(err?.stderr || err?.stdout || err?.message || err || '').trim();
+    const isAuthErr = /could not read Username|Authentication failed|Invalid username or token|Permission denied|401|403/i.test(rawMsg);
+    const afterSt = await getBranchPushStatus(repoPath, cleanBranch).catch(() => statusBefore);
+    return {
+      pushed: false,
+      branch: cleanBranch,
+      authRequired: isAuthErr,
+      hasOrigin: afterSt.hasOrigin,
+      remoteBranchExists: afterSt.remoteBranchExists,
+      branchAheadCount: afterSt.branchAheadCount,
+      needsPush: afterSt.needsPush,
+      error: isAuthErr
+        ? floorNum
+          ? `Belum ada kredensial Git push untuk Lantai ${floorNum} — isi GIT_USERNAME & GIT_TOKEN Lt.${floorNum} di Setting → Koneksi, lalu klik "Push ${cleanBranch}".`
+          : `Belum ada kredensial Git push ke origin — isi GIT_USERNAME & GIT_TOKEN per lantai di Setting → Koneksi, lalu klik "Push ${cleanBranch}".`
+        : `Gagal push branch ${cleanBranch}: ${rawMsg.split(/\r?\n/)[0].slice(0, 180)}`,
+    };
+  } finally {
+    if (askpassPath) {
+      try {
+        fs.unlinkSync(askpassPath);
+      } catch {
+        /* abaikan */
+      }
+    }
+  }
+}
+
 /**
  * Gabungkan (merge --no-ff) branch fitur dari worktree/branch tiket ke branch target (`development`),
  * dengan penjagaan dirty-tree + auto-abort jika konflik, lalu bersihkan worktree bila diminta.
@@ -478,7 +757,7 @@ export async function mergeTicketWorktreeToBase(repoPath, ticketId, branchSlug =
   }
 }
 
-/** Ambil ringkasan file & unified git diff untuk tiket (mendukung worktree aktif maupun branch tercommit). */
+/** Ambil ringkasan file & unified git diff untuk tiket (mendukung worktree aktif, branch tercommit, maupun branch sudah merged). */
 export async function getTicketDiffSnapshot(repoPath, ticketId, branchSlug = '', maxBytes = 64 * 1024) {
   if (!repoPath || !fs.existsSync(repoPath)) {
     return { ok: false, error: 'Folder repositori tidak ditemukan.', files: [], diffText: '' };
@@ -493,6 +772,17 @@ export async function getTicketDiffSnapshot(repoPath, ticketId, branchSlug = '',
     const curBranch = curOut.trim();
     const targetBranch = branchSlug || curBranch;
     const branchExists = await gitBranchExists(repoPath, targetBranch);
+    const pushSt = await getBranchPushStatus(repoPath, targetBranch, baseBranch);
+
+    let alreadyMergedInGit = false;
+    if (branchExists && targetBranch && targetBranch !== baseBranch) {
+      try {
+        await gitCmd(repoPath, ['merge-base', '--is-ancestor', targetBranch, baseBranch]);
+        alreadyMergedInGit = true;
+      } catch {
+        alreadyMergedInGit = false;
+      }
+    }
 
     let diffArgs = null;
     if (isWorktree || (targetBranch && curBranch === targetBranch)) {
@@ -500,7 +790,12 @@ export async function getTicketDiffSnapshot(repoPath, ticketId, branchSlug = '',
       const baseRef = mbOut.trim() || (curBranch !== baseBranch ? baseBranch : 'HEAD');
       diffArgs = [baseRef];
     } else if (branchExists) {
-      diffArgs = [`${baseBranch}...${targetBranch}`];
+      if (alreadyMergedInGit) {
+        const { stdout: mbOut } = await gitCmd(repoPath, ['merge-base', `${targetBranch}^1`, targetBranch]).catch(() => ({ stdout: '' }));
+        diffArgs = mbOut.trim() ? [`${targetBranch}^1..${targetBranch}`] : [`${baseBranch}...${targetBranch}`];
+      } else {
+        diffArgs = [`${baseBranch}...${targetBranch}`];
+      }
     }
 
     if (!diffArgs) {
@@ -510,6 +805,11 @@ export async function getTicketDiffSnapshot(repoPath, ticketId, branchSlug = '',
         workDir: gitDir,
         baseBranch,
         branch: targetBranch || '-',
+        alreadyMergedInGit,
+        hasOrigin: pushSt.hasOrigin,
+        remoteBranchExists: pushSt.remoteBranchExists,
+        branchAheadCount: pushSt.branchAheadCount,
+        needsPush: pushSt.needsPush,
         filesChanged: 0,
         totalAdditions: 0,
         totalDeletions: 0,
@@ -573,6 +873,11 @@ export async function getTicketDiffSnapshot(repoPath, ticketId, branchSlug = '',
       workDir: gitDir,
       baseBranch,
       branch: targetBranch || '-',
+      alreadyMergedInGit,
+      hasOrigin: pushSt.hasOrigin,
+      remoteBranchExists: pushSt.remoteBranchExists,
+      branchAheadCount: pushSt.branchAheadCount,
+      needsPush: pushSt.needsPush,
       filesChanged: files.length,
       totalAdditions,
       totalDeletions,

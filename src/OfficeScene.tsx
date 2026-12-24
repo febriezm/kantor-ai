@@ -17,9 +17,11 @@ import {
   OrthographicCamera,
   PlaneGeometry,
   PointLight,
+  Raycaster,
   Scene,
   SphereGeometry,
   SRGBColorSpace,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from 'three';
@@ -74,6 +76,8 @@ export interface SceneProps {
   executingStartedAt?: number | null;
   /** Callback saat fase kesiapan meja tiap actor berubah. */
   onActorDeskPhaseChange?: (phases: Record<string, ActorDeskPhase>) => void;
+  /** Callback saat user mengklik papan tulis (Kanban) di scene 3D. */
+  onOpenKanban?: () => void;
 }
 
 const shade = (hex: string, f: number) => {
@@ -218,10 +222,10 @@ const DESK_SETTLE_SEC = 0.8;
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2, preparingActors = [], deskPreparation = true, executingTicketId = null, executingStartedAt = null, onActorDeskPhaseChange }: SceneProps) {
+export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2, preparingActors = [], deskPreparation = true, executingTicketId = null, executingStartedAt = null, onActorDeskPhaseChange, onOpenKanban }: SceneProps) {
   const host = useRef<HTMLDivElement>(null);
-  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, dirty: true });
-  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, dirty: true };
+  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, onOpenKanban, dirty: true });
+  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, onOpenKanban, dirty: true };
 
   useEffect(() => {
     const el = host.current;
@@ -284,6 +288,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     stairsGroup.visible = floorView !== 1;
     kantor.add(floor1Group, floor2Group, stairsGroup);
     let curParent: Group = kantor;
+    const boardHitTargets: Mesh[] = [];
 
     // ---------- the building (22m x 17m × 2 lantai: Lt.1 Inventori & Lt.2 Akuntansi) ----------
     const lineM = mat('#cdb79c', 'garis');
@@ -494,9 +499,10 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       box(0.04, 0.96, 1.31, glassM, X0 + 0.03, 1.9, z);
     }
 
-    // Mission Board (di Ruang Kerja tengah, menempel pada feature wall z = -2.7).
-    box(2.4, 1.35, 0.08, trimM, BOARD.x, 1.65, -2.61);
-    box(2.22, 1.18, 0.04, mat('#f7f2ea', 'papan'), BOARD.x, 1.65, -2.56);
+    // Mission Board / Papan Tulis (di Ruang Kerja tengah, menempel pada feature wall z = -2.7).
+    const boardFrame = box(2.4, 1.35, 0.08, trimM, BOARD.x, 1.65, -2.61);
+    const boardFace = box(2.22, 1.18, 0.04, mat('#f7f2ea', 'papan'), BOARD.x, 1.65, -2.56);
+    boardHitTargets.push(boardFrame, boardFace);
     const noteColors =
       floorNum === 2
         ? ['#38bdf8', '#2dd4bf', '#a7f3d0', '#fbbf24', '#60a5fa', '#c084fc', '#2dd4bf', '#38bdf8']
@@ -505,6 +511,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       const n = box(0.42, 0.34, 0.02, mat(c, 'catatan', c), BOARD.x - 0.78 + (i % 4) * 0.52, 1.92 - Math.floor(i / 4) * 0.48, -2.53);
       (n.material as MeshLambertMaterial).emissiveIntensity = K.selaluMalam ? 0.7 : 0.2;
       n.rotation.z = ((i * 37) % 7) / 60 - 0.05;
+      boardHitTargets.push(n);
       return n;
     });
     notesByFloor[floorNum] = notes;
@@ -2387,6 +2394,37 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       if (visible) kick();
     });
     io.observe(el);
+    const raycaster = new Raycaster();
+    const pointerNdc = new Vector2();
+    const isHitVisibleBoard = (ev: PointerEvent | MouseEvent) => {
+      if (!live.current.onOpenKanban) return false;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return false;
+      pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(boardHitTargets, false);
+      return hits.some((h) => {
+        if (!h.object.visible) return false;
+        let cur = h.object.parent;
+        while (cur) {
+          if (!cur.visible) return false;
+          cur = cur.parent;
+        }
+        return true;
+      });
+    };
+    const onCanvasPointerMove = (ev: PointerEvent) => {
+      renderer.domElement.style.cursor = isHitVisibleBoard(ev) ? 'pointer' : '';
+    };
+    const onCanvasClick = (ev: MouseEvent) => {
+      if (isHitVisibleBoard(ev)) {
+        live.current.onOpenKanban?.();
+      }
+    };
+    renderer.domElement.addEventListener('pointermove', onCanvasPointerMove);
+    renderer.domElement.addEventListener('click', onCanvasClick);
+
     const onVis = () => !document.hidden && kick();
     document.addEventListener('visibilitychange', onVis);
     renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -2405,6 +2443,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       io.disconnect();
       ro.disconnect();
       document.removeEventListener('visibilitychange', onVis);
+      renderer.domElement.removeEventListener('pointermove', onCanvasPointerMove);
+      renderer.domElement.removeEventListener('click', onCanvasClick);
       for (const d of disposables) d.dispose();
       K.dispose();
       renderer.dispose();

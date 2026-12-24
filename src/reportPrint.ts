@@ -1,8 +1,9 @@
 import type { ExecutionStatus } from './SimPanel';
 import {
+  JAKARTA_TIMEZONE,
   OWNER_LABEL,
   STAGE_INFO,
-  formatIndoDateShort,
+  getClockPartsInZone,
   type AppCatalogItem,
   type MaintenanceTicket,
   type ParsedReportSections,
@@ -44,8 +45,9 @@ export function printTechnicalReport(params: {
   if (!win) return false;
 
   const now = new Date();
-  const printDate = formatIndoDateShort(now);
-  const printTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} WIB`;
+  const wibClock = getClockPartsInZone(now, JAKARTA_TIMEZONE);
+  const printDate = wibClock.indoDate;
+  const printTime = `${wibClock.hm} WIB`;
   const statusLabel = ticket.stage === 'done' ? 'Selesai & Terverifikasi' : STAGE_INFO[ticket.stage].title;
   const qaLabel = ticket.reworkCount === 0 ? 'Lolos QA (Tanpa Revisi)' : `Lolos QA (${ticket.reworkCount}x Revisi)`;
   const commitHash =

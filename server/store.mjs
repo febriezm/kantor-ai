@@ -9,19 +9,18 @@ import {
   createTicket,
   deleteManualTicket,
   formatIndoDateShort,
+  getClockPartsInZone,
   markNextPmReject,
   markNextQaFail,
   markTicketWorktreeCleaned,
   mergeTicketBranch,
+  moveTicketStage,
   removeDeletedAmoraTickets,
   syncTicketChecklist,
   triggerAnomaliReport,
 } from '../src/workflow.ts';
 
-const hmNow = () => {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-};
+const hmNow = () => getClockPartsInZone(new Date(), 'Asia/Jakarta').hm;
 
 export function createWorkflowStore(rootDir, optsOrFile) {
   const opts = typeof optsOrFile === 'string' ? { stateFile: optsOrFile } : optsOrFile || {};
@@ -109,14 +108,29 @@ export function createWorkflowStore(rootDir, optsOrFile) {
       save(mergeTicketBranch(state, branch === 'production' ? 'production' : 'development', hmNow(), ticketId, fallbackBranch)),
     markWorktreeCleaned: (ticketId, cleaned = true) =>
       save(markTicketWorktreeCleaned(state, ticketId, hmNow(), cleaned)),
-    removeTickets: (ids) => save(removeDeletedAmoraTickets(state, ids, hmNow())),
+    removeTickets: (ids, reason) => save(removeDeletedAmoraTickets(state, ids, hmNow(), reason)),
     deleteManualTicket: (ticketId) => {
       const out = deleteManualTicket(state, ticketId, hmNow());
       if (out.deleted) save(out.state);
       return out;
     },
-    syncTicketChecklist: (ticketId, checklist, description, attachments) => {
-      const out = syncTicketChecklist(state, ticketId, checklist, description, attachments);
+    moveTicketStage: (ticketId, targetStage) => {
+      const out = moveTicketStage(state, ticketId, targetStage, hmNow());
+      if (out.moved) save(out.state);
+      return out;
+    },
+    syncTicketChecklist: (ticketId, checklist, description, attachments, amoraComments, amoraStage, runningTicketId) => {
+      const out = syncTicketChecklist(
+        state,
+        ticketId,
+        checklist,
+        description,
+        attachments,
+        amoraComments,
+        amoraStage,
+        runningTicketId,
+        hmNow(),
+      );
       if (out.changed) save(out.state);
       return out;
     },

@@ -62,6 +62,15 @@ export interface TicketAttachment {
   source?: string;
 }
 
+export interface AmoraCommentItem {
+  id?: string;
+  author: string;
+  senderId?: string;
+  text: string;
+  createdAt?: string;
+  attachments?: TicketAttachment[];
+}
+
 export function attachmentDisplayName(att: TicketAttachment | string): string {
   return typeof att === 'string' ? att : att.name;
 }
@@ -83,6 +92,7 @@ export interface MaintenanceTicket {
   watchers?: string[];
   checklist?: TaskChecklistItem[];
   attachments?: (TicketAttachment | string)[];
+  amoraComments?: AmoraCommentItem[];
   originalTitle?: string;
   clarifications?: TicketClarification[];
   reporter: string;
@@ -140,16 +150,28 @@ export interface AnomalyFinding {
   details: AnomalyDetail[];
 }
 
+export const JAKARTA_TIMEZONE = 'Asia/Jakarta';
 const BULAN_PENDEK = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'] as const;
-
-export function formatIndoDateShort(d = new Date()): string {
-  return `${d.getDate()} ${BULAN_PENDEK[d.getMonth()] ?? ''} ${d.getFullYear()}`;
-}
+const HARI_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] as const;
+const BULAN_PANJANG = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'] as const;
 
 export function getClockPartsInZone(
   d = new Date(),
-  timeZone = 'Asia/Jakarta',
-): { dayKey: string; hm: string; minutesOfDay: number; indoDate: string } {
+  timeZone = JAKARTA_TIMEZONE,
+): {
+  dayKey: string;
+  hm: string;
+  hms: string;
+  minutesOfDay: number;
+  indoDate: string;
+  indoDateLong: string;
+  isoDay: number;
+  year: number;
+  month: number;
+  day: number;
+} {
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  const pad = (n: number) => String(n).padStart(2, '0');
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone,
@@ -158,30 +180,100 @@ export function getClockPartsInZone(
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
+      second: '2-digit',
+      weekday: 'short',
       hour12: false,
-    }).formatToParts(d);
+    }).formatToParts(safe);
     const val = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-    const year = Number(val('year')) || d.getFullYear();
-    const month = Number(val('month')) || d.getMonth() + 1;
-    const day = Number(val('day')) || d.getDate();
+    const year = Number(val('year')) || safe.getFullYear();
+    const month = Number(val('month')) || safe.getMonth() + 1;
+    const day = Number(val('day')) || safe.getDate();
     const hour = (Number(val('hour')) || 0) % 24;
     const minute = Number(val('minute')) || 0;
-    const pad = (n: number) => String(n).padStart(2, '0');
+    const second = Number(val('second')) || 0;
+    const wdShort = val('weekday').toLowerCase().slice(0, 3);
+    const wdMap: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+    const wdNum = wdMap[wdShort] ?? safe.getDay();
     return {
       dayKey: `${year}-${pad(month)}-${pad(day)}`,
       hm: `${pad(hour)}:${pad(minute)}`,
+      hms: `${pad(hour)}:${pad(minute)}:${pad(second)}`,
       minutesOfDay: hour * 60 + minute,
       indoDate: `${day} ${BULAN_PENDEK[month - 1] ?? ''} ${year}`,
+      indoDateLong: `${HARI_ID[wdNum] ?? ''}, ${day} ${BULAN_PANJANG[month - 1] ?? ''} ${year}`,
+      isoDay: wdNum === 0 ? 7 : wdNum,
+      year,
+      month,
+      day,
     };
   } catch {
-    const pad = (n: number) => String(n).padStart(2, '0');
+    const year = safe.getFullYear();
+    const month = safe.getMonth() + 1;
+    const day = safe.getDate();
+    const wdNum = safe.getDay();
     return {
-      dayKey: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
-      hm: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
-      minutesOfDay: d.getHours() * 60 + d.getMinutes(),
-      indoDate: formatIndoDateShort(d),
+      dayKey: `${year}-${pad(month)}-${pad(day)}`,
+      hm: `${pad(safe.getHours())}:${pad(safe.getMinutes())}`,
+      hms: `${pad(safe.getHours())}:${pad(safe.getMinutes())}:${pad(safe.getSeconds())}`,
+      minutesOfDay: safe.getHours() * 60 + safe.getMinutes(),
+      indoDate: `${day} ${BULAN_PENDEK[month - 1] ?? ''} ${year}`,
+      indoDateLong: `${HARI_ID[wdNum] ?? ''}, ${day} ${BULAN_PANJANG[month - 1] ?? ''} ${year}`,
+      isoDay: wdNum === 0 ? 7 : wdNum,
+      year,
+      month,
+      day,
     };
   }
+}
+
+export function formatIndoDateShort(d = new Date()): string {
+  return getClockPartsInZone(d, JAKARTA_TIMEZONE).indoDate;
+}
+
+/** Format jam zona Asia/Jakarta (`HH:mm` atau `HH:mm:ss`). */
+export function formatJakartaTime(input?: Date | string | number | null, withSeconds = false): string {
+  if (input === null || input === undefined || input === '') return '';
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  const c = getClockPartsInZone(d, JAKARTA_TIMEZONE);
+  return withSeconds ? c.hms : c.hm;
+}
+
+/** Format string tanggal (`YYYY-MM-DD` / ISO timestamp) menjadi format Indonesia Jakarta (`24 Des 2026`). */
+export function formatIndoDateInput(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+  if (ymd) {
+    const m = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    if (m >= 1 && m <= 12 && day >= 1 && day <= 31) {
+      return `${day} ${BULAN_PENDEK[m - 1] ?? ''} ${ymd[1]}`;
+    }
+  }
+  const d = new Date(clean);
+  if (!Number.isNaN(d.getTime())) {
+    return getClockPartsInZone(d, JAKARTA_TIMEZONE).indoDate;
+  }
+  return clean;
+}
+
+/** Format timestamp ISO / Date menjadi format Indonesia Jakarta lengkap (`24 Des 2026 · 12:54 WIB`). */
+export function formatJakartaDateTime(input?: Date | string | number | null, withSeconds = false): string {
+  if (input === null || input === undefined || input === '') return '';
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return String(input);
+  const c = getClockPartsInZone(d, JAKARTA_TIMEZONE);
+  return `${c.indoDate} · ${withSeconds ? c.hms : c.hm} WIB`;
+}
+
+/** Format timestamp ISO / Date menjadi format chat Amora (`24 Desember 2026, 13:34 WIB`). */
+export function formatJakartaCommentDateTime(input?: Date | string | number | null): string {
+  if (input === null || input === undefined || input === '') return '';
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return String(input);
+  const c = getClockPartsInZone(d, JAKARTA_TIMEZONE);
+  return `${c.day} ${BULAN_PANJANG[c.month - 1] ?? ''} ${c.year}, ${c.hm} WIB`;
 }
 
 export function formatAnomalyDateTime(an: Pick<AnomalyFinding, 'reportedDate' | 'reportedAt'>): string {
@@ -369,9 +461,11 @@ export function createTicket(
     watchers?: string[];
     checklist?: TaskChecklistItem[];
     attachments?: (TicketAttachment | string)[];
+    amoraComments?: AmoraCommentItem[];
     reporter?: string;
     time?: string;
     requiresDbWrite?: boolean;
+    stage?: WorkflowStage;
   },
 ): WorkflowSimState {
   const id = `AMR-${state.seq}`;
@@ -396,8 +490,9 @@ export function createTicket(
     ...(input.watchers?.length ? { watchers: input.watchers } : {}),
     ...(input.checklist?.length ? { checklist: input.checklist } : {}),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+    ...(input.amoraComments?.length ? { amoraComments: input.amoraComments } : {}),
     reporter: input.reporter?.trim() || (input.source === 'whatsapp_amora' ? `PIC ${input.pdam} (WA → Amora)` : `Internal Amora (${input.pdam})`),
-    stage: 'intake_pm',
+    stage: input.stage && input.stage in STAGE_INFO ? input.stage : 'intake_pm',
     pmClarifyCount: 0,
     forcePmReject: false,
     pmNotes: [],
@@ -597,7 +692,7 @@ export function markTicketWorktreeCleaned(
         stepNo: 'Git',
         from: roleKeyForApp('developer', cur.appKey),
         to: roleKeyForApp('pm', cur.appKey),
-        message: `Worktree sementara ${cur.id} telah dihapus; aksi Gabung ke development dinonaktifkan untuk task ini.`,
+        message: `Worktree sementara ${cur.id} telah dihapus (branch fitur dan commit Git tetap tersimpan).`,
         kind: 'info' as const,
       },
       ...state.logs,
@@ -609,6 +704,7 @@ export function removeDeletedAmoraTickets(
   state: WorkflowSimState,
   ticketIds: readonly string[],
   time = '08:30',
+  reason?: string,
 ): WorkflowSimState {
   const removeSet = new Set(ticketIds.map((id) => id.trim()).filter(Boolean));
   if (removeSet.size === 0) return state;
@@ -619,6 +715,7 @@ export function removeDeletedAmoraTickets(
   const logs = state.logs.filter((l) => !l.ticketId || !removeSet.has(l.ticketId));
   const activeTicketId =
     state.activeTicketId && removeSet.has(state.activeTicketId) ? null : state.activeTicketId;
+  const reasonText = reason?.trim() || 'karena sudah dihapus di Amora';
 
   return {
     ...state,
@@ -631,7 +728,7 @@ export function removeDeletedAmoraTickets(
         stepNo: 'Amora',
         from: 'Amora',
         to: 'Mission Board',
-        message: `${removedTickets.length} task dihapus dari Mission Board karena sudah dihapus di Amora (${removedTickets.map((t) => `#${t.externalId || t.id}`).join(', ')}).`,
+        message: `${removedTickets.length} task dihapus dari Mission Board (${reasonText}: ${removedTickets.map((t) => `#${t.externalId || t.id}`).join(', ')}).`,
         kind: 'info' as const,
       },
       ...logs,
@@ -684,28 +781,72 @@ export function syncTicketChecklist(
   checklist: TaskChecklistItem[],
   description?: string,
   attachments?: (TicketAttachment | string)[],
-): { state: WorkflowSimState; changed: boolean } {
+  amoraComments?: AmoraCommentItem[],
+  amoraStage?: WorkflowStage,
+  runningTicketId?: string | null,
+  time = '08:30',
+): { state: WorkflowSimState; changed: boolean; stageSynced?: boolean } {
   const cur = state.tickets.find((t) => t.id === ticketId);
   if (!cur) return { state, changed: false };
   const prevSer = JSON.stringify(cur.checklist || []);
   const nextSer = JSON.stringify(checklist || []);
   const prevAttSer = JSON.stringify(cur.attachments || []);
   const nextAttSer = JSON.stringify(attachments || []);
+  const prevCmtSer = JSON.stringify(cur.amoraComments || []);
+  const nextCmtSer = JSON.stringify(amoraComments || []);
   const nextDesc = description?.trim() || undefined;
   const descChanged = Boolean(nextDesc && nextDesc !== cur.description);
   const attChanged = Boolean(attachments && prevAttSer !== nextAttSer);
-  if (prevSer === nextSer && !descChanged && !attChanged) return { state, changed: false };
+  const cmtChanged = Boolean(amoraComments && prevCmtSer !== nextCmtSer);
+
+  let nextStage = cur.stage;
+  let stageSynced = false;
+  let stageLog: WorkflowLog | null = null;
+  if (amoraStage && amoraStage in STAGE_INFO && cur.id !== runningTicketId) {
+    const curCol = ticketKanbanColumn(cur, runningTicketId);
+    const remoteCol = ticketKanbanColumn({ id: cur.id, stage: amoraStage });
+    if (curCol !== remoteCol) {
+      nextStage = amoraStage;
+      stageSynced = true;
+      const fromLabel = KANBAN_COLUMNS.find((c) => c.id === curCol)?.title || STAGE_INFO[cur.stage].title;
+      const toLabel = KANBAN_COLUMNS.find((c) => c.id === remoteCol)?.title || STAGE_INFO[amoraStage].title;
+      stageLog = {
+        id: `log-amora-stage-${Date.now()}-${cur.id}`,
+        ticketId: cur.id,
+        time,
+        stepNo: 'Amora',
+        from: 'Amora',
+        to: 'Kanban Board',
+        message: `Status ${cur.id} disinkronkan dari Amora: ${fromLabel} → ${toLabel}.`,
+        kind: remoteCol === 'done' ? ('success' as const) : ('info' as const),
+      };
+    }
+  }
+
+  if (prevSer === nextSer && !descChanged && !attChanged && !cmtChanged && !stageSynced) {
+    return { state, changed: false };
+  }
   const nextTickets = state.tickets.map((t) =>
     t.id === cur.id
       ? {
           ...t,
+          stage: nextStage,
           checklist: checklist.length ? checklist : undefined,
           ...(nextDesc ? { description: nextDesc } : {}),
           ...(attachments !== undefined ? { attachments: attachments.length ? attachments : undefined } : {}),
+          ...(amoraComments !== undefined ? { amoraComments: amoraComments.length ? amoraComments : undefined } : {}),
         }
       : t,
   );
-  return { state: { ...state, tickets: nextTickets }, changed: true };
+  return {
+    state: {
+      ...state,
+      tickets: nextTickets,
+      ...(stageLog ? { logs: [stageLog, ...state.logs].slice(0, 60) } : {}),
+    },
+    changed: true,
+    stageSynced,
+  };
 }
 
 export function markNextQaFail(state: WorkflowSimState, fail = true): WorkflowSimState {
@@ -922,9 +1063,9 @@ export function triggerAnomaliReport(
   ).map((d) => ({ ...d }));
   const count = opts?.count ?? rawDetails.reduce((s, d) => s + d.jumlah, 0);
   const now = new Date();
-  const hmNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const reportedAt = opts?.reportedAt?.trim() || hmNow;
-  const reportedDate = opts?.reportedDate?.trim() || formatIndoDateShort(now);
+  const wibClock = getClockPartsInZone(now, JAKARTA_TIMEZONE);
+  const reportedAt = opts?.reportedAt?.trim() || wibClock.hm;
+  const reportedDate = opts?.reportedDate?.trim() || wibClock.indoDate;
   const summary =
     opts?.summary?.trim() ||
     `${rawDetails.map((d) => `${d.jumlah} ${d.judul.toLowerCase()}`).join(' & ')} (${pdam} · ${app.nama}).`;
@@ -1341,4 +1482,124 @@ export function parseReportSections(raw: string, ticket?: Pick<MaintenanceTicket
   }
 
   return { ringkasan, commitHash, files, qaChecks, dbNote };
+}
+
+export type KanbanColumnId = 'todo' | 'in_progress' | 'review_qa' | 'done';
+
+export interface KanbanColumnMeta {
+  id: KanbanColumnId;
+  title: string;
+  dotColor: string;
+  targetStage: WorkflowStage;
+  desc: string;
+}
+
+export const KANBAN_COLUMNS: readonly KanbanColumnMeta[] = [
+  {
+    id: 'todo',
+    title: 'To Do',
+    dotColor: '#64748b',
+    targetStage: 'intake_pm',
+    desc: 'Menunggu analisis PM / klarifikasi',
+  },
+  {
+    id: 'in_progress',
+    title: 'In Progress',
+    dotColor: '#2563eb',
+    targetStage: 'dev_work',
+    desc: 'Sedang diproses Developer / AI',
+  },
+  {
+    id: 'review_qa',
+    title: 'Review / QA',
+    dotColor: '#eab308',
+    targetStage: 'qa_test',
+    desc: 'Pengecekan QA & laporan Technical Writer',
+  },
+  {
+    id: 'done',
+    title: 'Done',
+    dotColor: '#10b981',
+    targetStage: 'done',
+    desc: 'Selesai dikerjakan & siap merge',
+  },
+];
+
+const KANBAN_STAGE_TO_TITLE: Record<WorkflowStage, string> = {
+  intake_pm: 'To Do',
+  pm_clarify: 'To Do',
+  mapping_pm: 'In Progress',
+  dev_work: 'In Progress',
+  qa_rework: 'In Progress',
+  qa_test: 'Review / QA',
+  tech_doc: 'Review / QA',
+  pm_approve: 'Review / QA',
+  done: 'Done',
+};
+
+/** Petakan stage workflow tiket ke 4 kolom Kanban (seperti aplikasi Amora). */
+export function ticketKanbanColumn(
+  ticket: Pick<MaintenanceTicket, 'id' | 'stage'>,
+  runningTicketId?: string | null,
+): KanbanColumnId {
+  if (ticket.stage === 'done') return 'done';
+  if (ticket.stage === 'qa_test' || ticket.stage === 'tech_doc' || ticket.stage === 'pm_approve') return 'review_qa';
+  if (
+    ticket.stage === 'mapping_pm' ||
+    ticket.stage === 'dev_work' ||
+    ticket.stage === 'qa_rework' ||
+    (ticket.stage === 'intake_pm' && runningTicketId === ticket.id)
+  ) {
+    return 'in_progress';
+  }
+  return 'todo';
+}
+
+/** Pindahkan tahap workflow tiket secara lokal dari Kanban Board (tidak menulis ke DB Amora). */
+export function moveTicketStage(
+  state: WorkflowSimState,
+  ticketId: string,
+  targetStage: WorkflowStage,
+  time = '08:30',
+): { moved: boolean; state: WorkflowSimState; reason?: string } {
+  const cur = state.tickets.find((t) => t.id === ticketId);
+  if (!cur) return { moved: false, state, reason: 'Task tidak ditemukan.' };
+  if (!(targetStage in STAGE_INFO)) {
+    return { moved: false, state, reason: `Stage "${targetStage}" tidak dikenal.` };
+  }
+  if (cur.stage === targetStage) return { moved: false, state };
+
+  const ownerRole = roleKeyForApp(STAGE_INFO[targetStage].owner, cur.appKey);
+  const colTitle = KANBAN_STAGE_TO_TITLE[targetStage] || STAGE_INFO[targetStage].title;
+  const updated: MaintenanceTicket = {
+    ...cur,
+    stage: targetStage,
+    reportSummary:
+      targetStage === 'done' && !cur.reportSummary
+        ? `Ditandai selesai melalui Kanban Board (${colTitle}).`
+        : cur.reportSummary,
+  };
+
+  const nextTickets = state.tickets.map((t) => (t.id === cur.id ? updated : t));
+  const nextLog: WorkflowLog = {
+    id: `log-kanban-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    ticketId: cur.id,
+    time,
+    stepNo: 'Kanban',
+    from: 'Kanban Board',
+    to: OWNER_LABEL[ownerRole] ?? ownerRole,
+    message: `${cur.id} dipindahkan ke kolom ${colTitle} (${STAGE_INFO[targetStage].title}).`,
+    kind: targetStage === 'done' ? 'success' : 'info',
+  };
+
+  return {
+    moved: true,
+    state: {
+      ...state,
+      enabled: true,
+      activeTicketId: cur.id,
+      tickets: nextTickets,
+      logs: [nextLog, ...state.logs].slice(0, 60),
+    },
+  };
 }

@@ -1,22 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AiLiveTokenUsage } from './AiSettingCard';
-import AutoNotice from './AutoNotice';
 import DiffModal from './DiffModal';
-import SkillsTab, { type CustomSkillItem, type SkillFormPayload, type SkillsSummary } from './SkillsTab';
+import type { SkillsSummary } from './SkillsTab';
 import { formatLogStepBadge, printTechnicalReport } from './reportPrint';
 import {
   APP_CATALOG,
   OWNER_LABEL,
-  PDAM_CLIENTS,
   STAGE_INFO,
   attachmentDisplayName,
   buildMergedClarifiedTitle,
   findApp,
+  formatIndoDateInput,
   parseReportSections,
   type TaskChecklistItem,
-  type TicketAttachment,
-  type TicketKind,
-  type TicketSource,
   type WorkflowSimState,
   type WorkflowStage,
 } from './workflow';
@@ -28,13 +24,24 @@ export interface ConnectionCheckItem {
   message: string;
 }
 
+export interface AmoraFloorTestResult {
+  ok: boolean;
+  configured: boolean;
+  floor: number;
+  appKey: string;
+  activeTasks?: number;
+  doneTasks?: number;
+  writeBackEnabled?: boolean;
+  message: string;
+}
+
 export interface ConnectionTestResult {
   ok: boolean;
   allOk: boolean;
   testedAt: string;
   mcpInventori: ConnectionCheckItem;
   mcpAkuntansi: ConnectionCheckItem;
-  amora: ConnectionCheckItem & { mode?: string; activeTasks?: number };
+  amora: ConnectionCheckItem & { mode?: string; activeTasks?: number; floors?: Record<string, AmoraFloorTestResult> };
   skills: { ok: boolean; count: number; activeCount: number; message: string };
 }
 
@@ -52,23 +59,69 @@ export interface FloorAccessState {
   floors: Record<string, FloorAccessItem>;
 }
 
+export interface AmoraJwtMeta {
+  valid: boolean;
+  expired: boolean;
+  username?: string | null;
+  userId?: string | null;
+  name?: string | null;
+  role?: string | null;
+  expiresAt?: string | null;
+  expiresInDays?: number | null;
+  reason?: string;
+}
+
+export interface AmoraFloorStatus {
+  floor: number;
+  appKey: string;
+  label: string;
+  configured: boolean;
+  hasAuth: boolean;
+  tokenSource?: string;
+  tokenMeta?: AmoraJwtMeta | null;
+  userId?: string | null;
+  userName?: string | null;
+  writeBackEnabled?: boolean;
+}
+
+export interface GitFloorCredentialsStatus {
+  floor: number;
+  appKey: string;
+  label: string;
+  configured: boolean;
+  username: string | null;
+  tokenMask: string | null;
+  source: 'db_secret' | 'env_floor' | 'env_global' | 'none';
+  updatedAt: string | null;
+}
+
 export interface IntegrationStatus {
   amora: {
     configured: boolean;
     mode?: 'mcp' | 'rest' | 'none';
+    restConfigured?: boolean;
     mcpConfigured?: boolean;
+    mcpFallbackAvailable?: boolean;
     mcpUrl?: string;
     database?: string;
     tool?: string;
     view?: string;
     baseUrl: string;
     hasAuth?: boolean;
+    tokenSource?: string;
+    tokenMeta?: AmoraJwtMeta | null;
+    writeBackEnabled?: boolean;
     webhookEnabled?: boolean;
+    floors?: Record<string, AmoraFloorStatus>;
   };
   mcp: {
     http: { name: string; database: string; configured: boolean };
     akuntansi?: { name: string; database: string; configured: boolean };
     anyConfigured: boolean;
+  };
+  git?: {
+    anyConfigured: boolean;
+    floors: Record<string, GitFloorCredentialsStatus>;
   };
   skills?: SkillsSummary;
 }
@@ -125,40 +178,10 @@ interface Props {
   floorAccess?: FloorAccessState | null;
   onUnlockFloor?: (floor: number, key: string, operator?: string) => Promise<{ ok: boolean; error?: string }>;
   onLockFloor?: (floor: number | 'all') => Promise<void> | void;
-  integrations?: IntegrationStatus | null;
   execution?: ExecutionStatus | null;
-  knowledgeDocs?: KnowledgeDoc[];
-  skills?: CustomSkillItem[];
-  skillsBusy?: boolean;
-  skillsNotice?: string | null;
-  syncNotice?: string | null;
-  onClearSkillsNotice?: () => void;
-  onClearSyncNotice?: () => void;
   pendingExecTicketId?: string | null;
-  connectionTest?: ConnectionTestResult | null;
-  connectionTestBusy?: boolean;
-  onTestConnections?: () => void;
-  onRefreshSkills?: () => void;
-  onSaveSkill?: (payload: SkillFormPayload, isEdit: boolean) => Promise<boolean> | boolean;
-  onToggleSkill?: (id: string, enabled: boolean) => void;
-  onDeleteSkill?: (id: string) => void;
-  onCreateTicket: (input: {
-    source: TicketSource;
-    pdam: string;
-    appKey: string;
-    kind: TicketKind;
-    title: string;
-    description?: string;
-    startDate?: string;
-    deadline?: string;
-    categories?: string[];
-    checklist?: TaskChecklistItem[];
-    attachments?: (TicketAttachment | string)[];
-  }) => void;
-  onUploadAttachments?: (
-    files: { name: string; dataBase64: string; mimeType?: string; size?: number }[],
-    targetAppKey?: string,
-  ) => Promise<TicketAttachment[]>;
+  onOpenCreateTask?: () => void;
+  onOpenKanban?: () => void;
   onDeleteTicket?: (ticketId: string) => void;
   onExecuteTicket: (ticketId: string, focusChecklist?: TaskChecklistItem[]) => void;
   onStopExecution: () => void;
@@ -179,24 +202,6 @@ const PIPELINE: { stage: WorkflowStage; role: string; title: string; desc: strin
   { stage: 'tech_doc', role: 'Tech Writer', title: 'Penyusunan Laporan', desc: 'Merangkum file berubah, hasil uji & catatan rilis' },
 ];
 
-const AMORA_CATEGORIES = ['BE', 'FE', 'DB', 'SRVR', 'ADM'] as const;
-
-const todayIsoDate = () => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-};
-
-const openNativeDatePicker = (el: HTMLInputElement) => {
-  try {
-    (el as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
-  } catch {
-    /* fallback browser tanpa showPicker */
-  }
-};
-
 export default function SimPanel({
   open,
   hideToggle,
@@ -208,25 +213,10 @@ export default function SimPanel({
   floorAccess = null,
   onUnlockFloor,
   onLockFloor,
-  integrations,
   execution,
-  knowledgeDocs = [],
-  skills = [],
-  skillsBusy = false,
-  skillsNotice = null,
-  syncNotice,
-  onClearSkillsNotice,
-  onClearSyncNotice,
   pendingExecTicketId = null,
-  connectionTest = null,
-  connectionTestBusy = false,
-  onTestConnections,
-  onRefreshSkills,
-  onSaveSkill,
-  onToggleSkill,
-  onDeleteSkill,
-  onCreateTicket,
-  onUploadAttachments,
+  onOpenCreateTask,
+  onOpenKanban,
   onDeleteTicket,
   onExecuteTicket,
   onStopExecution,
@@ -236,28 +226,26 @@ export default function SimPanel({
   onReset,
   activeFloor = 1,
 }: Props) {
-  const [source] = useState<TicketSource>('amora');
-  const [pdam, setPdam] = useState<string>(PDAM_CLIENTS[0]);
-  const [appKey, setAppKey] = useState<string>(activeFloor === 2 ? 'akuntansi' : 'inventori');
-  const [kind, setKind] = useState<TicketKind>('request');
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [intakeSubTab, setIntakeSubTab] = useState<'details' | 'checklist'>('details');
-  const [startDate, setStartDate] = useState<string>(todayIsoDate);
-  const [deadline, setDeadline] = useState('');
-  const [categories, setCategories] = useState<string[]>([]);
-  const [checklist, setChecklist] = useState<TaskChecklistItem[]>([]);
-  const [checklistDraft, setChecklistDraft] = useState('');
-  const [attachments, setAttachments] = useState<TicketAttachment[]>([]);
-  const [attUploading, setAttUploading] = useState(false);
-  const [attError, setAttError] = useState<string | null>(null);
   const [clarifyFollowUp, setClarifyFollowUp] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [tab, setTab] = useState<'flow' | 'intake' | 'skills' | 'knowledge'>('flow');
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const [rawLogOpen, setRawLogOpen] = useState(false);
   const [rawLogLoading, setRawLogLoading] = useState(false);
   const [rawLogText, setRawLogText] = useState('');
+  const [savedExecMap, setSavedExecMap] = useState<
+    Record<
+      string,
+      {
+        status: 'done' | 'error';
+        startedAt?: number | null;
+        finishedAt?: number | null;
+        durationSec?: number | null;
+        conversationId?: string | null;
+        lastMessage?: string | null;
+        feed: ExecutionFeedItem[];
+      }
+    >
+  >({});
   const [diffTicketId, setDiffTicketId] = useState<string | null>(null);
   const [focusChecklistMap, setFocusChecklistMap] = useState<Record<string, string[]>>({});
   const [doneChecklistOpen, setDoneChecklistOpen] = useState(false);
@@ -267,7 +255,6 @@ export default function SimPanel({
   const [floorUnlockErr, setFloorUnlockErr] = useState<string | null>(null);
   const [unlockPickFloor, setUnlockPickFloor] = useState<1 | 2>(1);
 
-  const floorApps = activeFloor === 'all' ? APP_CATALOG : APP_CATALOG.filter((a) => a.floor === activeFloor);
   const floorTitle = activeFloor === 2 ? 'Lt. 2 · Akuntansi' : activeFloor === 1 ? 'Lt. 1 · Inventori' : 'Semua Lantai';
   const scopedTickets = activeFloor === 'all' ? state.tickets : state.tickets.filter((t) => findApp(t.appKey).floor === activeFloor);
   const scopedAnomalies = activeFloor === 'all' ? state.anomalies : state.anomalies.filter((a) => findApp(a.appKey).floor === activeFloor);
@@ -281,18 +268,11 @@ export default function SimPanel({
   const chronologicalTaskLogs = [...activeTaskLogs].reverse();
 
   const floorStatus = (fl: number): FloorAccessItem | null => floorAccess?.floors?.[String(fl)] ?? null;
-  const targetFloorNum: number =
-    tab === 'intake'
-      ? appKey
-        ? findApp(appKey).floor
-        : activeFloor === 2
-          ? 2
-          : 1
-      : active
-        ? findApp(active.appKey).floor
-        : activeFloor === 'all'
-          ? unlockPickFloor
-          : activeFloor;
+  const targetFloorNum: number = active
+    ? findApp(active.appKey).floor
+    : activeFloor === 'all'
+      ? unlockPickFloor
+      : activeFloor;
   const targetFloorAuth = floorStatus(targetFloorNum);
   const floorKeyLocked = Boolean(workerOnline && targetFloorAuth?.required && !targetFloorAuth.unlocked);
   const anyFloorKeyLocked = Boolean(
@@ -317,7 +297,7 @@ export default function SimPanel({
     }
   };
   const termBodyRef = useRef<HTMLDivElement | null>(null);
-  const activeApp = findApp(active?.appKey ?? appKey);
+  const activeApp = findApp(active?.appKey ?? (activeFloor === 2 ? 'akuntansi' : 'inventori'));
   const activeIdx = active
     ? active.stage === 'pm_approve' || active.stage === 'done'
       ? PIPELINE.length
@@ -327,17 +307,24 @@ export default function SimPanel({
   const anomCount = scopedAnomalies.reduce((n, a) => n + a.count, 0);
 
   useEffect(() => {
-    if (activeFloor === 2) setAppKey('akuntansi');
-    else if (activeFloor === 1) setAppKey('inventori');
-  }, [activeFloor]);
-
-  useEffect(() => {
     setClarifyFollowUp('');
     setStepsExpanded(false);
     setRawLogOpen(false);
     setRawLogText('');
     setDiffTicketId(null);
   }, [active?.id, active?.stage, active?.pmClarifyCount]);
+
+  useEffect(() => {
+    if (!execution || execution.status === 'running') return;
+    const tid = execution.lastTicketId;
+    if (!tid) return;
+    setFocusChecklistMap((prev) => {
+      if (!(tid in prev)) return prev;
+      const next = { ...prev };
+      delete next[tid];
+      return next;
+    });
+  }, [execution?.status, execution?.lastTicketId, execution?.finishedAt]);
 
   const loadRawLog = async (ticketId: string) => {
     if (!ticketId || !workerOnline) return;
@@ -367,9 +354,47 @@ export default function SimPanel({
       (active.stage !== 'intake_pm' || execution.status === 'error') &&
       Boolean(execution.lastMessage || (execution.feed && execution.feed.length > 0)),
   );
-  const showExecPanel = Boolean(active && (isPreparingThis || isRunningThis || hasMatchedCompletedExec));
+  const savedExec = active ? (savedExecMap[active.id] ?? null) : null;
+  const hasPersistedTaskExec = Boolean(
+    active && (active.stage !== 'intake_pm' || Boolean(active.reportSummary) || activeTaskLogs.length > 0 || savedExec),
+  );
+  const showExecPanel = Boolean(active && (isPreparingThis || isRunningThis || hasMatchedCompletedExec || hasPersistedTaskExec));
   const execBelongsToActive = Boolean(active && execution && (execution.runningTicketId === active.id || (hasMatchedCompletedExec && execution.lastTicketId === active.id)));
-  const chronologicalFeed = execBelongsToActive && execution?.feed ? [...execution.feed].reverse() : [];
+
+  useEffect(() => {
+    if (!active || !workerOnline || isRunningThis || execBelongsToActive) return;
+    if (active.stage === 'intake_pm' && !active.reportSummary && activeTaskLogs.length === 0) return;
+    if (savedExecMap[active.id]) return;
+    let cancelled = false;
+    fetch(`/api/execution/logs?ticketId=${encodeURIComponent(active.id)}&tail=250`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.summary) return;
+        setSavedExecMap((prev) => ({ ...prev, [active.id]: data.summary }));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [active, workerOnline, isRunningThis, execBelongsToActive, activeTaskLogs.length, savedExecMap]);
+
+  const fallbackTaskFeed: ExecutionFeedItem[] =
+    !execBelongsToActive && !(savedExec?.feed?.length) && chronologicalTaskLogs.length > 0
+      ? chronologicalTaskLogs.map((l) => ({
+          id: l.id,
+          time: l.time,
+          icon: l.kind === 'success' ? '✅' : l.kind === 'rework' ? '🔁' : '⚙️',
+          title: `${OWNER_LABEL[l.from] ?? l.from} (${l.stepNo})`,
+          detail: l.message,
+          kind: l.kind === 'success' ? 'success' : l.kind === 'rework' ? 'warn' : 'info',
+        }))
+      : [];
+
+  const chronologicalFeed = execBelongsToActive && execution?.feed
+    ? [...execution.feed].reverse()
+    : savedExec?.feed?.length
+      ? [...savedExec.feed].reverse()
+      : fallbackTaskFeed;
 
   useEffect(() => {
     if (!termBodyRef.current || !showExecPanel) return;
@@ -386,63 +411,14 @@ export default function SimPanel({
   const elapsedSec =
     execBelongsToActive && execution?.startedAt
       ? Math.max(0, Math.floor(((isRunningThis ? nowTick : (execution.finishedAt ?? nowTick)) - execution.startedAt) / 1000))
-      : 0;
+      : savedExec?.durationSec
+        ? savedExec.durationSec
+        : savedExec?.startedAt && savedExec?.finishedAt
+          ? Math.max(0, Math.floor((savedExec.finishedAt - savedExec.startedAt) / 1000))
+          : 0;
   const elapsedLabel = `${String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:${String(elapsedSec % 60).padStart(2, '0')}`;
-
-  useEffect(() => {
-    setAppKey(activeFloor === 2 ? 'akuntansi' : 'inventori');
-  }, [activeFloor]);
-
-  const resetIntakeForm = () => {
-    setTitle('');
-    setDescription('');
-    setIntakeSubTab('details');
-    setKind('request');
-    setStartDate(todayIsoDate());
-    setDeadline('');
-    setCategories([]);
-    setChecklist([]);
-    setChecklistDraft('');
-    setAttachments([]);
-    setAttError(null);
-    setPdam(PDAM_CLIENTS[0]);
-    setAppKey(activeFloor === 2 ? 'akuntansi' : 'inventori');
-  };
-
-  const toggleTag = (list: string[], val: string, setter: (next: string[]) => void) => {
-    setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
-  };
-
-  const addChecklistItem = () => {
-    const clean = checklistDraft.trim();
-    if (!clean) return;
-    setChecklist((prev) => [...prev, { text: clean, done: false }]);
-    setChecklistDraft('');
-  };
-
-  const applyDescSnippet = (prefix: string) => {
-    setDescription((prev) => (prev ? `${prev}\n${prefix}` : prefix));
-  };
-
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !pdam || !appKey) return;
-    onCreateTicket({
-      source,
-      pdam,
-      appKey,
-      kind,
-      title: title.trim(),
-      description: description.trim() || undefined,
-      startDate: startDate || undefined,
-      deadline: deadline || undefined,
-      categories: categories.length ? categories : undefined,
-      checklist: checklist.length ? checklist : undefined,
-      attachments: attachments.length ? attachments : undefined,
-    });
-    resetIntakeForm();
-    setTab('flow');
-  };
+  const displayExecStatus = execBelongsToActive ? (execution?.status ?? 'idle') : (savedExec?.status ?? (active?.stage === 'pm_clarify' ? 'error' : 'done'));
+  const displayConversationId = execBelongsToActive ? execution?.conversationId : (savedExec?.conversationId ?? null);
 
   const hasWork = openCount > 0 || anomCount > 0;
   const visibleSteps = active
@@ -454,7 +430,7 @@ export default function SimPanel({
     : [];
 
   const card = open ? (
-    <section className={`ko-sim ko-sim-panel${tab === 'knowledge' ? ' is-knowledge' : ''}`} aria-label="Panel Maintenance PDAM">
+    <section className="ko-sim ko-sim-panel" aria-label="Panel Maintenance PDAM">
           <div className="ko-sim-head">
             <div>
               <b>Maintenance PDAM · {floorTitle}</b>
@@ -471,27 +447,11 @@ export default function SimPanel({
               >
                 Reset
               </button>
-              {!hideToggle && (
-                <button type="button" className="ko-sim-close-btn" onClick={onToggleOpen} title="Tutup panel">
-                  Tutup
-                </button>
-              )}
+              <button type="button" className="ko-sim-close-btn" onClick={onToggleOpen} title="Tutup panel">
+                <span className="ko-btn-ico" aria-hidden="true">✕</span>
+                <span>Tutup</span>
+              </button>
             </div>
-          </div>
-
-          <div className="ko-sim-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected={tab === 'flow'} onClick={() => setTab('flow')}>
-              Alur Kerja
-            </button>
-            <button type="button" role="tab" aria-selected={tab === 'intake'} onClick={() => setTab('intake')}>
-              + Buat Task
-            </button>
-            <button type="button" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')}>
-              Skills ({skills.filter((s) => s.enabled).length})
-            </button>
-            <button type="button" role="tab" aria-selected={tab === 'knowledge'} onClick={() => setTab('knowledge')}>
-              Knowledge
-            </button>
           </div>
 
           {workerOnline && targetFloorAuth?.required && (
@@ -553,313 +513,11 @@ export default function SimPanel({
             <div className="ko-sim-gov warn" style={{ margin: '0 0 8px' }}>
               <div>
                 <b>🔒 Akun Antigravity Belum Login / Sedang Ganti Akun</b>
-                <small>Maintenance PDAM &amp; Cek Anomali tidak dapat dilakukan sampai akun Antigravity berhasil login di Setting AI.</small>
+                <small>Maintenance PDAM &amp; Cek Anomali tidak dapat dilakukan sampai akun Antigravity berhasil login di menu Setting.</small>
               </div>
             </div>
           )}
 
-          {tab === 'intake' && (
-            <form className="ko-sim-form ko-amora-form" onSubmit={submit}>
-              <div className="ko-amora-head">
-                <input
-                  type="text"
-                  className="ko-amora-title-input"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Task name"
-                  required
-                />
-              </div>
-
-              <div className="ko-amora-subtabs" role="tablist" aria-label="Bagian Form Task">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={intakeSubTab === 'details'}
-                  onClick={() => setIntakeSubTab('details')}
-                >
-                  Details
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={intakeSubTab === 'checklist'}
-                  onClick={() => setIntakeSubTab('checklist')}
-                >
-                  Checklist{checklist.length > 0 ? ` (${checklist.length})` : ''}
-                </button>
-              </div>
-
-              {intakeSubTab === 'details' ? (
-                <>
-                  <div className="ko-amora-field">
-                    <span className="ko-amora-lbl">Description</span>
-                    <div className="ko-amora-editor">
-                      <div className="ko-amora-toolbar" aria-label="Format teks">
-                        <button type="button" onClick={() => applyDescSnippet('### ')} title="Heading">H</button>
-                        <button type="button" onClick={() => applyDescSnippet('**teks**')} title="Bold"><b>B</b></button>
-                        <button type="button" onClick={() => applyDescSnippet('_teks_')} title="Italic"><i>I</i></button>
-                        <button type="button" onClick={() => applyDescSnippet('- ')} title="Bullet List">• List</button>
-                        <button type="button" onClick={() => applyDescSnippet('1. ')} title="Numbered List">1. List</button>
-                      </div>
-                      <textarea
-                        rows={3}
-                        value={description}
-                        onChange={(e) => setDescription(e.target.value)}
-                        placeholder={
-                          appKey === 'akuntansi'
-                            ? 'Tuliskan detail task, modul terkait, atau catatan akuntansi...'
-                            : 'Tuliskan detail task, modul terkait, atau langkah perbaikan...'
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div className="ko-sim-row2">
-                    <label>
-                      Start date
-                      <input
-                        type="date"
-                        className="ko-amora-date"
-                        value={startDate}
-                        onClick={(e) => openNativeDatePicker(e.currentTarget)}
-                        onChange={(e) => setStartDate(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Deadline
-                      <input
-                        type="date"
-                        className="ko-amora-date"
-                        value={deadline}
-                        onClick={(e) => openNativeDatePicker(e.currentTarget)}
-                        onChange={(e) => setDeadline(e.target.value)}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="ko-amora-field">
-                    <span className="ko-amora-lbl">Type</span>
-                    <div className="ko-amora-seg" role="group" aria-label="Task Type">
-                      <button type="button" className={kind === 'request' ? 'active' : ''} onClick={() => setKind('request')}>
-                        Normal
-                      </button>
-                      <button type="button" className={kind === 'bug' ? 'active bug' : ''} onClick={() => setKind('bug')}>
-                        Bug
-                      </button>
-                      <button type="button" className={kind === 'error' ? 'active urgent' : ''} onClick={() => setKind('error')}>
-                        Urgent
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="ko-amora-field">
-                    <span className="ko-amora-lbl">Categories</span>
-                    <div className="ko-amora-cats">
-                      {AMORA_CATEGORIES.map((cat) => (
-                        <button
-                          key={cat}
-                          type="button"
-                          className={`ko-amora-chip${categories.includes(cat) ? ' active' : ''}`}
-                          onClick={() => toggleTag(categories, cat, setCategories)}
-                        >
-                          {cat}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="ko-sim-row2">
-                    <label>
-                      PDAM
-                      <select
-                        value={pdam}
-                        onChange={(e) => {
-                          const nextPdam = e.target.value;
-                          setPdam(nextPdam);
-                          if (!nextPdam) setAppKey('');
-                          else if (!appKey) setAppKey(activeFloor === 2 ? 'akuntansi' : 'inventori');
-                        }}
-                      >
-                        <option value="">Select...</option>
-                        {PDAM_CLIENTS.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label>
-                      Apps
-                      <select value={pdam ? appKey : ''} disabled={!pdam} onChange={(e) => setAppKey(e.target.value)}>
-                        {!pdam ? (
-                          <option value="">Select PDAM first</option>
-                        ) : (
-                          APP_CATALOG.map((a) => (
-                            <option key={a.key} value={a.key}>
-                              Lt. {a.floor} · {a.nama}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </label>
-                  </div>
-
-                  <label className="ko-amora-attach">
-                    <span>
-                      📎{' '}
-                      {attUploading
-                        ? 'Mengunggah lampiran...'
-                        : attachments.length > 0
-                          ? `Tambah lampiran lain (${attachments.length} terunggah)`
-                          : 'Choose files to attach (PDF, Word, Excel, Gambar, Teks)'}
-                    </span>
-                    <input
-                      type="file"
-                      multiple
-                      disabled={attUploading || actionBlocked}
-                      onChange={async (e) => {
-                        const fileList = Array.from(e.target.files ?? []);
-                        e.target.value = '';
-                        if (fileList.length === 0) return;
-                        setAttError(null);
-                        setAttUploading(true);
-                        try {
-                          const encoded = await Promise.all(
-                            fileList.map(async (f) => {
-                              const ab = await f.arrayBuffer();
-                              const bytes = new Uint8Array(ab);
-                              let bin = '';
-                              const chunk = 0x8000;
-                              for (let i = 0; i < bytes.length; i += chunk) {
-                                bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-                              }
-                              return {
-                                name: f.name,
-                                dataBase64: btoa(bin),
-                                mimeType: f.type || undefined,
-                                size: f.size,
-                              };
-                            }),
-                          );
-                          if (onUploadAttachments && workerOnline) {
-                            const targetApp = appKey || (activeFloor === 2 ? 'akuntansi' : 'inventori');
-                            const uploaded = await onUploadAttachments(encoded, targetApp);
-                            setAttachments((prev) => [...prev, ...uploaded]);
-                          } else {
-                            setAttachments((prev) => [
-                              ...prev,
-                              ...fileList.map((f) => ({
-                                name: f.name,
-                                mimeType: f.type || undefined,
-                                size: f.size,
-                                source: 'manual_upload',
-                              })),
-                            ]);
-                          }
-                        } catch (err) {
-                          setAttError(err instanceof Error ? err.message : 'Gagal mengunggah lampiran.');
-                        } finally {
-                          setAttUploading(false);
-                        }
-                      }}
-                    />
-                  </label>
-                  {attError && <small className="ko-sim-notice">{attError}</small>}
-                  {attachments.length > 0 && (
-                    <div className="ko-amora-chips">
-                      {attachments.map((att, idx) => (
-                        <button
-                          key={`${att.id || att.name}-${idx}`}
-                          type="button"
-                          className="ko-amora-chip active"
-                          onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                          title="Hapus lampiran ini"
-                        >
-                          📄 {att.name}
-                          {typeof att.size === 'number' ? ` (${Math.max(1, Math.round(att.size / 1024))} KB)` : ''} ×
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="ko-amora-checklist-box">
-                  <div className="ko-amora-check-add">
-                    <input
-                      type="text"
-                      value={checklistDraft}
-                      onChange={(e) => setChecklistDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          addChecklistItem();
-                        }
-                      }}
-                      placeholder="Tambahkan item checklist pengujian/pekerjaan..."
-                    />
-                    <button type="button" onClick={addChecklistItem}>
-                      + Tambah
-                    </button>
-                  </div>
-                  {checklist.length === 0 ? (
-                    <small className="ko-sim-notice">Belum ada item checklist. Tambahkan poin verifikasi jika diperlukan.</small>
-                  ) : (
-                    <ul className="ko-amora-check-list">
-                      {checklist.map((item, idx) => (
-                        <li key={`${item.text}-${idx}`}>
-                          <label className="ko-amora-check-item">
-                            <input
-                              type="checkbox"
-                              checked={item.done}
-                              onChange={() =>
-                                setChecklist((prev) =>
-                                  prev.map((x, i) => (i === idx ? { ...x, done: !x.done } : x)),
-                                )
-                              }
-                            />
-                            <span>{item.text}</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setChecklist((prev) => prev.filter((_, i) => i !== idx))}
-                            title="Hapus item"
-                          >
-                            ×
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
-
-              <div className="ko-amora-footer">
-                <button
-                  type="button"
-                  className="ko-amora-cancel"
-                  onClick={() => {
-                    resetIntakeForm();
-                    setTab('flow');
-                  }}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="ko-sim-primary" disabled={actionBlocked || attUploading || !title.trim() || !pdam || !appKey}>
-                  {aiLocked
-                    ? '🔒 Login Akun Dulu'
-                    : floorKeyLocked
-                      ? `🔑 Kunci Lt. ${targetFloorNum}`
-                      : attUploading
-                        ? '⏳ Mengunggah...'
-                        : 'Create Task'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {tab === 'flow' && (
             <div className="ko-sim-body">
               {active ? (
                 <>
@@ -878,7 +536,7 @@ export default function SimPanel({
                       {active.categories?.map((c) => (
                         <code key={c}>{c}</code>
                       ))}
-                      {active.deadline && <span>Target: {active.deadline}</span>}
+                      {active.deadline && <span>Target: {formatIndoDateInput(active.deadline)}</span>}
                       {active.checklist && active.checklist.length > 0 && (
                         <span>Checklist: {active.checklist.filter((x) => x.done).length}/{active.checklist.length}</span>
                       )}
@@ -916,66 +574,68 @@ export default function SimPanel({
                         })}
                       </div>
                     )}
-                    <div className="ko-sim-ctrls ko-sim-card-acts">
-                      {isRunningThis ? (
-                        <button type="button" className="warn" onClick={onStopExecution}>
-                          ■ Hentikan
-                        </button>
-                      ) : active.stage !== 'done' ? (
-                        <button
-                          type="button"
-                          className="ko-sim-primary"
-                          disabled={actionBlocked || active.stage === 'pm_clarify' || isBusyOther || isPreparingThis}
-                          onClick={() => {
-                            const selectedKeys = new Set(focusChecklistMap[active.id] || []);
-                            const selectedItems = (active.checklist || [])
-                              .map((item, idx) => ({ item, key: item.id || String(idx) }))
-                              .filter(({ item, key }) => !item.done && selectedKeys.has(key))
-                              .map(({ item }) => item);
-                            onExecuteTicket(active.id, selectedItems.length ? selectedItems : undefined);
-                          }}
-                        >
-                          {aiLocked
-                            ? '🔒 Login Dulu'
-                            : floorKeyLocked
-                              ? `🔑 Kunci Lt. ${targetFloorNum}`
-                              : isPreparingThis
-                                ? '⏳ Menuju Meja…'
-                                : isBusyOther
-                                  ? `⏳ Antri (${pendingExecTicketId || execution?.runningTicketId})`
-                                  : (focusChecklistMap[active.id]?.length ?? 0) > 0
-                                    ? `▶ Eksekusi ${focusChecklistMap[active.id]!.length} Checklist Terpilih`
-                                    : '▶ Eksekusi AI'}
-                        </button>
-                      ) : (
-                        <span className="ko-sim-done-pill">✓ Selesai Dieksekusi</span>
-                      )}
-                      {workerOnline && (active.devBranch || (execBelongsToActive && execution?.repo)) && (
-                        <button type="button" className="ko-sim-diff-btn" onClick={() => setDiffTicketId(active.id)}>
-                          🔍 Diff Kode
-                        </button>
-                      )}
-                      <button type="button" className="anm" disabled={actionBlocked} onClick={() => onTriggerAnomali(active.appKey)}>
-                        {floorKeyLocked ? `🔑 Lt. ${targetFloorNum}` : '🔍 Cek Anomali'}
-                      </button>
-                      {!active.externalId ? (
-                        onDeleteTicket && (
-                          <button
-                            type="button"
-                            className="ko-sim-del-btn"
-                            disabled={actionBlocked || isRunningThis}
-                            onClick={() => onDeleteTicket(active.id)}
-                            title={floorKeyLocked ? `Butuh Key Lantai ${targetFloorNum}` : 'Hapus task manual (+ Buat Task)'}
-                          >
-                            🗑 Hapus Task
-                          </button>
-                        )
-                      ) : (
-                        <span className="ko-sim-amora-lock" title="Task sinkronisasi Amora hanya dapat dihapus langsung di aplikasi Amora">
-                          🔒 Hapus via Amora
-                        </span>
-                      )}
-                    </div>
+                    {(() => {
+                      const hasDiff = Boolean(workerOnline && (active.devBranch || (execBelongsToActive && execution?.repo)));
+                      return (
+                        <div className="ko-sim-ctrls ko-sim-card-acts">
+                          {isRunningThis ? (
+                            <button type="button" className="warn" onClick={onStopExecution}>
+                              ■ Hentikan
+                            </button>
+                          ) : active.stage !== 'done' ? (
+                            <button
+                              type="button"
+                              className="ko-sim-primary"
+                              disabled={actionBlocked || active.stage === 'pm_clarify' || isBusyOther || isPreparingThis}
+                              onClick={() => {
+                                const selectedKeys = new Set(focusChecklistMap[active.id] || []);
+                                const selectedItems = (active.checklist || [])
+                                  .map((item, idx) => ({ item, key: item.id || String(idx) }))
+                                  .filter(({ item, key }) => !item.done && selectedKeys.has(key))
+                                  .map(({ item }) => item);
+                                onExecuteTicket(active.id, selectedItems.length ? selectedItems : undefined);
+                              }}
+                            >
+                              {aiLocked
+                                ? '🔒 Login Dulu'
+                                : floorKeyLocked
+                                  ? `🔑 Kunci Lt. ${targetFloorNum}`
+                                  : isPreparingThis
+                                    ? '⏳ Persiapan…'
+                                    : isBusyOther
+                                      ? `⏳ Antri (${pendingExecTicketId || execution?.runningTicketId})`
+                                      : hasDiff
+                                        ? '▶ Eksekusi'
+                                        : '▶ Eksekusi AI'}
+                            </button>
+                          ) : (
+                            <span className="ko-sim-done-pill">{hasDiff ? '✓ Selesai' : '✓ Selesai Dieksekusi'}</span>
+                          )}
+                          {hasDiff && (
+                            <button type="button" className="ko-sim-diff-btn" onClick={() => setDiffTicketId(active.id)}>
+                              🔍 Diff Kode
+                            </button>
+                          )}
+                          {!active.externalId ? (
+                            onDeleteTicket && (
+                              <button
+                                type="button"
+                                className="ko-sim-del-btn"
+                                disabled={actionBlocked || isRunningThis}
+                                onClick={() => onDeleteTicket(active.id)}
+                                title={floorKeyLocked ? `Butuh Key Lantai ${targetFloorNum}` : 'Hapus task manual (+ Buat Task)'}
+                              >
+                                {hasDiff ? '🗑 Hapus' : '🗑 Hapus Task'}
+                              </button>
+                            )
+                          ) : (
+                            <span className="ko-sim-amora-lock" title="Task sinkronisasi Amora hanya dapat dihapus langsung di aplikasi Amora">
+                              {hasDiff ? '🔒 Via Amora' : '🔒 Hapus via Amora'}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {active.checklist && active.checklist.length > 0 && (() => {
@@ -1134,29 +794,29 @@ export default function SimPanel({
                   )}
 
                   {showExecPanel && (
-                    <div className={`ko-sim-exec-panel ${isPreparingThis && !isRunningThis ? 'running' : (execution?.status ?? 'idle')}`}>
+                    <div className={`ko-sim-exec-panel ${isPreparingThis && !isRunningThis ? 'running' : displayExecStatus}`}>
                       <div className="ko-sim-exec-head">
                         <div className="ko-sim-exec-title">
                           {isPreparingThis || isRunningThis ? (
                             <span className="ko-sim-spinner" aria-hidden="true" />
                           ) : (
-                            <span>{execution?.status === 'error' ? '⚠' : '✅'}</span>
+                            <span>{displayExecStatus === 'error' ? '⚠' : '✅'}</span>
                           )}
                           <b>
                             {isPreparingThis && !isRunningThis
                               ? 'Menyiapkan Eksekusi AI...'
                               : isRunningThis
                                 ? 'Terminal / Chat AI Live'
-                                : execution?.status === 'error'
+                                : displayExecStatus === 'error'
                                   ? 'Eksekusi AI Terkendala'
                                   : 'Eksekusi AI Selesai'}
                           </b>
                         </div>
                         <div className="ko-sim-exec-badges">
                           {isRunningThis && execution?.pid && <span className="ko-sim-badge">PID {execution.pid}</span>}
-                          {execBelongsToActive && execution?.startedAt && <span className="ko-sim-badge">{elapsedLabel}</span>}
-                          {execBelongsToActive && execution?.conversationId && (
-                            <span className="ko-sim-badge">#{execution.conversationId.slice(0, 6)}</span>
+                          {elapsedSec > 0 && <span className="ko-sim-badge">{elapsedLabel}</span>}
+                          {displayConversationId && (
+                            <span className="ko-sim-badge">#{displayConversationId.slice(0, 6)}</span>
                           )}
                         </div>
                       </div>
@@ -1210,28 +870,28 @@ export default function SimPanel({
                         )}
                       </div>
 
-                      {execBelongsToActive && execution?.repo && (
+                      {((execBelongsToActive && execution?.repo) || active.devBranch) && (
                         <div className="ko-sim-repo-box">
                           <div className="ko-sim-repo-row">
                             <span>Repo: <code>{activeApp.nama}</code></span>
                             <span>
-                              {execution.repo.workspaceMode === 'worktree' ? 'Worktree' : 'Branch'}:{' '}
-                              <code>{execution.repo.branch}</code>
+                              {execBelongsToActive && execution?.repo?.workspaceMode === 'worktree' ? 'Worktree' : 'Branch'}:{' '}
+                              <code>{(execBelongsToActive && execution?.repo?.branch) || active.devBranch}</code>
                             </span>
                           </div>
-                          {execution.repo.dirtyFiles.length > 0 ? (
+                          {execBelongsToActive && execution?.repo && execution.repo.dirtyFiles.length > 0 ? (
                             <div className="ko-sim-repo-files">
                               {execution.repo.dirtyFiles.map((f, i) => (
                                 <code key={i}>{f}</code>
                               ))}
                             </div>
                           ) : (
-                            execution.repo.lastCommit && <small>Commit: {execution.repo.lastCommit}</small>
+                            execBelongsToActive && execution?.repo?.lastCommit && <small>Commit: {execution.repo.lastCommit}</small>
                           )}
                         </div>
                       )}
 
-                      {workerOnline && execBelongsToActive && (
+                      {workerOnline && (execBelongsToActive || savedExec || active.stage !== 'intake_pm') && (
                         <div className="ko-sim-raw-wrap">
                           <div className="ko-sim-raw-bar">
                             <button
@@ -1368,143 +1028,27 @@ export default function SimPanel({
                     <span className="ko-sim-badge ok">Siap</span>
                   </div>
                   <ol className="ko-guide-steps">
-                    <li><b>Task Amora</b> masuk otomatis ke <b>Mission Board</b> (Lt. 1 &amp; Lt. 2), atau buat lewat <code>+ Buat Task</code>.</li>
-                    <li><b>Pilih Task</b> pada kartu <b>Mission Board</b> di kiri bawah.</li>
-                    <li><b>Klik ▶ Eksekusi AI</b> agar agen bekerja otomatis sampai laporan &amp; diff siap.</li>
+                    <li><b>Setup Koneksi:</b> Buka <b>⚙️ Setting → AI &amp; Token</b> untuk login Antigravity, lalu isi JWT Amora &amp; Git Push di <b>Setting → Koneksi</b>.</li>
+                    <li><b>Pilih / Buat Task:</b> Buka <b>🗂️ Kanban</b> atau klik kartu di <b>Mission Board</b> kiri bawah.</li>
+                    <li><b>Eksekusi AI:</b> Klik <b>▶ Eksekusi AI</b> agar agen bekerja otomatis sampai laporan selesai.</li>
+                    <li><b>Diff &amp; Push Branch:</b> Klik <b>🔍 Diff Kode</b> lalu <b>🚀 Push Branch</b> untuk merge manual ke <code>development</code> → <code>production</code>.</li>
                   </ol>
                   <div className="ko-sim-ctrls">
-                    <button type="button" className="ko-sim-primary" disabled={aiLocked} onClick={() => setTab('intake')}>
-                      + Buat Task Baru
+                    {onOpenKanban && (
+                      <button type="button" className="ko-sim-primary" onClick={onOpenKanban}>
+                        🗂️ Kanban
+                      </button>
+                    )}
+                    <button type="button" className={onOpenKanban ? '' : 'ko-sim-primary'} disabled={aiLocked} onClick={() => onOpenCreateTask?.()}>
+                      + Buat Task
                     </button>
                     <button type="button" className="anm" disabled={actionBlocked} onClick={() => onTriggerAnomali(activeFloor === 2 ? 'akuntansi' : 'inventori')}>
-                      {floorKeyLocked ? `🔑 Kunci Lt. ${targetFloorNum}` : '🔍 Cek Anomali 09:00'}
+                      {floorKeyLocked ? `🔑 Kunci Lt. ${targetFloorNum}` : '🔍 Cek Anomali'}
                     </button>
                   </div>
                 </div>
               )}
             </div>
-          )}
-
-          {tab === 'skills' && (
-            <SkillsTab
-              skills={skills}
-              workerOnline={workerOnline}
-              busy={skillsBusy}
-              notice={skillsNotice}
-              onClearNotice={onClearSkillsNotice}
-              onRefresh={() => onRefreshSkills?.()}
-              onSaveSkill={(payload, isEdit) => (onSaveSkill ? onSaveSkill(payload, isEdit) : false)}
-              onToggleSkill={(id, enabled) => onToggleSkill?.(id, enabled)}
-              onDeleteSkill={(id) => onDeleteSkill?.(id)}
-            />
-          )}
-
-          {tab === 'knowledge' && (
-            <div className="ko-sim-body ko-sim-kb-body">
-              <div className="ko-sim-card">
-                <div className="ko-sim-card-top">
-                  <b>Koneksi Worker, Amora &amp; MCP</b>
-                  <span className={`ko-sim-badge ${workerOnline ? 'ok' : ''}`}>{workerOnline ? 'Online' : 'Offline'}</span>
-                </div>
-                <div className="ko-sim-int-list">
-                  {activeFloor !== 2 && (
-                    <span>
-                      MCP Inventori (Lt. 1):{' '}
-                      <b>
-                        {connectionTest
-                          ? `${connectionTest.mcpInventori.ok ? '✅' : '⚠️'} ${connectionTest.mcpInventori.message}`
-                          : integrations?.mcp.http.configured
-                            ? `Siap (${integrations.mcp.http.database})`
-                            : 'Belum disetel (.env)'}
-                      </b>
-                    </span>
-                  )}
-                  {activeFloor !== 1 && (
-                    <span>
-                      MCP Akuntansi (Lt. 2):{' '}
-                      <b>
-                        {connectionTest
-                          ? `${connectionTest.mcpAkuntansi.ok ? '✅' : '⚠️'} ${connectionTest.mcpAkuntansi.message}`
-                          : integrations?.mcp.akuntansi?.configured
-                            ? `Siap (${integrations.mcp.akuntansi.database})`
-                            : 'Menunggu konfigurasi (.env)'}
-                      </b>
-                    </span>
-                  )}
-                  <span>
-                    Amora ({integrations?.amora.mode === 'mcp' ? 'MCP · Auto-Sync 10dtk' : integrations?.amora.mode === 'rest' ? 'REST API' : 'MCP / Webhook'}):{' '}
-                    <b>
-                      {connectionTest
-                        ? `${connectionTest.amora.ok ? '✅' : '⚠️'} ${connectionTest.amora.message}`
-                        : integrations?.amora.configured
-                          ? integrations?.amora.mode === 'mcp'
-                            ? `Auto-Sync Aktif (${integrations.amora.database || integrations.amora.tool || 'MCP'})`
-                            : 'Terhubung'
-                          : 'Belum diisi (pakai + Buat Task)'}
-                    </b>
-                  </span>
-                  <span>
-                    Custom Skills:{' '}
-                    <b>
-                      {connectionTest
-                        ? `${connectionTest.skills.ok ? '✅' : '⚠️'} ${connectionTest.skills.message}`
-                        : `${skills.filter((s) => s.enabled).length} aktif (${skills.length} tersimpan di skills/)`}
-                    </b>
-                  </span>
-                </div>
-                {onTestConnections && (
-                  <button type="button" className="ko-sim-primary" disabled={!workerOnline || connectionTestBusy} onClick={onTestConnections}>
-                    {connectionTestBusy ? '⏳ Menguji Koneksi...' : '🔌 Test Koneksi MCP, Amora & Skills'}
-                  </button>
-                )}
-                <AutoNotice as="small" className="ko-sim-notice" message={syncNotice} onDone={onClearSyncNotice} />
-              </div>
-
-              {floorApps.map((app) => {
-                const liveDoc = knowledgeDocs.find((d) => d.appKey === app.key);
-                const mcpOk = app.key === 'akuntansi' ? integrations?.mcp.akuntansi?.configured : integrations?.mcp.http.configured;
-                return (
-                  <div key={app.key} className="ko-sim-card">
-                    <div className="ko-sim-card-top">
-                      <b>Lt. {app.floor} · {app.nama}</b>
-                      <span className={`ko-sim-badge ${app.ready === false && !mcpOk ? 'warn' : 'ok'}`}>
-                        {app.ready === false && !mcpOk ? 'Kerangka Siap' : 'Git + Read-Only DB'}
-                      </span>
-                    </div>
-                    <p>{app.ringkasanKnowledge}</p>
-                    <div className="ko-sim-meta-row">
-                      <code>{app.knowledgeFile}</code>
-                      <code>{app.mcpDb}</code>
-                    </div>
-                    <div className="ko-sim-kb-grid">
-                      <div>
-                        <b>Modul Utama</b>
-                        <ul>
-                          {app.modulUtama.map((m) => (
-                            <li key={m}>{m}</li>
-                          ))}
-                        </ul>
-                      </div>
-                      <div>
-                        <b>Tabel Kunci (Read-Only)</b>
-                        <ul>
-                          {app.tabelKunci.map((tb) => (
-                            <li key={tb}><code>{tb}</code></li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-                    {liveDoc && (
-                      <details className="ko-sim-details">
-                        <summary>Lihat dokumen lengkap {liveDoc.file}</summary>
-                        <pre className="ko-sim-md">{liveDoc.content}</pre>
-                      </details>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </section>
   ) : null;
 

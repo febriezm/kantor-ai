@@ -6,7 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { loadEnv, reloadMcpEnv } from './env.mjs';
 import { readKnowledgeDocs } from './knowledge.mjs';
 import { getMcpConfigStatus, runRealMcpAudit, testMcpConnections } from './mcp.mjs';
-import { getAmoraStatus, normalizeWebhookPayload, syncAmoraTasks, testAmoraConnection, findDeletedAmoraTaskIds } from './amora.mjs';
+import {
+  fetchAmoraNotifications,
+  findDeletedAmoraTaskIds,
+  getAmoraStatus,
+  normalizeWebhookPayload,
+  syncAmoraTasks,
+  syncTicketProgressToAmora,
+  testAmoraConnection,
+  writeBackAmoraComment,
+} from './amora.mjs';
 import { prepareTaskAttachmentsContext, resolveAttachmentsDir, saveUploadedAttachments } from './attachments.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
 import { createTicketExecutor } from './executor.mjs';
@@ -37,9 +46,12 @@ import {
 import {
   cleanupTicketWorktrees,
   commitTicketBranch,
+  getGitCredentialsStatus,
   getTicketDiffSnapshot,
   mergeTicketWorktreeToBase,
+  pushBranchToOrigin,
   resolveAppRepoPath,
+  resolveFloorGitCredentials,
   resolveTicketWorkDir,
   runRepoQaVerification,
 } from './repo-tools.mjs';
@@ -60,6 +72,7 @@ const defaultSkillsStore = createSkillsStore(rootDir);
 const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore, {
   skillsStore: defaultSkillsStore,
   internalToken: internalApiToken,
+  db: defaultDb,
 });
 defaultAiStore
   .getAccountStatus?.(false)
@@ -205,7 +218,7 @@ function resolveSafeStaticFile(distDir, pathname) {
 // Wrapper kompatibel agar seluruh handler memakai sendJson dengan guard CORS & header keamanan.
 const makeJsonResponder = (req) => (res, status, data, extraHeaders) => sendJson(req, res, status, data, extraHeaders);
 
-const readBody = (req) => {
+const readBody = (req, maxBytes = 1e6) => {
   if (typeof req.__rawBody === 'string') {
     if (!req.__rawBody.trim()) return Promise.resolve({});
     try {
@@ -218,7 +231,7 @@ const readBody = (req) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 1e6) reject(new Error('Payload terlalu besar'));
+      if (raw.length > maxBytes) reject(new Error('Payload terlalu besar'));
     });
     req.on('end', () => {
       if (!raw.trim()) return resolve({});
@@ -263,6 +276,8 @@ async function executeAudit(targetStore, appKey = 'inventori') {
   return { state: targetStore.get(), mode: 'error', mcp: mcpResult };
 }
 
+const floorOfApp = (appKey) => findApp(appKey || 'inventori').floor || 1;
+
 export function createApiHandler(opts = {}) {
   const ownDb = opts.dbPath ? createAppDatabase(rootDir, { dbPath: opts.dbPath }) : null;
   const db = opts.db ?? ownDb ?? (!opts.stateFile && !opts.aiStore ? defaultDb : null);
@@ -286,7 +301,6 @@ export function createApiHandler(opts = {}) {
       masterKey,
       bypass: auth?.via === 'api_token' || auth?.via === 'internal_token',
     });
-  const floorOfApp = (appKey) => findApp(appKey || 'inventori').floor || 1;
   return async (req, res) => {
     const json = makeJsonResponder(req);
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
@@ -568,8 +582,9 @@ export function createApiHandler(opts = {}) {
         return json(res, 200, {
           ok: true,
           mode: 'tahap_2_worker',
-          amora: getAmoraStatus(process.env),
+          amora: getAmoraStatus(process.env, { db, rootDir }),
           mcp: getMcpConfigStatus(process.env),
+          git: getGitCredentialsStatus(process.env, { db }),
           skills: skillsStore.getSummary(),
           knowledgeCount: readKnowledgeDocs(rootDir).length,
           auditDailyTime: process.env.AUDIT_DAILY_TIME || '09:00',
@@ -605,8 +620,9 @@ export function createApiHandler(opts = {}) {
         return json(res, 200, {
           state: store.get(),
           integrations: {
-            amora: getAmoraStatus(process.env),
+            amora: getAmoraStatus(process.env, { db, rootDir }),
             mcp: getMcpConfigStatus(process.env),
+            git: getGitCredentialsStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
           execution: execStatus,
@@ -801,7 +817,7 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/attachments/upload') {
-        const body = await readBody(req);
+        const body = await readBody(req, 25 * 1024 * 1024);
         const targetFloor = body.appKey ? floorOfApp(body.appKey) : body.floor ? Number(body.floor) : 'all';
         if (!checkFloorAccess(req, res, auth, targetFloor).ok) return;
         const files = Array.isArray(body.files) ? body.files : [];
@@ -812,18 +828,29 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'GET' && p === '/api/attachments/download') {
         const ticketId = String(url.searchParams.get('ticketId') || '').trim();
+        const attId = String(url.searchParams.get('attId') || '').trim();
         const index = Number(url.searchParams.get('index') ?? -1);
         const tk = store.get().tickets.find((t) => t.id === ticketId);
-        if (!tk || !Array.isArray(tk.attachments) || index < 0 || index >= tk.attachments.length) {
+        let att = null;
+        if (tk) {
+          if (attId) {
+            att =
+              (tk.attachments || []).find((a) => typeof a === 'object' && String(a?.id || '') === attId) ||
+              (tk.amoraComments || []).flatMap((c) => c.attachments || []).find((a) => String(a?.id || '') === attId) ||
+              null;
+          } else if (Array.isArray(tk.attachments) && index >= 0 && index < tk.attachments.length) {
+            att = tk.attachments[index];
+          }
+        }
+        if (!tk || !att) {
           return json(res, 404, { ok: false, error: 'Lampiran task tidak ditemukan.' });
         }
-        const att = tk.attachments[index];
-        const ctx = await prepareTaskAttachmentsContext([att], rootDir, tk.id);
+        const ctx = await prepareTaskAttachmentsContext([att], rootDir, tk.id, { db, appKey: tk.appKey });
         const item = ctx.items[0];
         if (!item?.absPath || !fs.existsSync(item.absPath)) {
           const attUrl = typeof att === 'string' ? att : att?.url;
           const msg = attUrl
-            ? `Lampiran "${item?.name || 'file'}" gagal dibuka karena server Amora (${attUrl}) mengembalikan ${item?.extractedText || '404 Not Found'}. File path lama "resources/uploads/..." belum diekspos oleh server task-api.erpsystempdam.com.`
+            ? `Lampiran "${item?.name || 'file'}" gagal diunduh dari Amora (${attUrl} -> ${item?.extractedText || '404 Not Found'}). Pastikan Token JWT Amora aktif di menu Setting → Koneksi.`
             : `File lampiran "${item?.name || 'file'}" belum tersedia di server.`;
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
           return res.end(msg);
@@ -861,6 +888,34 @@ export function createApiHandler(opts = {}) {
         return json(res, 200, { ok: true, state: out.state });
       }
 
+      if (req.method === 'POST' && p === '/api/tickets/stage') {
+        const body = await readBody(req);
+        const targetId = String(body.ticketId || body.id || '').trim();
+        const stage = String(body.stage || '').trim();
+        if (!targetId || !stage) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId dan stage wajib diisi.' });
+        }
+        const targetTk = store.get().tickets.find((t) => t.id === targetId);
+        if (!targetTk) return json(res, 404, { ok: false, error: 'Task tidak ditemukan.' });
+        if (!checkFloorAccess(req, res, auth, floorOfApp(targetTk.appKey)).ok) return;
+        if (executor.getStatus?.()?.runningTicketId === targetId) {
+          return json(res, 409, { ok: false, error: `Task ${targetId} sedang dieksekusi AI; hentikan terlebih dahulu sebelum memindahkan kolom.` });
+        }
+        const out = store.moveTicketStage(targetId, stage);
+        if (!out.moved && out.reason) {
+          return json(res, 400, { ok: false, error: out.reason });
+        }
+        const movedTk = store.get().tickets.find((t) => t.id === targetId);
+        let amoraSync = null;
+        if (out.moved && movedTk?.externalId) {
+          amoraSync = await syncTicketProgressToAmora(process.env, movedTk, { db, rootDir }).catch((e) => ({
+            ok: false,
+            error: e instanceof Error ? e.message : String(e),
+          }));
+        }
+        return json(res, 200, { ok: true, moved: out.moved, state: store.get(), ...(amoraSync ? { amoraSync } : {}) });
+      }
+
       if (req.method === 'POST' && p === '/api/advance') {
         const body = await readBody(req);
         const beforeState = store.get();
@@ -873,7 +928,14 @@ export function createApiHandler(opts = {}) {
           const prevApp = findApp(prevTk.appKey);
           const slug = prevTk.devBranch || `${prevTk.kind === 'request' ? 'feat' : 'fix'}/${prevTk.id.toLowerCase()}-${prevApp.key}`;
           const workDir = resolveTicketWorkDir(resolveAppRepoPath(prevApp), prevTk.id);
-          commitResult = await commitTicketBranch(workDir, slug, body.commitMessage);
+          const execCommitCtx = executor.getActiveCommitContext?.(prevTk.id);
+          const resolvedCommitMsg =
+            execCommitCtx?.hasFocusedChecklist && execCommitCtx?.commitMessage
+              ? execCommitCtx.commitMessage
+              : typeof body.commitMessage === 'string' && body.commitMessage.trim()
+                ? body.commitMessage.trim()
+                : execCommitCtx?.commitMessage || undefined;
+          commitResult = await commitTicketBranch(workDir, slug, resolvedCommitMsg);
         }
 
         const nextState = store.advance({
@@ -896,6 +958,10 @@ export function createApiHandler(opts = {}) {
           await coordinator.waitForReady(nextOwnerKey, 4000);
         }
         executor.notifyStageProgress?.(tk, 'advance');
+        const managedByExecutorDone = Boolean(tk?.stage === 'done' && executor.getStatus?.()?.runningTicketId === tk.id);
+        if (tk?.externalId && !managedByExecutorDone) {
+          syncTicketProgressToAmora(process.env, tk, { db, rootDir, appKey: tk.appKey }).catch(() => undefined);
+        }
         let qaResult = null;
         if (body.autoQa && tk) {
           const tkApp = findApp(tk.appKey);
@@ -923,6 +989,15 @@ export function createApiHandler(opts = {}) {
         const targetId = body.ticketId || nextState.activeTicketId;
         const tk = nextState.tickets.find((t) => t.id === targetId);
         executor.notifyStageProgress?.(tk, 'clarify');
+        if (tk?.externalId && body.clarification) {
+          writeBackAmoraComment(
+            process.env,
+            tk.externalId,
+            `[Kantor AI · ${tk.id}] Klarifikasi dari Operator:\n${String(body.clarification).trim()}`,
+            '',
+            { db, rootDir, appKey: tk.appKey },
+          ).catch(() => undefined);
+        }
         return json(res, 200, { ok: true, state: nextState });
       }
 
@@ -985,6 +1060,7 @@ export function createApiHandler(opts = {}) {
       }
 
       if (req.method === 'POST' && p === '/api/tickets/git-merge') {
+        reloadMcpEnv(rootDir);
         const body = await readBody(req);
         const targetId = String(body.ticketId || store.get().activeTicketId || '');
         if (!targetId) {
@@ -999,7 +1075,7 @@ export function createApiHandler(opts = {}) {
           return json(res, 400, {
             ok: false,
             worktreeCleaned: true,
-            error: 'Tidak dapat menggabungkan ke development karena worktree untuk task ini sudah dihapus.',
+            error: 'Worktree sementara untuk task ini sudah dihapus.',
             state: store.get(),
           });
         }
@@ -1009,15 +1085,50 @@ export function createApiHandler(opts = {}) {
         const out = await mergeTicketWorktreeToBase(repoPath, tk.id, slug, {
           cleanupAfter: body.cleanupAfter !== false,
           targetBranch: typeof body.targetBranch === 'string' ? body.targetBranch : '',
+          pushAfter: body.pushAfter,
         });
         if (!out.ok) {
           return json(res, 400, { ...out, state: store.get() });
         }
         const targetKind = out.baseBranch === 'production' ? 'production' : 'development';
         const nextState = store.mergeBranch(targetKind, tk.id, out.branch || slug);
-        db?.logSecurityEvent?.('git', 'merge_branch', `${out.branch || slug} -> ${out.baseBranch} (${out.mergeCommitHash || '-'})`);
+        db?.logSecurityEvent?.(
+          'git',
+          'merge_branch',
+          `${out.branch || slug} -> ${out.baseBranch} (${out.mergeCommitHash || '-'})${out.pushed ? ' + pushed' : ''}`,
+        );
         executor.refreshRepo?.(tk.appKey, tk.id).catch(() => undefined);
         return json(res, 200, { ...out, state: nextState });
+      }
+
+      if (req.method === 'POST' && p === '/api/tickets/git-push') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const targetId = String(body.ticketId || store.get().activeTicketId || '');
+        if (!targetId) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId wajib diisi.' });
+        }
+        const tk = store.get().tickets.find((t) => t.id === targetId);
+        if (!tk) {
+          return json(res, 404, { ok: false, error: `Tiket ${targetId} tidak ditemukan.` });
+        }
+        if (!checkFloorAccess(req, res, auth, floorOfApp(tk.appKey)).ok) return;
+        const app = findApp(tk.appKey);
+        const repoPath = resolveAppRepoPath(app);
+        const branchSlug =
+          typeof body.branch === 'string' && body.branch.trim()
+            ? body.branch.trim()
+            : tk.devBranch || `${tk.kind === 'request' ? 'feat' : 'fix'}/${tk.id.toLowerCase()}-${app.key}`;
+        const out = await pushBranchToOrigin(repoPath, branchSlug, {
+          db,
+          floor: floorOfApp(tk.appKey),
+          appKey: tk.appKey,
+        });
+        if (!out.pushed) {
+          return json(res, 400, { ok: false, ...out, state: store.get() });
+        }
+        db?.logSecurityEvent?.('git', 'push_branch', `origin/${branchSlug} (${tk.id})`);
+        return json(res, 200, { ok: true, ...out, state: store.get() });
       }
 
       if (req.method === 'POST' && p === '/api/tickets/worktree-cleanup') {
@@ -1035,7 +1146,7 @@ export function createApiHandler(opts = {}) {
           return json(res, 400, {
             ok: false,
             worktreeCleaned: true,
-            error: 'Tidak dapat menggabungkan ke development karena worktree untuk task ini sudah dihapus.',
+            error: 'Worktree sementara untuk task ini sudah dihapus.',
             state: store.get(),
           });
         }
@@ -1142,11 +1253,150 @@ export function createApiHandler(opts = {}) {
         return json(res, 201, { ok: true, state: store.addTicket(norm) });
       }
 
+      if (req.method === 'POST' && p === '/api/amora/token') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const token = String(body.token || '').trim();
+        if (!db) {
+          return json(res, 500, { ok: false, error: 'Penyimpanan terenkripsi tidak tersedia pada mode ini.' });
+        }
+        const secretKey = `amora_api_token_${floorNum}`;
+        if (token) {
+          db.setSecret(secretKey, token);
+          db.logSecurityEvent?.('amora', 'token_updated', `Token JWT Amora Lt.${floorNum} diperbarui lewat Setting UI`);
+        } else {
+          db.deleteKey(secretKey);
+          db.logSecurityEvent?.('amora', 'token_cleared', `Token JWT Amora Lt.${floorNum} dihapus lewat Setting UI`);
+        }
+        db.deleteKey?.('amora_api_token');
+        const floorApp = floorNum === 2 ? 'akuntansi' : 'inventori';
+        await syncAndImportAmoraTasks(store, process.env, { appKey: floorApp, db, rootDir }).catch(() => undefined);
+        const connection = await testAmoraConnection(process.env, { db, rootDir });
+        return json(res, 200, {
+          ok: true,
+          floor: floorNum,
+          amora: getAmoraStatus(process.env, { db, rootDir }),
+          connection,
+          state: store.get(),
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/git/credentials') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        if (!db) {
+          return json(res, 500, { ok: false, error: 'Penyimpanan terenkripsi tidak tersedia pada mode ini.' });
+        }
+        const secretKey = `git_credentials_${floorNum}`;
+        const clear = Boolean(body.clear);
+        const rawUser = String(body.username ?? '').trim();
+        const rawToken = String(body.token ?? '').trim();
+        if (clear || (!rawUser && !rawToken)) {
+          db.deleteKey(secretKey);
+          db.logSecurityEvent?.('git', 'credentials_cleared', `Kredensial Git Lt.${floorNum} dihapus lewat Setting UI`);
+          return json(res, 200, {
+            ok: true,
+            floor: floorNum,
+            cleared: true,
+            git: getGitCredentialsStatus(process.env, { db }),
+          });
+        }
+        const curCred = resolveFloorGitCredentials(floorNum, process.env, { db, strictFloor: true });
+        const curDbUser = curCred.source === 'db_secret' ? curCred.rawUsername : '';
+        const curDbToken = curCred.source === 'db_secret' ? curCred.token : '';
+        const finalUser = rawUser || curDbUser;
+        const finalToken = rawToken || curDbToken;
+        if (!finalUser || !finalToken) {
+          return json(res, 400, {
+            ok: false,
+            error: !finalUser
+              ? `GIT_USERNAME Lantai ${floorNum} wajib diisi.`
+              : `GIT_TOKEN Lantai ${floorNum} wajib diisi.`,
+          });
+        }
+        db.setSecret(
+          secretKey,
+          JSON.stringify({ username: finalUser, token: finalToken, updatedAt: new Date().toISOString() }),
+        );
+        db.logSecurityEvent?.('git', 'credentials_updated', `Kredensial Git Lt.${floorNum} (${finalUser}) diperbarui lewat Setting UI`);
+        return json(res, 200, {
+          ok: true,
+          floor: floorNum,
+          cleared: false,
+          git: getGitCredentialsStatus(process.env, { db }),
+        });
+      }
+
+      if (req.method === 'GET' && p === '/api/amora/notifications') {
+        const fl = Number(url.searchParams.get('floor') || 0);
+        const out = await fetchAmoraNotifications(process.env, { db, rootDir, ...(fl === 1 || fl === 2 ? { floor: fl } : {}) });
+        return json(res, 200, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/amora/comment') {
+        const body = await readBody(req, 25 * 1024 * 1024).catch(() => ({}));
+        const targetId = String(body.ticketId || '').trim();
+        const comment = String(body.comment || body.text || '').trim();
+        const files = Array.isArray(body.files)
+          ? body.files.filter((f) => f && f.name && f.dataBase64).slice(0, 6)
+          : [];
+        if (!targetId || (!comment && files.length === 0)) {
+          return json(res, 400, { ok: false, error: 'Parameter ticketId dan komentar atau lampiran wajib diisi.' });
+        }
+        const tk = store.get().tickets.find((t) => t.id === targetId);
+        if (!tk) return json(res, 404, { ok: false, error: 'Task tidak ditemukan.' });
+        if (!checkFloorAccess(req, res, auth, floorOfApp(tk.appKey)).ok) return;
+        if (!tk.externalId || !/^\d+$/.test(String(tk.externalId).trim())) {
+          return json(res, 400, { ok: false, error: 'Task manual lokal tidak terhubung ke card Amora.' });
+        }
+        const textWithTag = !comment
+          ? ''
+          : comment.includes('[Kantor AI')
+            ? comment
+            : `[Kantor AI · ${tk.id}] ${comment}`;
+        const out = await writeBackAmoraComment(process.env, tk.externalId, textWithTag, '', {
+          db,
+          rootDir,
+          appKey: tk.appKey,
+          files,
+        });
+        if (!out.ok) {
+          return json(res, 400, { ok: false, error: out.error || (out.skipped === 'no_permission' ? 'Akun JWT tidak punya izin komentar pada card Amora ini.' : 'Write-Back komentar gagal.') });
+        }
+        const localAttachments =
+          out.attachments?.length
+            ? out.attachments
+            : files.map((f) => ({
+                name: String(f.name || 'lampiran'),
+                ...(f.mimeType ? { mimeType: String(f.mimeType) } : {}),
+                ...(typeof f.size === 'number' ? { size: f.size } : {}),
+                source: 'amora_comment',
+              }));
+        const nextComments = [
+          ...(tk.amoraComments || []),
+          {
+            ...(out.commentId ? { id: String(out.commentId) } : {}),
+            author: out.author || 'Kantor AI (Write-Back)',
+            ...(out.senderId ? { senderId: out.senderId } : {}),
+            text: textWithTag,
+            createdAt: out.createdAt || new Date().toISOString(),
+            ...(localAttachments.length > 0 ? { attachments: localAttachments } : {}),
+          },
+        ];
+        const nextAttachments = [...(tk.attachments || []), ...localAttachments.filter((la) => !la.id || !(tk.attachments || []).some((ea) => typeof ea === 'object' && ea?.id === la.id))];
+        const syncedState =
+          store.syncTicketChecklist(tk.id, tk.checklist || [], tk.description, nextAttachments, nextComments).state ?? store.get();
+        return json(res, 201, { ok: true, commentId: out.commentId, state: syncedState });
+      }
+
       if (req.method === 'POST' && p === '/api/amora/sync') {
         reloadMcpEnv(rootDir);
         const body = await readBody(req).catch(() => ({}));
         const appKey = body.appKey === 'inventori' || body.appKey === 'akuntansi' ? body.appKey : undefined;
-        const result = await syncAndImportAmoraTasks(store, process.env, { appKey });
+        const result = await syncAndImportAmoraTasks(store, process.env, { appKey, db, rootDir });
         return json(res, 200, { ...result, state: store.get() });
       }
 
@@ -1154,7 +1404,7 @@ export function createApiHandler(opts = {}) {
         reloadMcpEnv(rootDir);
         const [mcpRes, amoraRes] = await Promise.all([
           testMcpConnections(process.env),
-          testAmoraConnection(process.env),
+          testAmoraConnection(process.env, { db, rootDir }),
         ]);
         let skillsOk = true;
         let skillsSummary = skillsStore.getSummary();
@@ -1293,34 +1543,104 @@ export function startAuditScheduler(targetStore = defaultStore, coord = defaultC
 
 export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = process.env, opts = {}) {
   const syncFn = opts.syncFn ?? syncAmoraTasks;
-  const sync = await syncFn(env, { appKey: opts.appKey });
-  if (!sync?.ok) {
-    return { ...sync, ok: Boolean(sync?.ok), imported: 0, removed: 0, totalFetched: 0, newTickets: [], removedIds: [] };
+  const runningIdBefore = defaultExecutor?.getStatus?.()?.runningTicketId || null;
+  const initialTickets = targetStore.get().tickets || [];
+  const trackedInitial = initialTickets.filter(
+    (t) => t.externalId && /^\d+$/.test(String(t.externalId).trim()) && t.id !== runningIdBefore && (!opts.appKey || t.appKey === opts.appKey),
+  );
+  const existingExternalIds = trackedInitial.map((t) => String(t.externalId).trim());
+  const existingExternalIdsByFloor = { 1: [], 2: [] };
+  for (const t of trackedInitial) {
+    const fl = floorOfApp(t.appKey);
+    if (fl === 1 || fl === 2) existingExternalIdsByFloor[fl].push(String(t.externalId).trim());
   }
+  const syncCtx = {
+    appKey: opts.appKey,
+    db: 'db' in opts ? opts.db : defaultDb,
+    rootDir: 'rootDir' in opts ? opts.rootDir : rootDir,
+    existingExternalIds,
+    existingExternalIdsByFloor,
+    ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
+  };
+  const sync = await syncFn(env, syncCtx);
 
   let curTickets = targetStore.get().tickets || [];
   let removedIds = [];
-  if (sync.querySource === 'vw_tasks' || opts.findDeletedFn) {
+
+  // Bersihkan task Amora lama untuk lantai yang Token JWT-nya belum diisi / dihapus
+  const unconfiguredFloors = Array.isArray(sync?.unconfiguredFloors)
+    ? sync.unconfiguredFloors
+    : !sync?.ok && sync?.mode !== 'mcp'
+      ? opts.appKey
+        ? [floorOfApp(opts.appKey)]
+        : [1, 2]
+      : [];
+  if (sync?.mode !== 'mcp' && unconfiguredFloors.length > 0 && typeof targetStore.removeTickets === 'function') {
+    const unconfSet = new Set(unconfiguredFloors.map((x) => Number(x)));
+    const staleIds = curTickets
+      .filter(
+        (t) =>
+          t.source === 'amora' &&
+          t.externalId &&
+          /^\d+$/.test(String(t.externalId).trim()) &&
+          t.id !== runningIdBefore &&
+          unconfSet.has(floorOfApp(t.appKey)) &&
+          (!opts.appKey || t.appKey === opts.appKey),
+      )
+      .map((t) => t.id);
+    if (staleIds.length > 0) {
+      const floorLbl = [...unconfSet].sort().map((f) => `Lt.${f}`).join('/');
+      targetStore.removeTickets(staleIds, `Token JWT Amora ${floorLbl} belum diisi`);
+      removedIds.push(...staleIds);
+      curTickets = targetStore.get().tickets || [];
+    }
+  }
+
+  if (!sync?.ok) {
+    return {
+      ...sync,
+      ok: Boolean(sync?.ok),
+      imported: 0,
+      updated: 0,
+      removed: removedIds.length,
+      totalFetched: 0,
+      newTickets: [],
+      removedIds,
+    };
+  }
+
+  if (sync.querySource === 'vw_tasks' || sync.querySource === 'rest_board' || opts.findDeletedFn) {
     const runningId = defaultExecutor?.getStatus?.()?.runningTicketId || null;
+    const unconfSet = new Set((sync.unconfiguredFloors || []).map((x) => Number(x)));
     const tracked = curTickets.filter(
       (t) =>
         t.externalId &&
         /^\d+$/.test(String(t.externalId).trim()) &&
         t.id !== runningId &&
+        !unconfSet.has(floorOfApp(t.appKey)) &&
         (!opts.appKey || t.appKey === opts.appKey),
     );
     if (tracked.length > 0) {
+      const appKeyByExtId = new Map(tracked.map((t) => [String(t.externalId).trim(), t.appKey]));
       const checkDeleted = opts.findDeletedFn ?? findDeletedAmoraTaskIds;
       const deletedExtIds = await checkDeleted(
         env,
         tracked.map((t) => String(t.externalId).trim()),
+        {
+          db: syncCtx.db,
+          rootDir: syncCtx.rootDir,
+          appKeyByExtId,
+          restValidIds: sync.restValidIds,
+          restOutOfScopeIds: sync.restOutOfScopeIds,
+          ...(opts.fetchFn ? { fetchFn: opts.fetchFn } : {}),
+        },
       );
       if (deletedExtIds.length > 0 && typeof targetStore.removeTickets === 'function') {
         const deletedSet = new Set(deletedExtIds.map((x) => String(x).trim()));
         const toRemoveIds = tracked.filter((t) => deletedSet.has(String(t.externalId).trim())).map((t) => t.id);
         if (toRemoveIds.length > 0) {
           targetStore.removeTickets(toRemoveIds);
-          removedIds = toRemoveIds;
+          removedIds.push(...toRemoveIds);
           curTickets = targetStore.get().tickets || [];
         }
       }
@@ -1335,7 +1655,15 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
     if (!tk.externalId) continue;
     const existing = existingByExternal.get(`${tk.appKey}:${tk.externalId}`);
     if (existing && typeof targetStore.syncTicketChecklist === 'function') {
-      const syncOut = targetStore.syncTicketChecklist(existing.id, tk.checklist || [], tk.description, tk.attachments || []);
+      const syncOut = targetStore.syncTicketChecklist(
+        existing.id,
+        tk.checklist || [],
+        tk.description,
+        tk.attachments || [],
+        tk.amoraComments || [],
+        tk.stage,
+        runningIdBefore,
+      );
       if (syncOut?.changed) updated++;
     }
   }
@@ -1377,14 +1705,22 @@ export function createAmoraSyncRunner(targetStore = defaultStore, opts = {}) {
     try {
       const env = opts.env || process.env;
       if (!opts.env && opts.reloadEnv !== false) reloadMcpEnv(rootDir);
-      if (!getAmoraStatus(env).configured) return { ran: false, reason: 'not_configured' };
-      const res = await syncAndImportAmoraTasks(targetStore, env, opts);
+      const runCtx = {
+        db: 'db' in opts ? opts.db : opts.env ? null : defaultDb,
+        rootDir: 'rootDir' in opts ? opts.rootDir : opts.env ? null : rootDir,
+      };
+      const amoraSt = getAmoraStatus(env, runCtx);
+      const hasCachedAmora =
+        amoraSt.mode !== 'mcp' &&
+        (targetStore.get()?.tickets || []).some((t) => t.source === 'amora' && t.externalId && /^\d+$/.test(String(t.externalId).trim()));
+      if (!amoraSt.configured && !hasCachedAmora) return { ran: false, reason: 'not_configured' };
+      const res = await syncAndImportAmoraTasks(targetStore, env, { ...opts, ...runCtx });
       if (res.imported > 0) {
         const labels = res.newTickets.map((t) => `${t.appKey}#${t.externalId || '-'}`).join(', ');
         console.log(`[Amora Auto-Sync] ${res.imported} task baru masuk otomatis (${labels})`);
       }
       if (res.updated > 0) {
-        console.log(`[Amora Auto-Sync] ${res.updated} checklist task Amora diperbarui`);
+        console.log(`[Amora Auto-Sync] ${res.updated} checklist/status task Amora diperbarui`);
       }
       if (res.removed > 0) {
         console.log(`[Amora Auto-Sync] ${res.removed} task dihapus dari Mission Board (${res.removedIds.join(', ')})`);
