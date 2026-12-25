@@ -1,7 +1,9 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef } from 'react';
+import { inferToastVariant, type ToastVariant, useToast } from './ToastContext';
 
 interface Props {
   message: string | null | undefined;
+  variant?: ToastVariant;
   durationMs?: number;
   exitMs?: number;
   as?: 'small' | 'p' | 'div';
@@ -12,64 +14,55 @@ interface Props {
 }
 
 /**
- * Komponen notifikasi dengan animasi masuk & keluar halus lalu hilang otomatis setelah beberapa detik.
+ * Bridge komponen notifikasi ke sistem global Floating Toast pojok kanan atas (`ToastProvider`).
+ * Mempertahankan API deklaratif lama sehingga seluruh modul otomatis konsisten tanpa mengubah logic pemanggil.
  */
 export default function AutoNotice({
   message,
-  durationMs = 4500,
-  exitMs = 280,
+  variant,
+  durationMs = 3800,
   as = 'small',
   className = '',
   role,
   onDone,
   children,
 }: Props) {
-  const [rendered, setRendered] = useState<string | null>(() => (message && message.trim() ? message : null));
-  const [leaving, setLeaving] = useState(false);
-  const [animKey, setAnimKey] = useState(0);
-  const renderedRef = useRef<string | null>(rendered);
+  const toast = useToast();
+  const id = useId();
   const onDoneRef = useRef(onDone);
-
-  renderedRef.current = rendered;
   onDoneRef.current = onDone;
 
   useEffect(() => {
-    const text = typeof message === 'string' && message.trim() ? message : null;
-    let fadeTimer: number | undefined;
-    let hideTimer: number | undefined;
-
+    if (!toast) return;
+    const text = typeof message === 'string' && message.trim() ? message.trim() : null;
     if (text) {
-      setRendered(text);
-      setLeaving(false);
-      setAnimKey((k) => k + 1);
-      fadeTimer = window.setTimeout(() => setLeaving(true), durationMs);
-      hideTimer = window.setTimeout(() => {
-        setRendered(null);
-        setLeaving(false);
-        onDoneRef.current?.();
-      }, durationMs + exitMs);
-    } else if (renderedRef.current) {
-      setLeaving(true);
-      hideTimer = window.setTimeout(() => {
-        setRendered(null);
-        setLeaving(false);
-      }, exitMs);
+      toast.upsertToast(`notice-${id}`, {
+        message: text,
+        content: children,
+        variant: variant ?? inferToastVariant(text, role),
+        durationMs,
+        onDismiss: () => onDoneRef.current?.(),
+      });
+    } else {
+      toast.dismissToast(`notice-${id}`);
     }
+  }, [toast, id, message, variant, durationMs, role, children]);
 
+  useEffect(() => {
+    if (!toast) return;
     return () => {
-      if (fadeTimer !== undefined) window.clearTimeout(fadeTimer);
-      if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+      toast.dismissToast(`notice-${id}`);
     };
-  }, [message, durationMs, exitMs]);
+  }, [toast, id]);
 
-  if (!rendered) return null;
+  if (toast) return null;
 
+  const text = typeof message === 'string' && message.trim() ? message.trim() : null;
+  if (!text) return null;
   const Tag = as;
-  const fullClass = `${className} ko-anim-notice ${leaving ? 'is-leaving' : 'is-entering'}`.trim();
-
   return (
-    <Tag key={animKey} className={fullClass} role={role}>
-      {children ?? rendered}
+    <Tag className={`${className} ko-toast is-${variant ?? inferToastVariant(text, role)}`.trim()} role={role}>
+      {children ?? text}
     </Tag>
   );
 }

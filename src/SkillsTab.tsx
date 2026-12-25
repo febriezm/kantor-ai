@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
+import { AppIcon, IconLabel } from './Icons';
 import { APP_CATALOG } from './workflow';
 
 export interface CustomSkillItem {
@@ -59,8 +59,6 @@ export default function SkillsTab({
   skills,
   workerOnline = false,
   busy = false,
-  notice = null,
-  onClearNotice,
   onRefresh,
   onSaveSkill,
   onToggleSkill,
@@ -170,13 +168,13 @@ export default function SkillsTab({
         </small>
         <div className="ko-skill-bar">
           <button type="button" className="ko-sim-primary" disabled={!workerOnline || busy} onClick={openCreate}>
-            + Tambah Skill
+            <IconLabel icon="plus" size={14}>Tambah Skill</IconLabel>
           </button>
           <button type="button" disabled={!workerOnline || busy} onClick={() => fileInputRef.current?.click()}>
-            📥 Import .md
+            <IconLabel icon="upload" size={14}>Import .md</IconLabel>
           </button>
           <button type="button" disabled={!workerOnline || busy} onClick={onRefresh} title="Muat ulang daftar skill">
-            ↻ Muat Ulang
+            <IconLabel icon="refresh" size={14}>Muat Ulang</IconLabel>
           </button>
           <input
             ref={fileInputRef}
@@ -187,7 +185,6 @@ export default function SkillsTab({
           />
         </div>
         {!workerOnline && <small className="ko-sim-notice">Jalankan backend worker (`npm start`) untuk mengelola skill.</small>}
-        <AutoNotice as="small" className="ko-sim-notice" message={notice} onDone={onClearNotice} />
       </div>
 
       {formOpen && (
@@ -195,7 +192,7 @@ export default function SkillsTab({
           <div className="ko-sim-card-top">
             <b>{editingId ? `Edit Skill · ${editingId}` : 'Tambah Skill Baru'}</b>
             <button type="button" className="ko-skill-link-btn" onClick={() => setFormOpen(false)}>
-              ✕ Batal
+              <IconLabel icon="close" size={13}>Batal</IconLabel>
             </button>
           </div>
           <div className="ko-sim-row2">
@@ -293,7 +290,11 @@ export default function SkillsTab({
           </label>
           <div className="ko-skill-bar">
             <button type="submit" className="ko-sim-primary" disabled={busy || !contentDraft.trim()}>
-              {busy ? '⏳ Menyimpan...' : editingId ? '✓ Simpan Perubahan' : '✓ Simpan Skill Baru'}
+              {busy ? (
+                <IconLabel icon="loader" size={14}>Menyimpan...</IconLabel>
+              ) : (
+                <IconLabel icon="check" size={14}>{editingId ? 'Simpan Perubahan' : 'Simpan Skill Baru'}</IconLabel>
+              )}
             </button>
             <button type="button" onClick={() => setFormOpen(false)}>
               Batal
@@ -321,7 +322,9 @@ export default function SkillsTab({
                   <span>{appLabel}</span>
                   <span>{roleLabel}</span>
                   <span>Prio {sk.priority}</span>
-                  {sk.fastTrackIncluded && <span>⚡ Fast-Track</span>}
+                  {sk.fastTrackIncluded && (
+                    <IconLabel icon="zap" size={12} gap={3}>Fast-Track</IconLabel>
+                  )}
                 </div>
                 <details className="ko-sim-details">
                   <summary>Lihat isi skills.md ({sk.content.length} karakter)</summary>

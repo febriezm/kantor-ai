@@ -806,7 +806,41 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     }
   };
 
-  const resetExecution = () => {
+  const clearTicketArtifacts = (ticketId) => {
+    const safeId = safeTicketFileId(ticketId);
+    const logsRoot = path.resolve(logsDir);
+    let deletedCount = 0;
+    for (const fileName of [`${safeId}.log`, `${safeId}.prompt.txt`]) {
+      const target = path.resolve(logsRoot, fileName);
+      if (!target.startsWith(`${logsRoot}${path.sep}`) || !fs.existsSync(target)) continue;
+      try {
+        fs.rmSync(target, { force: true });
+        deletedCount++;
+      } catch {
+        /* abaikan */
+      }
+    }
+    return { deletedCount };
+  };
+
+  const clearAllLogs = () => {
+    const logsRoot = path.resolve(logsDir);
+    if (!fs.existsSync(logsRoot)) return { deletedCount: 0 };
+    let deletedCount = 0;
+    for (const entry of fs.readdirSync(logsRoot, { withFileTypes: true })) {
+      const target = path.resolve(logsRoot, entry.name);
+      if (!target.startsWith(`${logsRoot}${path.sep}`)) continue;
+      try {
+        fs.rmSync(target, { recursive: entry.isDirectory(), force: true });
+        deletedCount++;
+      } catch {
+        /* abaikan */
+      }
+    }
+    return { deletedCount };
+  };
+
+  const resetExecution = (optsReset = {}) => {
     runFinished = true;
     clearRunTimers();
     const pid = child?.pid || status.pid;
@@ -826,6 +860,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     cleanupPromptFile();
     clearActiveRunMarker();
     if (status.lastTicketId) deduper.clear(status.lastTicketId);
+    if (optsReset?.clearLogs) clearAllLogs();
     status = {
       status: 'idle',
       runningTicketId: null,
@@ -1488,6 +1523,8 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
           }
         : null,
     getExecutionLogs,
+    clearTicketArtifacts,
+    clearAllLogs,
     refreshRepo,
     notifyStageProgress,
     notifyDeskPreparation,

@@ -371,27 +371,27 @@ export interface AnomalyRoomTarget {
   zoom: number;
 }
 
-/** Pemetaan ruangan saat klik Card Temuan Anomali (Lt. 1 Inventori & Lt. 2 Akuntansi). */
+/** Pemetaan sorot 3D saat klik Card Temuan Anomali: fokus langsung ke meja actor Anomali (Lt. 1 & Lt. 2). */
 export const ANOMALY_ROOM_ROUTES: readonly AnomalyRoomTarget[] = [
   {
     pdam: 'PDAM Tirta Sukapura',
     appKey: 'inventori',
     floor: 1,
-    roomKey: 'kerja',
-    roomLabel: 'Lt. 1 · Ruang Kerja (Aplikasi Inventori · PDAM Tirta Sukapura)',
-    x: -2.0,
-    z: 0.3,
-    zoom: 1.5,
+    roomKey: 'pm',
+    roomLabel: 'Lt. 1 · Meja Anomali — Ruang PM (Inventori)',
+    x: -2.1,
+    z: -6.2,
+    zoom: 1.75,
   },
   {
     pdam: 'PDAM Tirta Sukapura',
     appKey: 'akuntansi',
     floor: 2,
-    roomKey: 'kerja',
-    roomLabel: 'Lt. 2 · Ruang Kerja (Aplikasi Akuntansi · PDAM Tirta Sukapura)',
-    x: -2.0,
-    z: 0.3,
-    zoom: 1.5,
+    roomKey: 'pm',
+    roomLabel: 'Lt. 2 · Meja Anomali Akuntansi — Ruang PM (Akuntansi)',
+    x: -2.1,
+    z: -6.2,
+    zoom: 1.75,
   },
 ];
 

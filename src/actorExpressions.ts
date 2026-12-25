@@ -1,4 +1,5 @@
 import { CanvasTexture, SRGBColorSpace } from 'three';
+import type { AppIconName } from './Icons';
 import type { DeskState } from './office';
 
 export type ActorMood = 'idle' | 'booting' | 'focus' | 'think' | 'struggle' | 'happy';
@@ -223,7 +224,7 @@ export function createFaceTextures(disposables: { dispose(): void }[], ink = '#1
   return { idle, focus, think, struggle, happy };
 }
 
-/** Tentukan ikon & teks ekspresi ringkas untuk pill di atas kepala actor. */
+/** Tentukan ikon SVG & teks ekspresi ringkas untuk pill di atas kepala actor. */
 export function resolveActorThinkLabel(
   d: DeskState,
   opts: {
@@ -233,15 +234,15 @@ export function resolveActorThinkLabel(
     phase?: string;
     tickSec: number;
   },
-): { text: string; mood: ActorMood } | null {
+): { icon: AppIconName; label: string; text: string; mood: ActorMood } | null {
   const a = d.doing.activity;
   if (a === 'pulang' || a === 'siaga') return null;
 
   if (opts.phase === 'settling' || d.doing.label.includes('bersiap di meja')) {
-    return { text: '💻 Menyalakan PC…', mood: 'booting' };
+    return { icon: 'monitor', label: 'Menyalakan PC…', text: 'Menyalakan PC…', mood: 'booting' };
   }
   if (opts.phase === 'walking_to_desk' || d.doing.label.includes('menuju meja')) {
-    return { text: '🚶 Ke meja', mood: 'idle' };
+    return { icon: 'user', label: 'Ke meja', text: 'Ke meja', mood: 'idle' };
   }
 
   const isHardTask =
@@ -251,16 +252,16 @@ export function resolveActorThinkLabel(
 
   if (isHardTask) {
     const slot = Math.floor(opts.tickSec / 3) % 3;
-    const labels = ['😵‍💫 Bingung…', '🤔 Mikir keras', '😓 Agak sulit'];
-    return { text: labels[slot]!, mood: 'struggle' };
+    const labels = ['Bingung…', 'Mikir keras', 'Agak sulit'];
+    return { icon: 'alert', label: labels[slot]!, text: labels[slot]!, mood: 'struggle' };
   }
 
-  if (a === 'laporan') return { text: '📝 Menulis…', mood: 'focus' };
-  if (a === 'belajar') return { text: '📖 Belajar', mood: 'think' };
-  if (a === 'meeting') return { text: '👥 Rapat', mood: 'think' };
+  if (a === 'laporan') return { icon: 'file', label: 'Menulis…', text: 'Menulis…', mood: 'focus' };
+  if (a === 'belajar') return { icon: 'book', label: 'Belajar', text: 'Belajar', mood: 'think' };
+  if (a === 'meeting') return { icon: 'users', label: 'Rapat', text: 'Rapat', mood: 'think' };
 
-  if (opts.baseRole === 'pm') return { text: '📋 Analisis', mood: 'think' };
-  if (opts.baseRole === 'tester') return { text: '🧪 Uji QA', mood: 'think' };
-  if (opts.baseRole === 'anomali') return { text: '🔍 Audit DB', mood: 'think' };
-  return { text: '</> Ngoding', mood: 'focus' };
+  if (opts.baseRole === 'pm') return { icon: 'kanban', label: 'Analisis', text: 'Analisis', mood: 'think' };
+  if (opts.baseRole === 'tester') return { icon: 'check-circle', label: 'Uji QA', text: 'Uji QA', mood: 'think' };
+  if (opts.baseRole === 'anomali') return { icon: 'search', label: 'Audit DB', text: 'Audit DB', mood: 'think' };
+  return { icon: 'zap', label: 'Ngoding', text: 'Ngoding', mood: 'focus' };
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import AutoNotice from './AutoNotice';
 import { KANTOR } from './config';
+import { AppIcon } from './Icons';
 
 export interface AuthSessionState {
   checked: boolean;
@@ -79,10 +80,7 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
         <div className="ko-auth-head">
           <div className="ko-auth-title-row">
             <span className="ko-auth-lock-badge" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="4" y="11" width="16" height="10" rx="2.5" />
-                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-              </svg>
+              <AppIcon name="lock" size={18} />
             </span>
             <h1>Masuk ke Dashboard</h1>
           </div>
@@ -98,10 +96,7 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
             <label className="ko-auth-field">
               <span>Username</span>
               <div className="ko-auth-input-wrap">
-                <svg className="ko-auth-input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M20 21a8 8 0 0 0-16 0" />
-                  <circle cx="12" cy="8" r="4" />
-                </svg>
+                <AppIcon name="user" size={16} className="ko-auth-input-icon" />
                 <input
                   type="text"
                   autoComplete="username"
@@ -118,12 +113,7 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
           <label className="ko-auth-field">
             <span>{usernameRequired ? 'Kata Sandi' : 'Kata Sandi / Token Akses'}</span>
             <div className="ko-auth-input-wrap has-toggle">
-              <svg className="ko-auth-input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="7.5" cy="15.5" r="4.5" />
-                <path d="m11 12 9-9" />
-                <path d="m16 7 2 2" />
-                <path d="m19 4 2 2" />
-              </svg>
+              <AppIcon name="key" size={16} className="ko-auth-input-icon" />
               <input
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
@@ -141,18 +131,7 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
                 title={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
                 disabled={busy}
               >
-                {showPassword ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-                    <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-                    <line x1="2" x2="22" y1="2" y2="22" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                )}
+                <AppIcon name={showPassword ? 'eye-off' : 'eye'} size={16} />
               </button>
             </div>
           </label>
@@ -162,7 +141,7 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
             className="ko-auth-err"
             role="alert"
             durationMs={5000}
-            message={error ? `⚠ ${error}` : null}
+            message={error}
             onDone={() => setError(null)}
           />
         </div>
@@ -170,25 +149,19 @@ export default function AuthGate({ usernameRequired, onAuthenticated }: Props) {
         <button type="submit" className="ko-auth-submit" disabled={!canSubmit}>
           {busy ? (
             <>
-              <span className="ko-auth-spin" aria-hidden="true" />
+              <AppIcon name="loader" size={16} />
               <span>Memverifikasi…</span>
             </>
           ) : (
             <>
               <span>Buka Dashboard</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M5 12h14" />
-                <path d="m12 5 7 7-7 7" />
-              </svg>
+              <AppIcon name="arrow-right" size={16} strokeWidth={2.2} />
             </>
           )}
         </button>
 
         <div className="ko-auth-foot">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-            <path d="m9 12 2 2 4-4" />
-          </svg>
+          <AppIcon name="shield-check" size={14} />
           <span>Sesi cookie HttpOnly terenkripsi · Proteksi brute-force aktif</span>
         </div>
       </form>

@@ -59,6 +59,20 @@ export function createAmoraTaskNotifier({ maxItems = 25, maxAgeMs = 12 * 3600_00
     return alerts.map(({ dedupKey: _dk, ...pub }) => ({ ...pub }));
   };
 
+  const removeByTicketIds = (ticketIds = []) => {
+    const set = new Set((Array.isArray(ticketIds) ? ticketIds : []).map((id) => String(id || '').trim()).filter(Boolean));
+    if (set.size === 0) return 0;
+    let removed = 0;
+    for (let i = alerts.length - 1; i >= 0; i--) {
+      const tid = String(alerts[i]?.ticketId || '').trim();
+      if (tid && set.has(tid)) {
+        alerts.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
+  };
+
   const clear = () => {
     alerts.length = 0;
   };
@@ -66,6 +80,7 @@ export function createAmoraTaskNotifier({ maxItems = 25, maxAgeMs = 12 * 3600_00
   return {
     recordNewTasks,
     listRecent,
+    removeByTicketIds,
     clear,
   };
 }

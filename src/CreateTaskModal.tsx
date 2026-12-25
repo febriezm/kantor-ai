@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import AutoNotice from './AutoNotice';
+import { AppIcon, IconLabel } from './Icons';
 import type { FloorAccessState } from './SimPanel';
 import {
   APP_CATALOG,
@@ -191,12 +193,16 @@ export default function CreateTaskModal({
     >
       <div className="ko-create-modal" onClick={(e) => e.stopPropagation()}>
         <header className="ko-create-head">
-          <div>
-            <h3>+ Buat Task Baru</h3>
+          <div className="ko-cmt-head-title">
+            <h3>
+              <IconLabel icon="plus" size={16} gap={8}>Buat Task Baru</IconLabel>
+            </h3>
             <small>Tambahkan task ke Kanban Board &amp; alur eksekusi AI</small>
           </div>
           <button type="button" className="ko-kanban-close-btn" onClick={onClose}>
-            <span className="ko-btn-ico" aria-hidden="true">✕</span>
+            <span className="ko-btn-ico" aria-hidden="true">
+              <AppIcon name="close" size={14} />
+            </span>
             <span>Tutup</span>
           </button>
         </header>
@@ -205,7 +211,9 @@ export default function CreateTaskModal({
           {floorKeyLocked && (
             <div className="ko-floor-auth locked" style={{ marginBottom: 4 }}>
               <div className="ko-floor-auth-head">
-                <b>🔑 Kunci Akses Lantai {targetFloorNum} Diperlukan</b>
+                <b>
+                  <IconLabel icon="key" size={14}>Kunci Akses Lantai {targetFloorNum} Diperlukan</IconLabel>
+                </b>
               </div>
               <small>
                 Masukkan Key Lantai {targetFloorNum} untuk membuat task &amp; mengunggah lampiran di lantai ini.
@@ -236,17 +244,23 @@ export default function CreateTaskModal({
                   disabled={floorUnlockBusy || !floorKeyInput.trim()}
                   onClick={() => void handleUnlockFloor()}
                 >
-                  {floorUnlockBusy ? '⏳' : `🔓 Buka Lt. ${targetFloorNum}`}
+                  {floorUnlockBusy ? (
+                    <AppIcon name="loader" size={14} />
+                  ) : (
+                    <IconLabel icon="unlock" size={14}>{`Buka Lt. ${targetFloorNum}`}</IconLabel>
+                  )}
                 </button>
               </div>
-              {floorUnlockErr && <small className="ko-floor-auth-err">⚠ {floorUnlockErr}</small>}
+              <AutoNotice variant="error" message={floorUnlockErr} onDone={() => setFloorUnlockErr(null)} />
             </div>
           )}
 
           {aiLocked && (
             <div className="ko-sim-gov warn" style={{ margin: 0 }}>
               <div>
-                <b>🔒 Akun Antigravity Belum Login</b>
+                <b>
+                  <IconLabel icon="lock" size={14}>Akun Antigravity Belum Login</IconLabel>
+                </b>
                 <small>Login akun Antigravity di menu Setting sebelum membuat atau mengeksekusi task.</small>
               </div>
             </div>
@@ -390,14 +404,13 @@ export default function CreateTaskModal({
               </div>
 
               <label className="ko-amora-attach">
-                <span>
-                  📎{' '}
+                <IconLabel icon="paperclip" size={14}>
                   {attUploading
                     ? 'Mengunggah lampiran...'
                     : attachments.length > 0
                       ? `Tambah lampiran lain (${attachments.length} terunggah)`
                       : 'Choose files to attach (PDF, Word, Excel, Gambar, Teks)'}
-                </span>
+                </IconLabel>
                 <input
                   type="file"
                   multiple
@@ -449,7 +462,7 @@ export default function CreateTaskModal({
                   }}
                 />
               </label>
-              {attError && <small className="ko-sim-notice">{attError}</small>}
+              <AutoNotice variant="error" message={attError} onDone={() => setAttError(null)} />
               {attachments.length > 0 && (
                 <div className="ko-amora-chips">
                   {attachments.map((att, idx) => (
@@ -460,8 +473,12 @@ export default function CreateTaskModal({
                       onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
                       title="Hapus lampiran ini"
                     >
-                      📄 {att.name}
-                      {typeof att.size === 'number' ? ` (${Math.max(1, Math.round(att.size / 1024))} KB)` : ''} ×
+                      <AppIcon name="file" size={12} />
+                      <span>
+                        {att.name}
+                        {typeof att.size === 'number' ? ` (${Math.max(1, Math.round(att.size / 1024))} KB)` : ''}
+                      </span>
+                      <AppIcon name="close" size={11} />
                     </button>
                   ))}
                 </div>
@@ -483,7 +500,7 @@ export default function CreateTaskModal({
                   placeholder="Tambahkan item checklist pengujian/pekerjaan..."
                 />
                 <button type="button" onClick={addChecklistItem}>
-                  + Tambah
+                  <IconLabel icon="plus" size={13}>Tambah</IconLabel>
                 </button>
               </div>
               {checklist.length === 0 ? (
@@ -508,8 +525,9 @@ export default function CreateTaskModal({
                         type="button"
                         onClick={() => setChecklist((prev) => prev.filter((_, i) => i !== idx))}
                         title="Hapus item"
+                        aria-label="Hapus item"
                       >
-                        ×
+                        <AppIcon name="close" size={12} />
                       </button>
                     </li>
                   ))}
@@ -530,13 +548,15 @@ export default function CreateTaskModal({
               Cancel
             </button>
             <button type="submit" className="ko-sim-primary" disabled={actionBlocked || attUploading || !title.trim() || !pdam || !appKey}>
-              {aiLocked
-                ? '🔒 Login Akun Dulu'
-                : floorKeyLocked
-                  ? `🔑 Kunci Lt. ${targetFloorNum}`
-                  : attUploading
-                    ? '⏳ Mengunggah...'
-                    : 'Create Task'}
+              {aiLocked ? (
+                <IconLabel icon="lock" size={14}>Login Akun Dulu</IconLabel>
+              ) : floorKeyLocked ? (
+                <IconLabel icon="key" size={14}>{`Kunci Lt. ${targetFloorNum}`}</IconLabel>
+              ) : attUploading ? (
+                <IconLabel icon="loader" size={14}>Mengunggah...</IconLabel>
+              ) : (
+                'Create Task'
+              )}
             </button>
           </div>
         </form>

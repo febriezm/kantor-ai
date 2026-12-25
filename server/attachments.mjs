@@ -27,9 +27,10 @@ export function resolveAttachmentsDir(rootDir) {
   return path.join(rootDir, 'server', 'attachments');
 }
 
-/** Simpan file lampiran unggahan dari form `+ Buat Task` ke folder `server/attachments/uploads/`. */
-export function saveUploadedAttachments(rootDir, files = []) {
-  const uploadDir = path.join(resolveAttachmentsDir(rootDir), 'uploads');
+/** Simpan file lampiran unggahan ke folder `server/attachments/<subDir>/`. */
+export function saveUploadedAttachments(rootDir, files = [], subDir = 'uploads') {
+  const safeSubDir = sanitizeFileName(subDir, 'uploads');
+  const uploadDir = path.join(resolveAttachmentsDir(rootDir), safeSubDir);
   fs.mkdirSync(uploadDir, { recursive: true });
   const saved = [];
   for (const item of Array.isArray(files) ? files.slice(0, 8) : []) {
@@ -51,10 +52,141 @@ export function saveUploadedAttachments(rootDir, files = []) {
       localPath: path.relative(rootDir, absPath).replace(/\\/g, '/'),
       mimeType: String(item?.mimeType || '').trim() || undefined,
       size: buf.length,
-      source: 'manual_upload',
+      source: safeSubDir === 'chat' ? 'chat_upload' : 'manual_upload',
     });
   }
   return saved;
+}
+
+/** Simpan & ekstrak isi file yang diunggah ke Chat Bot Agen AI agar dapat dibaca dan dipahami model. */
+export async function prepareChatAttachmentsContext(files = [], rootDir = process.cwd()) {
+  if (!Array.isArray(files) || files.length === 0) {
+    return { items: [] };
+  }
+  const savedList = saveUploadedAttachments(rootDir, files.slice(0, 6), 'chat');
+  const items = [];
+  let remainingBudget = MAX_TOTAL_TEXT;
+
+  for (const saved of savedList) {
+    const absPath = resolveSafeLocalPath(rootDir, saved.localPath);
+    if (!absPath) continue;
+    try {
+      const buf = fs.readFileSync(absPath);
+      const extracted = await extractAttachmentText(buf, saved.name, saved.mimeType || '');
+      const clipped =
+        remainingBudget > 200
+          ? truncateClean(extracted.text, Math.min(MAX_TEXT_PER_FILE, remainingBudget))
+          : '';
+      remainingBudget = Math.max(0, remainingBudget - clipped.length);
+      items.push({
+        id: saved.id,
+        name: saved.name,
+        mimeType: saved.mimeType,
+        size: saved.size,
+        kind: extracted.kind,
+        absPath,
+        localPath: saved.localPath,
+        status: 'ok',
+        extractedText: clipped,
+      });
+    } catch (err) {
+      items.push({
+        id: saved.id,
+        name: saved.name,
+        mimeType: saved.mimeType,
+        size: saved.size,
+        absPath,
+        localPath: saved.localPath,
+        status: 'read_error',
+        extractedText: `(Gagal mengekstrak isi file: ${err instanceof Error ? err.message : String(err)}. Baca path file lokal bila tersedia.)`,
+      });
+    }
+  }
+  return { items };
+}
+
+function clearDirContents(dirPath) {
+  const resolvedRoot = path.resolve(dirPath);
+  if (!fs.existsSync(resolvedRoot)) return 0;
+  let deletedCount = 0;
+  for (const entry of fs.readdirSync(resolvedRoot, { withFileTypes: true })) {
+    const target = path.resolve(resolvedRoot, entry.name);
+    if (!target.startsWith(`${resolvedRoot}${path.sep}`)) continue;
+    try {
+      fs.rmSync(target, { recursive: entry.isDirectory(), force: true });
+      deletedCount++;
+    } catch {
+      /* abaikan file terkunci */
+    }
+  }
+  return deletedCount;
+}
+
+/** Hapus seluruh file sementara unggahan Chat Bot di `server/attachments/chat/` agar tidak menumpuk. */
+export function clearChatAttachments(rootDir = process.cwd()) {
+  const chatDir = path.resolve(resolveAttachmentsDir(rootDir), 'chat');
+  return { deletedCount: clearDirContents(chatDir) };
+}
+
+/** Hapus cache unduhan Amora & file upload lokal milik satu tiket yang dihapus agar tidak menumpuk di server. */
+export function cleanupTicketAttachments(rootDir = process.cwd(), ticket = null, remainingTickets = []) {
+  if (!ticket || typeof ticket !== 'object') return { deletedCount: 0 };
+  let deletedCount = 0;
+  const attBase = resolveAttachmentsDir(rootDir);
+  const uploadsRoot = path.resolve(attBase, 'uploads');
+  const cacheTicketDir = path.resolve(attBase, 'cache', sanitizeFileName(ticket.id, 'task'));
+
+  if (cacheTicketDir.startsWith(`${path.resolve(attBase, 'cache')}${path.sep}`) && fs.existsSync(cacheTicketDir)) {
+    try {
+      fs.rmSync(cacheTicketDir, { recursive: true, force: true });
+      deletedCount++;
+    } catch {
+      /* abaikan */
+    }
+  }
+
+  const collectRefs = (tk) => {
+    const out = [];
+    for (const a of tk?.attachments || []) {
+      if (a && typeof a === 'object' && a.localPath) out.push(String(a.localPath));
+    }
+    for (const c of tk?.amoraComments || []) {
+      for (const a of c?.attachments || []) {
+        if (a && typeof a === 'object' && a.localPath) out.push(String(a.localPath));
+      }
+    }
+    return out;
+  };
+
+  const stillReferenced = new Set();
+  for (const rem of Array.isArray(remainingTickets) ? remainingTickets : []) {
+    if (!rem || rem.id === ticket.id) continue;
+    for (const rel of collectRefs(rem)) {
+      stillReferenced.add(path.resolve(rootDir, rel));
+    }
+  }
+
+  for (const rel of collectRefs(ticket)) {
+    const abs = path.resolve(rootDir, rel);
+    if (!abs.startsWith(`${uploadsRoot}${path.sep}`)) continue;
+    if (stillReferenced.has(abs) || !fs.existsSync(abs)) continue;
+    try {
+      fs.rmSync(abs, { force: true });
+      deletedCount++;
+    } catch {
+      /* abaikan */
+    }
+  }
+
+  return { deletedCount };
+}
+
+/** Hapus seluruh file lampiran upload manual & cache Amora (untuk aksi full Reset). */
+export function clearAllTaskAttachments(rootDir = process.cwd()) {
+  const attBase = resolveAttachmentsDir(rootDir);
+  const deletedUploads = clearDirContents(path.join(attBase, 'uploads'));
+  const deletedCache = clearDirContents(path.join(attBase, 'cache'));
+  return { deletedCount: deletedUploads + deletedCache };
 }
 
 function truncateClean(text, limit = MAX_TEXT_PER_FILE) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
+import { AppIcon, IconLabel } from './Icons';
 import type { WorkflowSimState } from './workflow';
 
 export interface DiffFileEntry {
@@ -203,7 +204,9 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
       <div className="ko-diff-modal" onClick={(e) => e.stopPropagation()}>
         <header className="ko-diff-head">
           <div className="ko-diff-title-wrap">
-            <strong>🔍 Diff Kode · {ticketId}</strong>
+            <strong>
+              <IconLabel icon="search" size={15}>Diff Kode · {ticketId}</IconLabel>
+            </strong>
             <div className="ko-diff-badges">
               {data?.mode && (
                 <span className={`ko-sim-badge ${data.mode === 'worktree' ? 'ok' : ''}`}>
@@ -212,20 +215,26 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
               )}
               {isMergedDev && (
                 <span className="ko-sim-badge ok">
-                  ✓ Merged ke {data?.baseBranch || 'development'}
+                  <IconLabel icon="check" size={12} gap={4}>Merged ke {data?.baseBranch || 'development'}</IconLabel>
                 </span>
               )}
               {data?.hasOrigin && isFeatureBranch && (
                 <span className={`ko-sim-badge ${branchPushedSynced ? 'ok' : 'warn'}`}>
-                  {branchPushedSynced ? `✓ Branch di-push ke origin` : `⬆ Siap push ke origin`}
+                  {branchPushedSynced ? (
+                    <IconLabel icon="check" size={12} gap={4}>Branch di-push ke origin</IconLabel>
+                  ) : (
+                    <IconLabel icon="arrow-up" size={12} gap={4}>Siap push ke origin</IconLabel>
+                  )}
                 </span>
               )}
               {data?.worktreeCleaned && (
-                <span className="ko-sim-badge">🧹 Worktree Dibersihkan</span>
+                <span className="ko-sim-badge">
+                  <IconLabel icon="broom" size={12} gap={4}>Worktree Dibersihkan</IconLabel>
+                </span>
               )}
               {data?.branch && (
                 <span className="ko-sim-badge">
-                  {data.baseBranch || 'development'} → {data.branch}
+                  <IconLabel icon="git-branch" size={12} gap={4}>{data.baseBranch || 'development'} → {data.branch}</IconLabel>
                 </span>
               )}
               {typeof data?.filesChanged === 'number' && (
@@ -237,11 +246,15 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
           </div>
           <div className="ko-diff-actions">
             <button type="button" className="ko-diff-btn" disabled={loading || Boolean(actionBusy)} onClick={loadDiff}>
-              <span className="ko-btn-ico" aria-hidden="true">{loading ? '⏳' : '↻'}</span>
+              <span className="ko-btn-ico" aria-hidden="true">
+                <AppIcon name={loading ? 'loader' : 'refresh'} size={14} />
+              </span>
               <span>{loading ? 'Memuat…' : 'Muat Ulang'}</span>
             </button>
             <button type="button" className="ko-diff-btn" onClick={onClose} aria-label="Tutup diff">
-              <span className="ko-btn-ico" aria-hidden="true">✕</span>
+              <span className="ko-btn-ico" aria-hidden="true">
+                <AppIcon name="close" size={14} />
+              </span>
               <span>Tutup</span>
             </button>
           </div>
@@ -250,36 +263,46 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
         <div className="ko-diff-body">
           <AutoNotice
             as="div"
+            variant={actionNotice?.kind === 'ok' ? 'success' : actionNotice?.allowForceCleanup ? 'warning' : actionNotice ? 'error' : undefined}
             message={actionNotice?.text ?? null}
-            className={`ko-diff-notice ${actionNotice?.kind || 'ok'}`}
-            durationMs={actionNotice?.allowForceCleanup || actionNotice?.kind === 'warn' ? 12000 : 5500}
+            durationMs={actionNotice?.allowForceCleanup || actionNotice?.kind === 'warn' ? 7500 : 3800}
             onDone={() => setActionNotice(null)}
           >
             {actionNotice ? (
-              <>
-                <span>{actionNotice.kind === 'ok' ? '✅' : '⚠'} {actionNotice.text}</span>
+              <div className="ko-toast-rich">
+                <div className="ko-toast-text ko-ico-label">
+                  <AppIcon name={actionNotice.kind === 'ok' ? 'check-circle' : 'alert'} size={15} />
+                  <span>{actionNotice.text}</span>
+                </div>
                 {actionNotice.allowForceCleanup && (
-                  <button
-                    type="button"
-                    className="ko-diff-btn cleanup"
-                    disabled={Boolean(actionBusy)}
-                    onClick={() => handleWorktreeCleanup(true)}
-                  >
-                    🧹 Hapus Paksa
-                  </button>
+                  <div className="ko-toast-actions">
+                    <button
+                      type="button"
+                      disabled={Boolean(actionBusy)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleWorktreeCleanup(true);
+                      }}
+                    >
+                      <AppIcon name="broom" size={13} />
+                      <span>Hapus Paksa</span>
+                    </button>
+                  </div>
                 )}
-              </>
+              </div>
             ) : undefined}
           </AutoNotice>
 
           {loading && !data ? (
             <p className="ko-diff-empty">Memuat diff perubahan Git…</p>
           ) : error ? (
-            <p className="ko-diff-empty warn">⚠ {error}</p>
+            <p className="ko-diff-empty warn">
+              <IconLabel icon="alert" size={14}>{error}</IconLabel>
+            </p>
           ) : files.length === 0 && !data?.diffText ? (
             <p className="ko-diff-empty">
               {isMergedDev
-                ? `✓ Branch ${data?.branch || ticketId} sudah digabungkan ke ${data?.baseBranch || 'development'}.`
+                ? `Branch ${data?.branch || ticketId} sudah digabungkan ke ${data?.baseBranch || 'development'}.`
                 : `Belum ada perubahan kode terdeteksi pada branch/worktree ${data?.branch || '-'}.`}
             </p>
           ) : (
@@ -319,13 +342,19 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
         {(isFeatureBranch || canCleanWorktree || data?.worktreeCleaned) && (
           <footer className="ko-diff-foot">
             <span className="ko-diff-foot-hint">
-              {floorLocked
-                ? `🔑 Akses Lantai ${floorNumber ?? ''} terkunci. Buka Key Lantai ${floorNumber ?? ''} untuk push/hapus worktree.`
-                : branchPushedSynced
-                  ? `✓ Branch ${data?.branch} sudah di-push ke origin/${data?.branch} — silakan merge manual ke development lalu production.`
-                  : canPushBranch
-                    ? `Push branch ${data?.branch} ke origin agar dapat Anda merge manual ke development → production.`
-                    : `Branch ${data?.branch || ticketId} siap pada repositori lokal.`}
+              {floorLocked ? (
+                <IconLabel icon="key" size={13}>
+                  {`Akses Lantai ${floorNumber ?? ''} terkunci. Buka Key Lantai ${floorNumber ?? ''} untuk push/hapus worktree.`}
+                </IconLabel>
+              ) : branchPushedSynced ? (
+                <IconLabel icon="check" size={13}>
+                  {`Branch ${data?.branch} sudah di-push ke origin/${data?.branch} — silakan merge manual ke development lalu production.`}
+                </IconLabel>
+              ) : canPushBranch ? (
+                `Push branch ${data?.branch} ke origin agar dapat Anda merge manual ke development → production.`
+              ) : (
+                `Branch ${data?.branch || ticketId} siap pada repositori lokal.`
+              )}
             </span>
             <div className="ko-diff-foot-btns">
               {canCleanWorktree && (
@@ -335,7 +364,8 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
                   disabled={Boolean(actionBusy) || floorLocked}
                   onClick={() => handleWorktreeCleanup(false)}
                 >
-                  {actionBusy === 'cleanup' ? '⏳ Membersihkan…' : '🧹 Hapus Worktree'}
+                  <AppIcon name={actionBusy === 'cleanup' ? 'loader' : 'broom'} size={14} />
+                  <span>{actionBusy === 'cleanup' ? 'Membersihkan…' : 'Hapus Worktree'}</span>
                 </button>
               )}
               {canPushBranch && (
@@ -345,7 +375,8 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
                   disabled={Boolean(actionBusy) || floorLocked}
                   onClick={handleGitPush}
                 >
-                  {actionBusy === 'push' ? '⏳ Mengirim branch…' : `🚀 Push ${data?.branch}`}
+                  <AppIcon name={actionBusy === 'push' ? 'loader' : 'rocket'} size={14} />
+                  <span>{actionBusy === 'push' ? 'Mengirim branch…' : `Push ${data?.branch}`}</span>
                 </button>
               )}
             </div>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import AutoNotice from './AutoNotice';
 import type { AiLiveTokenUsage } from './AiSettingCard';
 import DiffModal from './DiffModal';
+import { AppIcon, IconLabel } from './Icons';
 import type { SkillsSummary } from './SkillsTab';
 import { formatLogStepBadge, printTechnicalReport } from './reportPrint';
 import {
@@ -454,7 +456,7 @@ export default function SimPanel({
       ? chronologicalTaskLogs.map((l) => ({
           id: l.id,
           time: l.time,
-          icon: l.kind === 'success' ? '✅' : l.kind === 'rework' ? '🔁' : '⚙️',
+          icon: l.kind === 'success' ? 'ok' : l.kind === 'rework' ? 'rework' : 'gear',
           title: `${OWNER_LABEL[l.from] ?? l.from} (${l.stepNo})`,
           detail: l.message,
           kind: l.kind === 'success' ? 'success' : l.kind === 'rework' ? 'warn' : 'info',
@@ -505,8 +507,9 @@ export default function SimPanel({
           <div className="ko-sim-head">
             <div>
               <b>Maintenance PDAM · {floorTitle}</b>
-              <small>
-                {workerOnline ? '🟢 Worker & MCP Aktif' : '⚪ Mode Offline'} · Actor bergerak otomatis
+              <small className="ko-ico-label compact">
+                <span className={`ko-sim-led${workerOnline ? ' on' : ''}`} />
+                <span>{workerOnline ? 'Worker & MCP Aktif' : 'Mode Offline'} · Actor bergerak otomatis</span>
               </small>
             </div>
             <div className="ko-sim-head-acts">
@@ -519,7 +522,9 @@ export default function SimPanel({
                 Reset
               </button>
               <button type="button" className="ko-sim-close-btn" onClick={onToggleOpen} title="Tutup panel">
-                <span className="ko-btn-ico" aria-hidden="true">✕</span>
+                <span className="ko-btn-ico" aria-hidden="true">
+                  <AppIcon name="close" size={14} />
+                </span>
                 <span>Tutup</span>
               </button>
             </div>
@@ -528,20 +533,21 @@ export default function SimPanel({
           {workerOnline && targetFloorAuth?.required && (
             targetFloorAuth.unlocked ? (
               <div className="ko-floor-auth ok">
-                <span>
-                  🔓 Akses <b>Lt. {targetFloorNum}</b> terbuka
-                  {targetFloorAuth.operator ? ` · ${targetFloorAuth.operator}` : ''}
-                </span>
+                <IconLabel icon="unlock" size={14}>
+                  <>Akses <b>Lt. {targetFloorNum}</b> terbuka{targetFloorAuth.operator ? ` · ${targetFloorAuth.operator}` : ''}</>
+                </IconLabel>
                 {onLockFloor && (
                   <button type="button" onClick={() => onLockFloor(targetFloorNum)} title={`Kunci kembali akses Lantai ${targetFloorNum}`}>
-                    🔒 Kunci Lt. {targetFloorNum}
+                    <IconLabel icon="lock" size={13}>{`Kunci Lt. ${targetFloorNum}`}</IconLabel>
                   </button>
                 )}
               </div>
             ) : (
               <form className="ko-floor-auth locked" onSubmit={submitFloorUnlock}>
                 <div className="ko-floor-auth-head">
-                  <b>🔑 Kunci Akses Lantai {targetFloorNum} Diperlukan</b>
+                  <b>
+                    <IconLabel icon="key" size={14}>{`Kunci Akses Lantai ${targetFloorNum} Diperlukan`}</IconLabel>
+                  </b>
                   {activeFloor === 'all' && !active && (
                     <div className="ko-floor-auth-pick">
                       <button type="button" className={unlockPickFloor === 1 ? 'active' : ''} onClick={() => setUnlockPickFloor(1)}>
@@ -572,10 +578,14 @@ export default function SimPanel({
                     autoComplete="current-password"
                   />
                   <button type="submit" disabled={floorUnlockBusy || !floorKeyInput.trim()}>
-                    {floorUnlockBusy ? '⏳' : `🔓 Buka Lt. ${targetFloorNum}`}
+                    {floorUnlockBusy ? (
+                      <AppIcon name="loader" size={14} />
+                    ) : (
+                      <IconLabel icon="unlock" size={14}>{`Buka Lt. ${targetFloorNum}`}</IconLabel>
+                    )}
                   </button>
                 </div>
-                {floorUnlockErr && <small className="ko-floor-auth-err">⚠ {floorUnlockErr}</small>}
+                <AutoNotice variant="error" message={floorUnlockErr} onDone={() => setFloorUnlockErr(null)} />
               </form>
             )
           )}
@@ -583,7 +593,9 @@ export default function SimPanel({
           {aiLocked && (
             <div className="ko-sim-gov warn" style={{ margin: '0 0 8px' }}>
               <div>
-                <b>🔒 Akun Antigravity Belum Login / Sedang Ganti Akun</b>
+                <b>
+                  <IconLabel icon="lock" size={14}>Akun Antigravity Belum Login / Sedang Ganti Akun</IconLabel>
+                </b>
                 <small>Maintenance PDAM &amp; Cek Anomali tidak dapat dilakukan sampai akun Antigravity berhasil login di menu Setting.</small>
               </div>
             </div>
@@ -612,9 +624,14 @@ export default function SimPanel({
                         <span>Checklist: {active.checklist.filter((x) => x.done).length}/{active.checklist.length}</span>
                       )}
                       {active.attachments && active.attachments.length > 0 && (
-                        <span>📎 {active.attachments.length} Lampiran</span>
+                        <IconLabel icon="paperclip" size={12} gap={4}>{`${active.attachments.length} Lampiran`}</IconLabel>
                       )}
-                      {active.devBranch && <code>⎇ {active.devBranch}</code>}
+                      {active.devBranch && (
+                        <code className="ko-ico-label compact">
+                          <AppIcon name="git-branch" size={12} />
+                          <span>{active.devBranch}</span>
+                        </code>
+                      )}
                     </div>
                     {active.attachments && active.attachments.length > 0 && (
                       <div className="ko-sim-att-list">
@@ -634,12 +651,15 @@ export default function SimPanel({
                               className="ko-sim-att-pill"
                               title={url || localPath}
                             >
-                              {url ? '📎' : '📄'} {label}
-                              {typeof size === 'number' ? ` (${Math.max(1, Math.round(size / 1024))} KB)` : ''}
+                              <IconLabel icon={url ? 'paperclip' : 'file'} size={12} gap={4}>
+                                {`${label}${typeof size === 'number' ? ` (${Math.max(1, Math.round(size / 1024))} KB)` : ''}`}
+                              </IconLabel>
                             </a>
                           ) : (
                             <span key={`${label}-${idx}`} className="ko-sim-att-pill">
-                              📄 {label}{typeof size === 'number' ? ` (${Math.max(1, Math.round(size / 1024))} KB)` : ''}
+                              <IconLabel icon="file" size={12} gap={4}>
+                                {`${label}${typeof size === 'number' ? ` (${Math.max(1, Math.round(size / 1024))} KB)` : ''}`}
+                              </IconLabel>
                             </span>
                           );
                         })}
@@ -651,7 +671,7 @@ export default function SimPanel({
                         <div className="ko-sim-ctrls ko-sim-card-acts">
                           {isRunningThis ? (
                             <button type="button" className="warn" onClick={onStopExecution}>
-                              ■ Hentikan
+                              <IconLabel icon="square" size={13}>Hentikan</IconLabel>
                             </button>
                           ) : active.stage !== 'done' ? (
                             <button
@@ -667,24 +687,26 @@ export default function SimPanel({
                                 onExecuteTicket(active.id, selectedItems.length ? selectedItems : undefined);
                               }}
                             >
-                              {aiLocked
-                                ? '🔒 Login Dulu'
-                                : floorKeyLocked
-                                  ? `🔑 Kunci Lt. ${targetFloorNum}`
-                                  : isPreparingThis
-                                    ? '⏳ Persiapan…'
-                                    : isBusyOther
-                                      ? `⏳ Antri (${pendingExecTicketId || execution?.runningTicketId})`
-                                      : hasDiff
-                                        ? '▶ Eksekusi'
-                                        : '▶ Eksekusi AI'}
+                              {aiLocked ? (
+                                <IconLabel icon="lock" size={13}>Login Dulu</IconLabel>
+                              ) : floorKeyLocked ? (
+                                <IconLabel icon="key" size={13}>{`Kunci Lt. ${targetFloorNum}`}</IconLabel>
+                              ) : isPreparingThis ? (
+                                <IconLabel icon="loader" size={13}>Persiapan…</IconLabel>
+                              ) : isBusyOther ? (
+                                <IconLabel icon="loader" size={13}>{`Antri (${pendingExecTicketId || execution?.runningTicketId})`}</IconLabel>
+                              ) : (
+                                <IconLabel icon="play" size={13}>{hasDiff ? 'Eksekusi' : 'Eksekusi AI'}</IconLabel>
+                              )}
                             </button>
                           ) : (
-                            <span className="ko-sim-done-pill">{hasDiff ? '✓ Selesai' : '✓ Selesai Dieksekusi'}</span>
+                            <span className="ko-sim-done-pill">
+                              <IconLabel icon="check" size={13}>{hasDiff ? 'Selesai' : 'Selesai Dieksekusi'}</IconLabel>
+                            </span>
                           )}
                           {hasDiff && (
                             <button type="button" className="ko-sim-diff-btn" onClick={() => setDiffTicketId(active.id)}>
-                              🔍 Diff Kode
+                              <IconLabel icon="search" size={13}>Diff Kode</IconLabel>
                             </button>
                           )}
                           {!active.externalId ? (
@@ -696,12 +718,12 @@ export default function SimPanel({
                                 onClick={() => onDeleteTicket(active.id)}
                                 title={floorKeyLocked ? `Butuh Key Lantai ${targetFloorNum}` : 'Hapus task manual (+ Buat Task)'}
                               >
-                                {hasDiff ? '🗑 Hapus' : '🗑 Hapus Task'}
+                                <IconLabel icon="trash" size={13}>{hasDiff ? 'Hapus' : 'Hapus Task'}</IconLabel>
                               </button>
                             )
                           ) : (
                             <span className="ko-sim-amora-lock" title="Task sinkronisasi Amora hanya dapat dihapus langsung di aplikasi Amora">
-                              {hasDiff ? '🔒 Via Amora' : '🔒 Hapus via Amora'}
+                              <IconLabel icon="lock" size={12}>{hasDiff ? 'Via Amora' : 'Hapus via Amora'}</IconLabel>
                             </span>
                           )}
                         </div>
@@ -758,7 +780,9 @@ export default function SimPanel({
                               <ul className="ko-amora-done-list">
                                 {completed.map(({ item, key }) => (
                                   <li key={key}>
-                                    ✓ {item.id ? `#${item.id} ` : ''}{item.text}
+                                    <IconLabel icon="check" size={12} gap={5}>
+                                      {`${item.id ? `#${item.id} ` : ''}${item.text}`}
+                                    </IconLabel>
                                   </li>
                                 ))}
                               </ul>
@@ -772,12 +796,16 @@ export default function SimPanel({
                   {active.requiresDbWrite && (
                     <div className={`ko-sim-gov ${active.dbAdjustedByUser ? 'ok' : 'warn'}`}>
                       <div>
-                        <b>{active.dbAdjustedByUser ? '✓ DB Sudah Disesuaikan' : '⚠ Perlu Penyesuaian DB Manual'}</b>
+                        <b>
+                          <IconLabel icon={active.dbAdjustedByUser ? 'check-circle' : 'alert'} size={14}>
+                            {active.dbAdjustedByUser ? 'DB Sudah Disesuaikan' : 'Perlu Penyesuaian DB Manual'}
+                          </IconLabel>
+                        </b>
                         <small>{active.dbAdjustmentNote ?? `Dev hanya Read DB (${activeApp.mcpDb}).`}</small>
                       </div>
                       {!active.dbAdjustedByUser && (
                         <button type="button" className="ko-sim-primary" onClick={onConfirmDb}>
-                          ✓ Tandai Selesai
+                          <IconLabel icon="check" size={13}>Tandai Selesai</IconLabel>
                         </button>
                       )}
                     </div>
@@ -785,7 +813,9 @@ export default function SimPanel({
 
                   {active.stage === 'done' && (
                     <div className="ko-step-summary">
-                      <span>✓ {visibleSteps.length}/{visibleSteps.length} Langkah Selesai · PM → Dev → QA → Tech Writer</span>
+                      <IconLabel icon="check-circle" size={14}>
+                        {`${visibleSteps.length}/${visibleSteps.length} Langkah Selesai · PM → Dev → QA → Tech Writer`}
+                      </IconLabel>
                       <button type="button" onClick={() => setStepsExpanded((v) => !v)}>
                         {stepsExpanded ? 'Sembunyikan' : 'Lihat Rincian'}
                       </button>
@@ -800,10 +830,20 @@ export default function SimPanel({
                           const stIdx = PIPELINE.findIndex((p) => p.stage === st.stage);
                           const isCur = active.stage === st.stage && (st.stage !== 'intake_pm' || isPreparingThis || isRunningThis);
                           const isDone = active.stage === 'done' || active.stage === 'pm_approve' || activeIdx > stIdx;
-                          const numLabel = st.isLoop ? '↻' : String(++stepNo);
+                          const numLabel = st.isLoop ? 'loop' : String(++stepNo);
                           return (
                             <li key={st.stage} className={isCur ? 'cur' : isDone ? 'done' : ''}>
-                              <span className="ko-step-ico">{isCur ? '▶' : isDone ? '✓' : numLabel}</span>
+                              <span className="ko-step-ico">
+                                {isCur ? (
+                                  <AppIcon name="play" size={11} />
+                                ) : isDone ? (
+                                  <AppIcon name="check" size={12} />
+                                ) : st.isLoop ? (
+                                  <AppIcon name="refresh" size={11} />
+                                ) : (
+                                  numLabel
+                                )}
+                              </span>
                               <div className="ko-step-body">
                                 <div className="ko-step-top">
                                   <span className="ko-step-num">{st.isLoop ? 'Revisi' : `Langkah ${numLabel}`}</span>
@@ -822,7 +862,9 @@ export default function SimPanel({
                   {active.stage === 'pm_clarify' && (
                     <div className="ko-sim-gov warn ko-sim-clarify">
                       <div>
-                        <b>⚠ Dikembalikan AI PM untuk Diperjelas</b>
+                        <b>
+                          <IconLabel icon="alert" size={14}>Dikembalikan AI PM untuk Diperjelas</IconLabel>
+                        </b>
                         <small>{active.pmNotes[active.pmNotes.length - 1] ?? 'Deskripsi task belum cukup jelas untuk dikerjakan.'}</small>
                         <small>
                           Prompt sebelumnya: <b>“{active.originalTitle || active.title}”</b>
@@ -859,7 +901,13 @@ export default function SimPanel({
                         disabled={aiLocked || !clarifyFollowUp.trim() || isBusyOther || isPreparingThis}
                         onClick={() => onClarifyTicket(active.id, clarifyFollowUp.trim())}
                       >
-                        {aiLocked ? '🔒 Login Akun Dulu' : isPreparingThis ? '⏳ Menuju Meja & Diam…' : '✓ Lanjutkan & Eksekusi Ulang'}
+                        {aiLocked ? (
+                          <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                        ) : isPreparingThis ? (
+                          <IconLabel icon="loader" size={13}>Menuju Meja &amp; Diam…</IconLabel>
+                        ) : (
+                          <IconLabel icon="check" size={13}>Lanjutkan &amp; Eksekusi Ulang</IconLabel>
+                        )}
                       </button>
                     </div>
                   )}
@@ -869,9 +917,9 @@ export default function SimPanel({
                       <div className="ko-sim-exec-head">
                         <div className="ko-sim-exec-title">
                           {isPreparingThis || isRunningThis ? (
-                            <span className="ko-sim-spinner" aria-hidden="true" />
+                            <AppIcon name="loader" size={14} />
                           ) : (
-                            <span>{displayExecStatus === 'error' ? '⚠' : '✅'}</span>
+                            <AppIcon name={displayExecStatus === 'error' ? 'alert' : 'check-circle'} size={15} />
                           )}
                           <b>
                             {isPreparingThis && !isRunningThis
@@ -896,7 +944,9 @@ export default function SimPanel({
                         {isPreparingThis && !isRunningThis ? (
                           <div className="ko-term-line info">
                             <div className="ko-term-meta">
-                              <span className="ko-term-who">🚶 Persiapan Actor ({active.id})</span>
+                              <span className="ko-term-who">
+                                <IconLabel icon="user" size={12} gap={4}>{`Persiapan Actor (${active.id})`}</IconLabel>
+                              </span>
                               <time>Sekarang</time>
                             </div>
                             <div className="ko-term-text">
@@ -910,7 +960,21 @@ export default function SimPanel({
                               <div key={item.id} className={`ko-term-line ${roleKind}`}>
                                 <div className="ko-term-meta">
                                   <span className="ko-term-who">
-                                    {item.icon} {item.title}
+                                    <IconLabel
+                                      icon={
+                                        roleKind === 'success'
+                                          ? 'check-circle'
+                                          : roleKind === 'warn' || roleKind === 'error'
+                                            ? 'alert'
+                                            : roleKind === 'cmd' || roleKind === 'tool'
+                                              ? 'settings'
+                                              : 'info'
+                                      }
+                                      size={12}
+                                      gap={5}
+                                    >
+                                      {item.title}
+                                    </IconLabel>
                                   </span>
                                   <time>{item.time}</time>
                                 </div>
@@ -974,11 +1038,11 @@ export default function SimPanel({
                                 if (next) loadRawLog(active.id);
                               }}
                             >
-                              {rawLogOpen ? '▾ Sembunyikan Log Persisten' : '📜 Lihat Log Persisten Lengkap'}
+                              {rawLogOpen ? 'Sembunyikan Log Persisten' : 'Lihat Log Persisten Lengkap'}
                             </button>
                             {rawLogOpen && (
                               <button type="button" className="ko-sim-raw-toggle" disabled={rawLogLoading} onClick={() => loadRawLog(active.id)}>
-                                {rawLogLoading ? '⏳' : '↻ Muat Ulang'}
+                                <IconLabel icon={rawLogLoading ? 'loader' : 'refresh'} size={13}>Muat Ulang</IconLabel>
                               </button>
                             )}
                           </div>
@@ -1001,7 +1065,9 @@ export default function SimPanel({
                     return (
                       <div className="ko-sim-report">
                         <div className="ko-sim-card-top ko-rep-top">
-                          <b>📝 Laporan Selesai · {active.id}</b>
+                          <b>
+                            <IconLabel icon="file" size={14}>{`Laporan Selesai · ${active.id}`}</IconLabel>
+                          </b>
                           <span className="ko-sim-badge ok">
                             {active.reworkCount === 0 ? 'Lolos QA' : `${active.reworkCount}x Revisi QA`}
                           </span>
@@ -1036,9 +1102,15 @@ export default function SimPanel({
                           <div className="ko-rep-block">
                             <b>Verifikasi QA &amp; Database</b>
                             <ul className="ko-rep-qa">
-                              {rep.dbNote && <li>✓ {rep.dbNote}</li>}
+                              {rep.dbNote && (
+                                <li>
+                                  <IconLabel icon="check" size={12} gap={5}>{rep.dbNote}</IconLabel>
+                                </li>
+                              )}
                               {rep.qaChecks.map((q, idx) => (
-                                <li key={idx}>✓ {q}</li>
+                                <li key={idx}>
+                                  <IconLabel icon="check" size={12} gap={5}>{q}</IconLabel>
+                                </li>
                               ))}
                             </ul>
                           </div>
@@ -1057,7 +1129,7 @@ export default function SimPanel({
                             })
                           }
                         >
-                          🖨 Cetak Laporan Lengkap
+                          <IconLabel icon="file" size={14}>Cetak Laporan Lengkap</IconLabel>
                         </button>
                       </div>
                     );
@@ -1099,22 +1171,26 @@ export default function SimPanel({
                     <span className="ko-sim-badge ok">Siap</span>
                   </div>
                   <ol className="ko-guide-steps">
-                    <li><b>Setup Koneksi:</b> Buka <b>⚙️ Setting → AI &amp; Token</b> untuk login Antigravity, lalu isi JWT Amora &amp; Git Push di <b>Setting → Koneksi</b>.</li>
-                    <li><b>Pilih / Buat Task:</b> Buka <b>🗂️ Kanban</b> atau klik kartu di <b>Mission Board</b> kiri bawah.</li>
-                    <li><b>Eksekusi AI:</b> Klik <b>▶ Eksekusi AI</b> agar agen bekerja otomatis sampai laporan selesai.</li>
-                    <li><b>Diff &amp; Push Branch:</b> Klik <b>🔍 Diff Kode</b> lalu <b>🚀 Push Branch</b> untuk merge manual ke <code>development</code> → <code>production</code>.</li>
+                    <li><b>Setup Koneksi:</b> Buka <b>Setting → AI &amp; Token</b> untuk login Antigravity, lalu isi JWT Amora &amp; Git Push di <b>Setting → Koneksi</b>.</li>
+                    <li><b>Pilih / Buat Task:</b> Buka <b>Kanban</b> atau klik kartu di <b>Mission Board</b> kiri bawah.</li>
+                    <li><b>Eksekusi AI:</b> Klik <b>Eksekusi AI</b> agar agen bekerja otomatis sampai laporan selesai.</li>
+                    <li><b>Diff &amp; Push Branch:</b> Klik <b>Diff Kode</b> lalu <b>Push Branch</b> untuk merge manual ke <code>development</code> → <code>production</code>.</li>
                   </ol>
                   <div className="ko-sim-ctrls">
                     {onOpenKanban && (
                       <button type="button" className="ko-sim-primary" onClick={onOpenKanban}>
-                        🗂️ Kanban
+                        <IconLabel icon="kanban" size={14}>Kanban</IconLabel>
                       </button>
                     )}
                     <button type="button" className={onOpenKanban ? '' : 'ko-sim-primary'} disabled={aiLocked} onClick={() => onOpenCreateTask?.()}>
-                      + Buat Task
+                      <IconLabel icon="plus" size={14}>Buat Task</IconLabel>
                     </button>
                     <button type="button" className="anm" disabled={actionBlocked} onClick={() => onTriggerAnomali(activeFloor === 2 ? 'akuntansi' : 'inventori')}>
-                      {floorKeyLocked ? `🔑 Kunci Lt. ${targetFloorNum}` : '🔍 Cek Anomali'}
+                      {floorKeyLocked ? (
+                        <IconLabel icon="key" size={14}>{`Kunci Lt. ${targetFloorNum}`}</IconLabel>
+                      ) : (
+                        <IconLabel icon="search" size={14}>Cek Anomali</IconLabel>
+                      )}
                     </button>
                   </div>
                 </div>

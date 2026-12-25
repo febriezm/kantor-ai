@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runnerImport } from 'vite';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -212,7 +212,18 @@ t('alur maintenance 10 langkah dengan loop QA dan anomali 09:00', () => {
   assert.equal(persistentAnom.find((d) => d.desk.key === 'anomali').doing.label, 'kawal 12 anomali');
   assert.ok(sim.anomalies[0].details.length >= 2);
   assert.equal(sim.anomalies[0].details.reduce((s, d) => s + d.jumlah, 0), 12);
-  assert.ok(W.getAnomalyRoomTarget('PDAM Tirta Sukapura', 'inventori'));
+  const anomTarget1 = W.getAnomalyRoomTarget('PDAM Tirta Sukapura', 'inventori');
+  const anomTarget2 = W.getAnomalyRoomTarget('PDAM Tirta Sukapura', 'akuntansi');
+  assert.ok(anomTarget1);
+  assert.equal(anomTarget1.floor, 1);
+  assert.equal(anomTarget1.roomKey, 'pm');
+  assert.equal(anomTarget1.x, -2.1);
+  assert.equal(anomTarget1.z, -6.2);
+  assert.ok(anomTarget2);
+  assert.equal(anomTarget2.floor, 2);
+  assert.equal(anomTarget2.roomKey, 'pm');
+  assert.equal(anomTarget2.x, -2.1);
+  assert.equal(anomTarget2.z, -6.2);
   assert.equal(W.getAnomalyRoomTarget('PDAM Tirta Sukapura', 'lainnya'), null);
   const sb = W.simulationBoard(sim);
   assert.deepEqual(sb.metrics.map((m) => [m.label, m.nilai]), [
@@ -3140,6 +3151,216 @@ try {
     const movedBack = await invokeMailApi('POST', '/api/tickets/stage', { ticketId: akId, stage: 'dev_work' });
     assert.equal(movedBack.status, 200);
     assert.equal(sentMails.length, 0);
+    n++;
+
+    // Uji Chat Bot Agen AI general-purpose (server/chat.mjs & POST /api/chat)
+    const chatMod = await import(pathToFileURL(path.join(root, 'server/chat.mjs')).href);
+    const acts1 = chatMod.parseChatActions('Buka Setting Koneksi dan pindah ke lantai 2 akuntansi', null);
+    assert.ok(acts1.some((a) => a.type === 'switch_floor' && a.floor === 2));
+    assert.ok(acts1.some((a) => a.type === 'open_setting' && a.tab === 'koneksi'));
+    // Prompt bebas/penjelasan tidak boleh salah memicu aksi UI
+    assert.equal(chatMod.parseChatActions('Buatkan contoh email bahasa Inggris cara buka kanban', null).length, 0);
+    // Uji prompt dinamis general-purpose, custom systemPrompt, temperature, & regenerasi
+    const gpPrompt = chatMod.buildGeneralPurposePrompt({
+      message: 'Buatkan tabel perbandingan REST dan GraphQL',
+      history: [{ role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Halo!' }],
+      context: { floorLabel: 'Lantai 1 · Inventori', counts: { todo: 1, inProgress: 0, reviewQa: 0, done: 0 }, todoSamples: [], anomalyTotal: 0 },
+      systemPrompt: 'Anggap kamu arsitek backend dan jawab singkat',
+      temperature: 1.2,
+      regenerate: true,
+      variationSeed: 777,
+    });
+    assert.ok(gpPrompt.includes('general-purpose'));
+    assert.ok(gpPrompt.includes('Anggap kamu arsitek backend'));
+    assert.ok(gpPrompt.includes('Mode Kreatif-Random'));
+    assert.ok(gpPrompt.includes('REGENERASI'));
+    const chatOutFallback = await chatMod.processAgentChat({
+      message: 'Ringkasan task To Do & anomali dalam bentuk tabel bahasa Inggris',
+      activeFloor: 2,
+      systemPrompt: 'Always respond concisely in English',
+      temperature: 1.1,
+      regenerate: true,
+      variationSeed: 123,
+      allowCli: false,
+    });
+    assert.equal(chatOutFallback.ok, true);
+    assert.equal(chatOutFallback.temperature, 1.1);
+    assert.ok(String(chatOutFallback.reply).includes('| To Do |'));
+    // Uji sinkronisasi Model AI Antigravity (model, executionSpeed, fastModel) dengan Chat Bot
+    const fakeAiStore = {
+      resolveModelForProfile: (p) => (p === 'fast' ? 'gemini-4-hydrogen-low' : 'claude-sonnet-5-5-medium'),
+      selectExecutionCandidate: ({ requestedModel, profile }) => ({
+        ok: true,
+        target: { accountId: 'acc-1', model: requestedModel, profile },
+      }),
+    };
+    const planFast = chatMod.resolveChatModelPlan({
+      aiSettings: { model: 'claude-sonnet-5-5-medium', executionSpeed: 'fast', fastModel: 'gemini-4-hydrogen-low' },
+      aiStore: fakeAiStore,
+    });
+    assert.equal(planFast.profile, 'fast');
+    assert.equal(planFast.model, 'gemini-4-hydrogen-low');
+    const planFull = chatMod.resolveChatModelPlan({
+      aiSettings: { model: 'claude-sonnet-5-5-medium', executionSpeed: 'full', fastModel: 'auto' },
+      aiStore: fakeAiStore,
+    });
+    assert.equal(planFull.profile, 'full');
+    assert.equal(planFull.model, 'claude-sonnet-5-5-medium');
+    // Uji HTTP /api/chat validasi & handler dengan aiStore offline deterministik
+    const chatOfflineHandler = createApiHandler({
+      db: mailDb,
+      internalToken: 'tok-chat-int',
+      aiStore: { getAccountStatus: async () => ({ signedIn: false }), get: () => ({ accounts: [] }) },
+    });
+    const invokeChatApi = (bodyObj) =>
+      new Promise((resolve) => {
+        const res = {
+          statusCode: 200,
+          headers: {},
+          body: '',
+          writeHead(code, hdrs) {
+            this.statusCode = code;
+            this.headers = hdrs || {};
+          },
+          end(chunk) {
+            this.body = chunk ? String(chunk) : '';
+            resolve({ status: this.statusCode, data: JSON.parse(this.body || '{}') });
+          },
+        };
+        chatOfflineHandler(
+          {
+            method: 'POST',
+            url: '/api/chat',
+            headers: { host: '127.0.0.1:3001', authorization: 'Bearer tok-chat-int' },
+            socket: { remoteAddress: '127.0.0.1' },
+            __rawBody: JSON.stringify(bodyObj),
+          },
+          res,
+        );
+      });
+    const chatResEmpty = await invokeChatApi({ message: '   ' });
+    assert.equal(chatResEmpty.status, 400);
+    const chatResSummary = await invokeChatApi({
+      message: 'Ringkasan task To Do & anomali dalam bentuk tabel',
+      activeFloor: 2,
+    });
+    assert.equal(chatResSummary.status, 200);
+    assert.equal(chatResSummary.data.ok, true);
+    assert.ok(String(chatResSummary.data.reply).includes('| To Do |'));
+    // Uji upload & parsing file pada Chat Bot (/api/chat dengan CSV & prompt pemahaman isi file)
+    const csvB64 = Buffer.from('kode,nama,stok\nBRG-01,Pipa PVC 2 Inch,45\nBRG-02,Meter Air,12\n', 'utf8').toString('base64');
+    const chatResUpload = await invokeChatApi({
+      message: '',
+      files: [{ name: 'stok-barang.csv', mimeType: 'text/csv', dataBase64: csvB64 }],
+    });
+    assert.equal(chatResUpload.status, 200);
+    assert.equal(chatResUpload.data.ok, true);
+    assert.ok(Array.isArray(chatResUpload.data.attachments) && chatResUpload.data.attachments.length === 1);
+    assert.ok(String(chatResUpload.data.attachments[0].extractedText).includes('Pipa PVC 2 Inch'));
+    assert.ok(String(chatResUpload.data.reply).includes('Pipa PVC 2 Inch'));
+    // Uji GET /api/chat/attachments melayani file chat dan menolak path traversal
+    const uploadedBasename = path.basename(chatResUpload.data.attachments[0].localPath);
+    const attGetRes = await new Promise((resolve) => {
+      const chunks = [];
+      const res = {
+        statusCode: 200,
+        headers: {},
+        writeHead(code, hdrs) {
+          this.statusCode = code;
+          this.headers = hdrs || {};
+        },
+        end(chunk) {
+          if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+          resolve({ status: this.statusCode, headers: this.headers, body: Buffer.concat(chunks) });
+        },
+      };
+      chatOfflineHandler(
+        {
+          method: 'GET',
+          url: `/api/chat/attachments?file=${encodeURIComponent(uploadedBasename)}`,
+          headers: { host: '127.0.0.1:3001', authorization: 'Bearer tok-chat-int' },
+          socket: { remoteAddress: '127.0.0.1' },
+        },
+        res,
+      );
+    });
+    assert.equal(attGetRes.status, 200);
+    assert.ok(attGetRes.body.toString('utf8').includes('Pipa PVC 2 Inch'));
+    // Uji POST /api/chat/clear menghapus file unggahan chat di server tanpa menyentuh lampiran task
+    const clearChatRes = await new Promise((resolve) => {
+      const res = {
+        statusCode: 200,
+        headers: {},
+        body: '',
+        writeHead(code, hdrs) {
+          this.statusCode = code;
+          this.headers = hdrs || {};
+        },
+        end(chunk) {
+          this.body = chunk ? String(chunk) : '';
+          resolve({ status: this.statusCode, data: JSON.parse(this.body || '{}') });
+        },
+      };
+      chatOfflineHandler(
+        {
+          method: 'POST',
+          url: '/api/chat/clear',
+          headers: { host: '127.0.0.1:3001', authorization: 'Bearer tok-chat-int' },
+          socket: { remoteAddress: '127.0.0.1' },
+        },
+        res,
+      );
+    });
+    assert.equal(clearChatRes.status, 200);
+    assert.equal(clearChatRes.data.ok, true);
+    assert.ok(clearChatRes.data.deletedCount >= 1);
+    assert.equal(fsSync.existsSync(chatResUpload.data.attachments[0].absPath), false);
+    // Pastikan prompt general-purpose menyertakan konten file & instruksi membacanya
+    const gpFilePrompt = chatMod.buildGeneralPurposePrompt({
+      message: 'Hitung total stok semua barang',
+      attachments: chatResUpload.data.attachments,
+      context: { floorLabel: 'Lantai 1 · Inventori', counts: { todo: 0, inProgress: 0, reviewQa: 0, done: 0 }, todoSamples: [], anomalyTotal: 0 },
+    });
+    assert.ok(gpFilePrompt.includes('FILE YANG DIUNGGAH PENGGUNA'));
+    assert.ok(gpFilePrompt.includes('Pipa PVC 2 Inch'));
+    // Uji pembersihan artefak saat hapus task & full reset (cleanupTicketAttachments, clearAllTaskAttachments, removeByTicketIds)
+    const { saveUploadedAttachments, cleanupTicketAttachments, clearAllTaskAttachments } = await import(
+      pathToFileURL(path.join(root, 'server/attachments.mjs')).href
+    );
+    const { createAmoraTaskNotifier } = await import(pathToFileURL(path.join(root, 'server/notifications.mjs')).href);
+    const tmpCleanDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'kantor-ai-clean-'));
+    try {
+      const savedTaskFiles = saveUploadedAttachments(tmpCleanDir, [
+        { name: 'lampiran-a.txt', mimeType: 'text/plain', dataBase64: Buffer.from('isi A').toString('base64') },
+        { name: 'lampiran-shared.txt', mimeType: 'text/plain', dataBase64: Buffer.from('isi Shared').toString('base64') },
+      ]);
+      const cacheA = path.join(tmpCleanDir, 'server', 'attachments', 'cache', 'AMR-901');
+      fsSync.mkdirSync(cacheA, { recursive: true });
+      fsSync.writeFileSync(path.join(cacheA, 'cached.pdf'), 'pdf');
+      const tkA = { id: 'AMR-901', attachments: [savedTaskFiles[0], savedTaskFiles[1]] };
+      const tkB = { id: 'AMR-902', attachments: [savedTaskFiles[1]] };
+      cleanupTicketAttachments(tmpCleanDir, tkA, [tkB]);
+      assert.equal(fsSync.existsSync(path.join(tmpCleanDir, savedTaskFiles[0].localPath)), false);
+      assert.equal(fsSync.existsSync(cacheA), false);
+      // File yang masih dipakai task lain tidak boleh ikut terhapus saat hapus single task
+      assert.equal(fsSync.existsSync(path.join(tmpCleanDir, savedTaskFiles[1].localPath)), true);
+      // Saat full reset, seluruh sisa file upload & cache terhapus bersih
+      const wiped = clearAllTaskAttachments(tmpCleanDir);
+      assert.ok(wiped.deletedCount >= 1);
+      assert.equal(fsSync.existsSync(path.join(tmpCleanDir, savedTaskFiles[1].localPath)), false);
+      // Uji pembersihan alert notifikasi berdasarkan ticketId yang dihapus
+      const nTest = createAmoraTaskNotifier();
+      nTest.recordNewTasks([
+        { id: 'AMR-901', externalId: '901', appKey: 'inventori', title: 'Task A' },
+        { id: 'AMR-902', externalId: '902', appKey: 'akuntansi', title: 'Task B' },
+      ]);
+      assert.equal(nTest.listRecent().length, 2);
+      nTest.removeByTicketIds(['AMR-901']);
+      assert.equal(nTest.listRecent().length, 1);
+      assert.equal(nTest.listRecent()[0].ticketId, 'AMR-902');
+    } finally {
+      fsSync.rmSync(tmpCleanDir, { recursive: true, force: true });
+    }
     n++;
   } finally {
     mailDb?.close();

@@ -16,7 +16,15 @@ import {
   testAmoraConnection,
   writeBackAmoraComment,
 } from './amora.mjs';
-import { prepareTaskAttachmentsContext, resolveAttachmentsDir, saveUploadedAttachments } from './attachments.mjs';
+import {
+  cleanupTicketAttachments,
+  clearAllTaskAttachments,
+  clearChatAttachments,
+  prepareTaskAttachmentsContext,
+  resolveAttachmentsDir,
+  saveUploadedAttachments,
+} from './attachments.mjs';
+import { processAgentChat } from './chat.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
 import { createTicketExecutor } from './executor.mjs';
 import { createSkillsStore } from './skills.mjs';
@@ -901,6 +909,13 @@ export function createApiHandler(opts = {}) {
         if (!out.deleted) {
           return json(res, 400, { ok: false, error: out.reason || 'Task tidak dapat dihapus.' });
         }
+        if (targetTk) {
+          await purgeDeletedTicketsArtifacts([targetTk], out.state?.tickets || [], {
+            rootDirPath: rootDir,
+            execObj: executor,
+            notifierObj: amoraNotifier,
+          });
+        }
         return json(res, 200, { ok: true, state: out.state });
       }
 
@@ -1620,12 +1635,79 @@ export function createApiHandler(opts = {}) {
         });
       }
 
+      if (req.method === 'POST' && p === '/api/chat') {
+        const body = await readBody(req, 25 * 1024 * 1024);
+        const msg = String(body?.message || '').trim();
+        const files = Array.isArray(body?.files) ? body.files.slice(0, 6) : [];
+        const attachmentsContext = Array.isArray(body?.attachmentsContext) ? body.attachmentsContext.slice(0, 6) : [];
+        if (!msg && files.length === 0 && attachmentsContext.length === 0) {
+          return json(res, 400, { ok: false, error: 'Pesan atau lampiran file tidak boleh kosong.' });
+        }
+        if (msg.length > 4000) return json(res, 400, { ok: false, error: 'Pesan terlalu panjang (maks. 4000 karakter).' });
+        const history = Array.isArray(body?.history) ? body.history.slice(-12) : [];
+        const activeFloor = body?.activeFloor === 2 ? 2 : body?.activeFloor === 'all' ? 'all' : 1;
+        const systemPrompt = typeof body?.systemPrompt === 'string' ? body.systemPrompt.slice(0, 1500) : '';
+        const temperature = body?.temperature;
+        const regenerate = Boolean(body?.regenerate);
+        const variationSeed = body?.variationSeed ?? null;
+        const result = await processAgentChat({
+          message: msg,
+          files,
+          attachmentsContext,
+          history,
+          activeFloor,
+          systemPrompt,
+          temperature,
+          regenerate,
+          variationSeed,
+          rootDir,
+          state: store.get(),
+          aiStore,
+        });
+        return json(res, 200, result);
+      }
+
+      if (req.method === 'GET' && p === '/api/chat/attachments') {
+        const rawFile = String(url.searchParams.get('file') || '').trim();
+        const fileName = path.basename(rawFile);
+        if (!fileName || fileName !== rawFile || rawFile.includes('\0')) {
+          return json(res, 400, { ok: false, error: 'Nama file lampiran chat tidak valid.' });
+        }
+        const chatDir = path.resolve(resolveAttachmentsDir(rootDir), 'chat');
+        const resolved = path.resolve(chatDir, fileName);
+        if (
+          !resolved.startsWith(`${chatDir}${path.sep}`) ||
+          !fs.existsSync(resolved) ||
+          !fs.statSync(resolved).isFile()
+        ) {
+          return json(res, 404, { ok: false, error: 'Lampiran chat tidak ditemukan.' });
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
+        const safeName = fileName.replace(/["\r\n]/g, '_');
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Disposition': `inline; filename="${safeName}"`,
+          'Cache-Control': 'private, max-age=3600',
+          ...SECURITY_HEADERS,
+        });
+        return res.end(fs.readFileSync(resolved));
+      }
+
+      if ((req.method === 'POST' || req.method === 'DELETE') && p === '/api/chat/clear') {
+        const out = clearChatAttachments(rootDir);
+        return json(res, 200, { ok: true, deletedCount: out.deletedCount });
+      }
+
       if (req.method === 'POST' && p === '/api/reset') {
         if (!checkFloorAccess(req, res, auth, 'all').ok) return;
-        const execState = executor.resetExecution?.() ?? executor.getStatus?.() ?? null;
+        const execState = executor.resetExecution?.({ clearLogs: true }) ?? executor.getStatus?.() ?? null;
+        executor.clearAllLogs?.();
         amoraNotifier.clear?.();
+        clearAllTaskAttachments(rootDir);
+        clearChatAttachments(rootDir);
         const uniqueRepos = [...new Set(APP_CATALOG.map((a) => resolveAppRepoPath(a)).filter(Boolean))];
-        await Promise.all(uniqueRepos.map((rp) => cleanupTicketWorktrees(rp).catch(() => undefined)));
+        await Promise.all(uniqueRepos.map((rp) => cleanupTicketWorktrees(rp, null, { force: true }).catch(() => undefined)));
         return json(res, 200, { state: store.reset(), ...(execState ? { execution: execState } : {}) });
       }
 
@@ -1634,6 +1716,27 @@ export function createApiHandler(opts = {}) {
       return json(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
     }
   };
+}
+
+async function purgeDeletedTicketsArtifacts(
+  removedTickets = [],
+  remainingTickets = [],
+  { rootDirPath = rootDir, execObj = defaultExecutor, notifierObj = defaultAmoraNotifier } = {},
+) {
+  const list = (Array.isArray(removedTickets) ? removedTickets : []).filter((t) => t && t.id);
+  if (list.length === 0) return;
+  const ids = list.map((t) => t.id);
+  notifierObj?.removeByTicketIds?.(ids);
+  for (const tk of list) {
+    cleanupTicketAttachments(rootDirPath, tk, remainingTickets);
+    execObj?.clearTicketArtifacts?.(tk.id);
+  }
+  await Promise.allSettled(
+    list.map((tk) => {
+      const rp = resolveAppRepoPath(findApp(tk.appKey));
+      return rp ? cleanupTicketWorktrees(rp, tk.id, { force: true }).catch(() => undefined) : Promise.resolve();
+    }),
+  );
 }
 
 export function createWorkerServer(opts = {}) {
@@ -1973,11 +2076,17 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
       );
       if (deletedExtIds.length > 0 && typeof targetStore.removeTickets === 'function') {
         const deletedSet = new Set(deletedExtIds.map((x) => String(x).trim()));
-        const toRemoveIds = tracked.filter((t) => deletedSet.has(String(t.externalId).trim())).map((t) => t.id);
+        const removedTickets = tracked.filter((t) => deletedSet.has(String(t.externalId).trim()));
+        const toRemoveIds = removedTickets.map((t) => t.id);
         if (toRemoveIds.length > 0) {
-          targetStore.removeTickets(toRemoveIds);
+          const afterRemove = targetStore.removeTickets(toRemoveIds);
           removedIds.push(...toRemoveIds);
-          curTickets = targetStore.get().tickets || [];
+          curTickets = afterRemove?.tickets || targetStore.get().tickets || [];
+          await purgeDeletedTicketsArtifacts(removedTickets, curTickets, {
+            rootDirPath: syncCtx.rootDir || rootDir,
+            execObj: opts.executor ?? defaultExecutor,
+            notifierObj: syncCtx.amoraNotifier ?? defaultAmoraNotifier,
+          });
         }
       }
     }

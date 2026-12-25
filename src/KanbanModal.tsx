@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import AutoNotice from './AutoNotice';
 import CreateTaskModal, { type CreateTaskPayload } from './CreateTaskModal';
 import DiffModal from './DiffModal';
+import { AppIcon, IconLabel } from './Icons';
 import type { AmoraFloorStatus, ExecutionStatus, FloorAccessState } from './SimPanel';
 import {
   KANBAN_COLUMNS,
@@ -149,6 +151,17 @@ export default function KanbanModal({
   const [commentErr, setCommentErr] = useState<string | null>(null);
   const commentThreadRef = useRef<HTMLDivElement | null>(null);
   const commentFileInputRef = useRef<HTMLInputElement | null>(null);
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = commentTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const maxHeight = 120;
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [commentDraft, commentTicketId, open]);
   const [dragTicketId, setDragTicketId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<KanbanColumnId | null>(null);
   const [openColMenu, setOpenColMenu] = useState<KanbanColumnId | null>(null);
@@ -307,8 +320,12 @@ export default function KanbanModal({
         <header className="ko-kanban-head">
           <div className="ko-kanban-title-wrap">
             <div className="ko-kanban-title-row">
-              <h3>🗂️ Kanban Board</h3>
-              <span className="ko-kanban-count">{scopedTickets.length} task</span>
+              <h3>
+                <IconLabel icon="kanban" size={18}>Kanban Board</IconLabel>
+              </h3>
+              <span className="ko-kanban-count" title="Jumlah task berstatus To Do">
+                {grouped.todo.length} task To Do
+              </span>
             </div>
             <small>
               Kelola progres task PDAM &amp; seret kartu antar kolom status
@@ -344,10 +361,15 @@ export default function KanbanModal({
               className="ko-kanban-new-btn"
               onClick={() => setCreateOpen(true)}
             >
-              + Buat Task
+              <span className="ko-btn-ico" aria-hidden="true">
+                <AppIcon name="plus" size={14} />
+              </span>
+              <span>Buat Task</span>
             </button>
             <button type="button" className="ko-kanban-close-btn" onClick={onClose}>
-              <span className="ko-btn-ico" aria-hidden="true">✕</span>
+              <span className="ko-btn-ico" aria-hidden="true">
+                <AppIcon name="close" size={14} />
+              </span>
               <span>Tutup</span>
             </button>
           </div>
@@ -399,7 +421,9 @@ export default function KanbanModal({
                 }
               }}
             >
-              <span>🔑 Kunci Lantai diperlukan untuk pindah/eksekusi:</span>
+              <span>
+                <IconLabel icon="key" size={14}>Kunci Lantai diperlukan untuk pindah/eksekusi:</IconLabel>
+              </span>
               {activeFloor === 'all' && (
                 <select value={kbFloorPick} onChange={(e) => setKbFloorPick(Number(e.target.value) === 2 ? 2 : 1)} aria-label="Pilih lantai untuk dibuka">
                   <option value={1}>Lt. 1</option>
@@ -421,21 +445,31 @@ export default function KanbanModal({
                 autoComplete="current-password"
               />
               <button type="submit" disabled={!onUnlockFloor || kbUnlockBusy || !kbFloorKey.trim()}>
-                {kbUnlockBusy ? '⏳' : `🔓 Buka Lt.${activeFloor === 1 || activeFloor === 2 ? activeFloor : kbFloorPick}`}
+                {kbUnlockBusy ? (
+                  <AppIcon name="loader" size={14} />
+                ) : (
+                  <IconLabel icon="unlock" size={14}>
+                    {`Buka Lt.${activeFloor === 1 || activeFloor === 2 ? activeFloor : kbFloorPick}`}
+                  </IconLabel>
+                )}
               </button>
-              {kbUnlockErr && <small className="ko-floor-auth-err">⚠ {kbUnlockErr}</small>}
+              <AutoNotice variant="error" message={kbUnlockErr} onDone={() => setKbUnlockErr(null)} />
             </form>
           ) : (
             workerOnline &&
             floorAccess?.anyRequired &&
             onLockFloor && (
               <div className="ko-kanban-unlocked-bar">
-                <span>🔓 Akses Lantai Terbuka</span>
+                <span>
+                  <IconLabel icon="unlock" size={14}>Akses Lantai Terbuka</IconLabel>
+                </span>
                 <button
                   type="button"
                   onClick={() => void onLockFloor(activeFloor === 1 || activeFloor === 2 ? activeFloor : 'all')}
                 >
-                  🔒 Kunci {activeFloor === 'all' ? 'Semua' : `Lt.${activeFloor}`}
+                  <IconLabel icon="lock" size={13}>
+                    {`Kunci ${activeFloor === 'all' ? 'Semua' : `Lt.${activeFloor}`}`}
+                  </IconLabel>
                 </button>
               </div>
             )
@@ -478,7 +512,7 @@ export default function KanbanModal({
                       aria-label={`Tambah task ke ${col.title}`}
                       onClick={() => setCreateOpen(true)}
                     >
-                      +
+                      <AppIcon name="plus" size={14} />
                     </button>
                     <button
                       type="button"
@@ -487,7 +521,7 @@ export default function KanbanModal({
                       aria-expanded={openColMenu === col.id}
                       onClick={() => setOpenColMenu((cur) => (cur === col.id ? null : col.id))}
                     >
-                      ⋯
+                      <AppIcon name="menu" size={14} />
                     </button>
                     {openColMenu === col.id && (
                       <div className="ko-kanban-menu">
@@ -501,7 +535,11 @@ export default function KanbanModal({
                             setOpenColMenu(null);
                           }}
                         >
-                          {colSort[col.id] === 'priority' ? '✓ Urut: Urgent dulu' : 'Urutkan: Urgent dulu'}
+                          {colSort[col.id] === 'priority' ? (
+                            <IconLabel icon="check" size={12}>Urut: Urgent dulu</IconLabel>
+                          ) : (
+                            'Urutkan: Urgent dulu'
+                          )}
                         </button>
                         {list[0] && (
                           <button
@@ -567,7 +605,11 @@ export default function KanbanModal({
                               <small>{tk.externalId ? 'Amora' : 'Manual'}</small>
                             </div>
                             <div className="ko-kanban-card-badges">
-                              {isRunning && <span className="ko-kanban-run-pill">⚡ Berjalan</span>}
+                              {isRunning && (
+                                <span className="ko-kanban-run-pill">
+                                  <IconLabel icon="zap" size={11} gap={3}>Berjalan</IconLabel>
+                                </span>
+                              )}
                               {!isRunning && isSelected && <span className="ko-task-active-pill">Dipilih</span>}
                               <div className="ko-kanban-card-menu-wrap" onClick={(e) => e.stopPropagation()}>
                                 <button
@@ -577,7 +619,7 @@ export default function KanbanModal({
                                   aria-expanded={openCardMenu === tk.id}
                                   onClick={() => setOpenCardMenu((cur) => (cur === tk.id ? null : tk.id))}
                                 >
-                                  ⋯
+                                  <AppIcon name="menu" size={14} />
                                 </button>
                                 {openCardMenu === tk.id && (
                                   <div className="ko-kanban-menu">
@@ -609,7 +651,7 @@ export default function KanbanModal({
                                           onDeleteTicket(tk.id);
                                         }}
                                       >
-                                        🗑 Hapus Task
+                                        <IconLabel icon="trash" size={13}>Hapus Task</IconLabel>
                                       </button>
                                     )}
                                   </div>
@@ -632,14 +674,35 @@ export default function KanbanModal({
                               </span>
                             ))}
                             {checkTotal > 0 && (
-                              <span>
-                                ☑ {checkDone}/{checkTotal}
+                              <span className="ko-ico-label compact">
+                                <AppIcon name="check-circle" size={11} />
+                                <span>{checkDone}/{checkTotal}</span>
                               </span>
                             )}
-                            {attCount > 0 && <span>📎 {attCount}</span>}
-                            {(tk.amoraComments?.length ?? 0) > 0 && <span>💬 {tk.amoraComments!.length}</span>}
-                            {tk.deadline && <span>📅 {formatIndoDateInput(tk.deadline)}</span>}
-                            {tk.devBranch && <code>⎇ {tk.devBranch}</code>}
+                            {attCount > 0 && (
+                              <span className="ko-ico-label compact">
+                                <AppIcon name="paperclip" size={11} />
+                                <span>{attCount}</span>
+                              </span>
+                            )}
+                            {(tk.amoraComments?.length ?? 0) > 0 && (
+                              <span className="ko-ico-label compact">
+                                <AppIcon name="message" size={11} />
+                                <span>{tk.amoraComments!.length}</span>
+                              </span>
+                            )}
+                            {tk.deadline && (
+                              <span className="ko-ico-label compact">
+                                <AppIcon name="calendar" size={11} />
+                                <span>{formatIndoDateInput(tk.deadline)}</span>
+                              </span>
+                            )}
+                            {tk.devBranch && (
+                              <code className="ko-ico-label compact">
+                                <AppIcon name="git-branch" size={11} />
+                                <span>{tk.devBranch}</span>
+                              </code>
+                            )}
                             {tk.reworkCount > 0 && <span className="warn">Revisi {tk.reworkCount}x</span>}
                           </div>
 
@@ -656,11 +719,12 @@ export default function KanbanModal({
                               {Boolean(tk.externalId && /^\d+$/.test(String(tk.externalId).trim())) && (
                                 <button
                                   type="button"
-                                  className="ko-kanban-btn-sub"
+                                  className="ko-kanban-btn-sub ko-ico-label compact"
                                   title="Lihat & kirim komentar Amora"
                                   onClick={() => setCommentTicketId(tk.id)}
                                 >
-                                  💬 {(tk.amoraComments?.length ?? 0) > 0 ? tk.amoraComments!.length : 'Komen'}
+                                  <AppIcon name="message" size={12} />
+                                  <span>{(tk.amoraComments?.length ?? 0) > 0 ? tk.amoraComments!.length : 'Komen'}</span>
                                 </button>
                               )}
                               <button
@@ -673,26 +737,28 @@ export default function KanbanModal({
                               {workerOnline && tk.devBranch && tk.stage === 'done' && (
                                 <button
                                   type="button"
-                                  className="ko-kanban-btn-diff"
+                                  className="ko-kanban-btn-diff ko-ico-label compact"
                                   title="Lihat Diff Kode & Push Branch ke Origin"
                                   onClick={() => setDiffTicketId(tk.id)}
                                 >
-                                  🔍 Diff
+                                  <AppIcon name="search" size={12} />
+                                  <span>Diff</span>
                                 </button>
                               )}
                               {isRunning ? (
                                 <button
                                   type="button"
-                                  className="ko-kanban-btn-stop"
+                                  className="ko-kanban-btn-stop ko-ico-label compact"
                                   onClick={onStopExecution}
                                 >
-                                  ⏹ Stop
+                                  <AppIcon name="square" size={11} />
+                                  <span>Stop</span>
                                 </button>
                               ) : (
                                 tk.stage !== 'done' && (
                                   <button
                                     type="button"
-                                    className="ko-kanban-btn-exec"
+                                    className="ko-kanban-btn-exec ko-ico-label compact"
                                     disabled={locked || aiLocked || isPending || Boolean(runningTicketId)}
                                     title={
                                       locked
@@ -703,7 +769,8 @@ export default function KanbanModal({
                                     }
                                     onClick={() => onExecuteTicket(tk.id)}
                                   >
-                                    ▶ Eksekusi
+                                    <AppIcon name="play" size={11} />
+                                    <span>Eksekusi</span>
                                   </button>
                                 )
                               )}
@@ -812,8 +879,9 @@ export default function KanbanModal({
               <header className="ko-create-head">
                 <div className="ko-cmt-head-title">
                   <h3>
-                    💬 Komentar Amora · {ctk.id}
-                    {ctk.externalId ? ` (#${ctk.externalId})` : ''}
+                    <IconLabel icon="message" size={16} gap={8}>
+                      {`Komentar Amora · ${ctk.id}${ctk.externalId ? ` (#${ctk.externalId})` : ''}`}
+                    </IconLabel>
                   </h3>
                   <small title={ctk.title}>
                     Lt.{cApp.floor} · {cApp.nama} — {ctk.title}
@@ -824,7 +892,9 @@ export default function KanbanModal({
                     {floorWriteBack ? 'Write-Back ON' : 'Read-Only'}
                   </span>
                   <button type="button" className="ko-kanban-close-btn" onClick={() => setCommentTicketId(null)}>
-                    <span className="ko-btn-ico" aria-hidden="true">✕</span>
+                    <span className="ko-btn-ico" aria-hidden="true">
+                      <AppIcon name="close" size={14} />
+                    </span>
                     <span>Tutup</span>
                   </button>
                 </div>
@@ -873,7 +943,7 @@ export default function KanbanModal({
                                     const content = (
                                       <>
                                         <span className="ko-cmt-att-name">
-                                          <span aria-hidden="true">📎</span>
+                                          <AppIcon name="paperclip" size={12} />
                                           <span>{att.name}</span>
                                         </span>
                                         {sizeText && <span className="ko-cmt-att-size">{sizeText}</span>}
@@ -916,19 +986,20 @@ export default function KanbanModal({
               </div>
 
               <div className="ko-cmt-composer-shell">
-                {commentErr && <div className="ko-cmt-composer-err">⚠️ {commentErr}</div>}
+                <AutoNotice variant="error" message={commentErr} onDone={() => setCommentErr(null)} />
                 {commentFiles.length > 0 && (
                   <div className="ko-cmt-pending-files">
                     {commentFiles.map((f, idx) => (
                       <span key={`${f.name}-${idx}`} className="ko-cmt-pending-pill">
-                        <span>📎 {f.name}</span>
+                        <AppIcon name="paperclip" size={12} />
+                        <span>{f.name}</span>
                         {f.size ? <small>{formatAttBytes(f.size)}</small> : null}
                         <button
                           type="button"
                           aria-label={`Hapus ${f.name}`}
                           onClick={() => setCommentFiles((prev) => prev.filter((_, i) => i !== idx))}
                         >
-                          ✕
+                          <AppIcon name="close" size={11} />
                         </button>
                       </span>
                     ))}
@@ -946,6 +1017,7 @@ export default function KanbanModal({
                         onChange={handlePickFiles}
                       />
                       <textarea
+                        ref={commentTextareaRef}
                         rows={1}
                         value={commentDraft}
                         onChange={(e) => setCommentDraft(e.target.value)}
@@ -971,9 +1043,7 @@ export default function KanbanModal({
                         disabled={!workerOnline || commentBusy || cLocked}
                         onClick={() => commentFileInputRef.current?.click()}
                       >
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-                        </svg>
+                        <AppIcon name="paperclip" size={16} />
                       </button>
                       <button
                         type="submit"
@@ -982,20 +1052,15 @@ export default function KanbanModal({
                         aria-label="Kirim komentar"
                         disabled={!workerOnline || commentBusy || cLocked || (!commentDraft.trim() && commentFiles.length === 0)}
                       >
-                        {commentBusy ? (
-                          '⏳'
-                        ) : (
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="m22 2-7 20-4-9-9-4Z" />
-                            <path d="M22 2 11 13" />
-                          </svg>
-                        )}
+                        <AppIcon name={commentBusy ? 'loader' : 'send'} size={15} strokeWidth={2.1} />
                       </button>
                     </form>
                     <small className="ko-cmt-composer-hint">
-                      {cLocked
-                        ? `🔒 Akses Lantai ${cApp.floor} terkunci`
-                        : 'Enter kirim · Shift+Enter baris baru · 📎 lampirkan file (maks 6)'}
+                      {cLocked ? (
+                        <IconLabel icon="lock" size={11} gap={4}>{`Akses Lantai ${cApp.floor} terkunci`}</IconLabel>
+                      ) : (
+                        'Enter kirim · Shift+Enter baris baru · Lampirkan file (maks 6)'
+                      )}
                     </small>
                   </>
                 ) : (

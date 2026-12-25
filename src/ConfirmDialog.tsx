@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { AppIcon } from './Icons';
 
 export interface ConfirmOptions {
   title: string;
@@ -85,7 +86,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           <div className={`ko-confirm-modal tone-${current.tone || 'danger'}`} onClick={(e) => e.stopPropagation()}>
             <div className="ko-confirm-head">
               <span className="ko-confirm-icon" aria-hidden="true">
-                {current.tone === 'warn' ? '⚠️' : '🗑️'}
+                <AppIcon name={current.tone === 'warn' ? 'alert' : 'trash'} size={20} />
               </span>
               <div className="ko-confirm-copy">
                 <h3 id="ko-confirm-title">{current.title}</h3>

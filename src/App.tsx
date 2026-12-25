@@ -4,6 +4,7 @@ import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
 import { resolveActorThinkLabel } from './actorExpressions';
+import AiChatWidget, { type AgentChatAction } from './AiChatWidget';
 import AiSettingCard, { type AiAutoSwapConfig, type AiModelOption, type AiSettingsState } from './AiSettingCard';
 import { AmoraBellControl, AmoraTaskToastStack } from './AmoraTaskAlerts';
 import {
@@ -24,6 +25,7 @@ import AuthGate, { type AuthSessionState } from './AuthGate';
 import AutoNotice from './AutoNotice';
 import { ConfirmProvider, useConfirm } from './ConfirmDialog';
 import type { CreateTaskPayload } from './CreateTaskModal';
+import { AppIcon, IconLabel, type AppIconName } from './Icons';
 import KanbanModal from './KanbanModal';
 import SimPanel, {
   type ConnectionTestResult,
@@ -53,6 +55,7 @@ import {
   parseReportSections,
   roleKeyForApp,
   simulationBoard,
+  ticketKanbanColumn,
   type ActorDeskPhase,
   type AnomalyRoomTarget,
   type TaskChecklistItem,
@@ -89,9 +92,16 @@ function AppContent() {
     }
     return gayaAwal(new URLSearchParams(location.search).get('gaya'), simpanan, GAYA);
   });
+  useEffect(() => {
+    document.body.dataset.gaya = gaya;
+    return () => {
+      delete document.body.dataset.gaya;
+    };
+  }, [gaya]);
   const [pilihBuka, setPilihBuka] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [settingTabReq, setSettingTabReq] = useState<{ tab: 'ai' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null>(null);
   const [kanbanOpen, setKanbanOpen] = useState(false);
   const [createModalReq, setCreateModalReq] = useState<number | null>(null);
   const [anomaliOpen, setAnomaliOpen] = useState(false);
@@ -126,30 +136,8 @@ function AppContent() {
   desktopEnabledRef.current = desktopNotifEnabled;
 
   useEffect(() => {
-    if (amoraToasts.length === 0) return;
-    const id = window.setTimeout(() => {
-      setAmoraToasts((prev) => prev.slice(0, -1));
-    }, 9000);
-    return () => window.clearTimeout(id);
-  }, [amoraToasts]);
-
-  useEffect(() => {
-    if (!aiNotice) return;
-    const id = window.setTimeout(() => setAiNotice(null), 5200);
-    return () => window.clearTimeout(id);
-  }, [aiNotice]);
-
-  useEffect(() => {
-    if (!skillsNotice) return;
-    const id = window.setTimeout(() => setSkillsNotice(null), 5200);
-    return () => window.clearTimeout(id);
-  }, [skillsNotice]);
-
-  useEffect(() => {
-    if (!syncNotice) return;
-    const id = window.setTimeout(() => setSyncNotice(null), 5500);
-    return () => window.clearTimeout(id);
-  }, [syncNotice]);
+    // Timer & hover-pause dikelola global oleh ToastProvider
+  }, []);
   const [auditBusy, setAuditBusy] = useState(false);
   const [anomAlertPop, setAnomAlertPop] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
@@ -682,6 +670,8 @@ function AppContent() {
       callWorker('/api/tickets/delete', { ticketId })
         .then((d) => {
           if (d?.state) setSim(d.state);
+          setAmoraAlerts((prev) => prev.filter((a) => a.ticketId !== ticketId));
+          setAmoraToasts((prev) => prev.filter((t) => t.ticketId !== ticketId));
           setSyncNotice(d?.ok ? `Task ${ticketId} berhasil dihapus.` : d?.error || 'Gagal menghapus task.');
         })
         .catch(() => setSyncNotice('Gagal menghapus task.'));
@@ -689,6 +679,8 @@ function AppContent() {
       const res = deleteManualTicket(sim, ticketId, hm(now));
       if (res.deleted) {
         setSim(res.state);
+        setAmoraAlerts((prev) => prev.filter((a) => a.ticketId !== ticketId));
+        setAmoraToasts((prev) => prev.filter((t) => t.ticketId !== ticketId));
         setSyncNotice(`Task ${ticketId} berhasil dihapus.`);
       } else if (res.reason) {
         setSyncNotice(res.reason);
@@ -784,10 +776,58 @@ function AppContent() {
     );
   }
 
+  const handleChatActions = (actions: AgentChatAction[]) => {
+    for (const act of actions) {
+      if (act.type === 'switch_floor' && act.floor) {
+        setFloorView(act.floor);
+        if (roomFocus && act.floor !== 'all' && roomFocus.floor !== act.floor) setRoomFocus(null);
+      } else if (act.type === 'open_kanban') {
+        setKanbanOpen(true);
+        setSimOpen(false);
+        setAiOpen(false);
+      } else if (act.type === 'open_create_task') {
+        setKanbanOpen(true);
+        setSimOpen(false);
+        setAiOpen(false);
+        setCreateModalReq(Date.now());
+      } else if (act.type === 'open_setting') {
+        if (act.tab) setSettingTabReq({ tab: act.tab, seq: Date.now() });
+        setAiOpen(true);
+        setSimOpen(false);
+        setKanbanOpen(false);
+      } else if (act.type === 'open_maintenance') {
+        setSimOpen(true);
+        setAiOpen(false);
+        setKanbanOpen(false);
+      } else if (act.type === 'focus_anomaly') {
+        const targetApp = act.floor === 2 ? 'akuntansi' : act.floor === 1 ? 'inventori' : floorView === 2 ? 'akuntansi' : 'inventori';
+        const target = getAnomalyRoomTarget('PDAM Tirta Sukapura', targetApp);
+        if (target) {
+          setFloorView(target.floor);
+          setRoomFocus(target);
+          setAnomaliOpen(true);
+        }
+      } else if (act.type === 'trigger_anomaly') {
+        void handleAuditAnomali(act.appKey);
+      } else if (act.type === 'select_ticket' && act.ticketId) {
+        const found = sim.tickets.find((tk) => tk.id === act.ticketId);
+        selectTicketDirect(act.ticketId, found ? findApp(found.appKey).floor : undefined);
+        setSimOpen(true);
+        setKanbanOpen(false);
+        setAiOpen(false);
+      } else if (act.type === 'switch_gaya' && act.gayaId) {
+        gantiGaya(act.gayaId as GayaId);
+      }
+    }
+  };
+
   if (authSession.authRequired && !authSession.authenticated) {
     return (
       <div className="ko" data-night={night || !!g.malam || undefined} data-gaya={gaya}>
         <AuthGate usernameRequired={authSession.usernameRequired} onAuthenticated={(next) => setAuthSession(next)} />
+        <div className="ko-bottom-right" style={{ zIndex: 20 }}>
+          <AiChatWidget activeFloor={floorView} authenticated={false} />
+        </div>
       </div>
     );
   }
@@ -909,11 +949,11 @@ function AppContent() {
 
       {!p.lapse && !p.rec && roomFocus && (
         <div className="ko-focus-pill">
-          <span>
-            📍 Fokus Ruangan: <b>{roomFocus.roomLabel}</b>
-          </span>
+          <IconLabel icon="map-pin" size={13}>
+            <>Fokus Ruangan: <b>{roomFocus.roomLabel}</b></>
+          </IconLabel>
           <button type="button" onClick={() => setRoomFocus(null)}>
-            ↺ Lihat Seluruh Kantor
+            <IconLabel icon="rotate-ccw" size={13}>Lihat Seluruh Kantor</IconLabel>
           </button>
         </div>
       )}
@@ -1009,7 +1049,12 @@ function AppContent() {
                 <span className="ko-anomali-dot" />
                 <h2>Temuan Anomali</h2>
                 <span className="ko-anomali-total">
-                  {floorScopeShort} · {isCleanAudit ? '✓ Aman · 0 kasus' : `${anomalyTotal} kasus`}
+                  {floorScopeShort} ·{' '}
+                  {isCleanAudit ? (
+                    <IconLabel icon="check" size={12} gap={3}>Aman · 0 kasus</IconLabel>
+                  ) : (
+                    `${anomalyTotal} kasus`
+                  )}
                   {scopedAnomalies.length > 1 ? ` · ${scopedAnomalies.length} cek` : ''}
                 </span>
               </div>
@@ -1075,7 +1120,11 @@ function AppContent() {
                               </b>
                               {route ? (
                                 <span className={`ko-anomali-route-pill${isFocused ? ' is-on' : ''}`}>
-                                  {isFocused ? '✓ Fokus 3D' : '📍 Sorot 3D'}
+                                  {isFocused ? (
+                                    <IconLabel icon="check" size={11} gap={3}>Fokus 3D</IconLabel>
+                                  ) : (
+                                    <IconLabel icon="map-pin" size={11} gap={3}>Sorot 3D</IconLabel>
+                                  )}
                                 </span>
                               ) : (
                                 <span className="ko-anomali-route-pill muted">Info</span>
@@ -1108,13 +1157,15 @@ function AppContent() {
                         disabled={auditBusy || aiLockedNow}
                         onClick={() => handleAuditAnomali()}
                       >
-                        {aiLockedNow
-                          ? '🔒 Login Akun Dulu'
-                          : floorKeyLockedForView
-                            ? '🔑 Buka Key Lantai Dulu'
-                            : auditBusy
-                              ? '⏳ Memeriksa...'
-                              : '↻ Audit Ulang Sekarang'}
+                        {aiLockedNow ? (
+                          <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                        ) : floorKeyLockedForView ? (
+                          <IconLabel icon="key" size={13}>Buka Key Lantai Dulu</IconLabel>
+                        ) : auditBusy ? (
+                          <IconLabel icon="loader" size={13}>Memeriksa...</IconLabel>
+                        ) : (
+                          <IconLabel icon="refresh" size={13}>Audit Ulang Sekarang</IconLabel>
+                        )}
                       </button>
                     </div>
                   </>
@@ -1124,20 +1175,26 @@ function AppContent() {
                       Belum ada laporan audit untuk <b>{floorApp ? `${floorApp.nama} (Lt. ${floorApp.floor})` : 'PDAM Tirta Sukapura'}</b>. Pengecekan otomatis berjalan setiap pukul <b>09:00 WIB</b>.
                     </p>
                     {aiLockedNow && (
-                      <p className="ko-anomali-note">🔒 Login akun Antigravity di menu Setting untuk menjalankan cek anomali.</p>
+                      <p className="ko-anomali-note">
+                        <IconLabel icon="lock" size={13}>Login akun Antigravity di menu Setting untuk menjalankan cek anomali.</IconLabel>
+                      </p>
                     )}
                     {floorKeyLockedForView && !aiLockedNow && (
-                      <p className="ko-anomali-note">🔑 Akses lantai terkunci. Klik tombol di bawah atau buka panel Maintenance PDAM untuk memasukkan Key.</p>
+                      <p className="ko-anomali-note">
+                        <IconLabel icon="key" size={13}>Akses lantai terkunci. Klik tombol di bawah atau buka panel Maintenance PDAM untuk memasukkan Key.</IconLabel>
+                      </p>
                     )}
                     <AutoNotice as="p" className="ko-anomali-note" durationMs={5000} message={syncNotice} onDone={() => setSyncNotice(null)} />
                     <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
-                      {aiLockedNow
-                        ? '🔒 Login Akun Dulu'
-                        : floorKeyLockedForView
-                          ? '🔑 Buka Key Lantai Dulu'
-                          : auditBusy
-                            ? '⏳ Memeriksa database...'
-                            : '🔍 Cek Anomali Sekarang'}
+                      {aiLockedNow ? (
+                        <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                      ) : floorKeyLockedForView ? (
+                        <IconLabel icon="key" size={13}>Buka Key Lantai Dulu</IconLabel>
+                      ) : auditBusy ? (
+                        <IconLabel icon="loader" size={13}>Memeriksa database...</IconLabel>
+                      ) : (
+                        <IconLabel icon="search" size={13}>Cek Anomali Sekarang</IconLabel>
+                      )}
                     </button>
                   </div>
                 )}
@@ -1166,7 +1223,7 @@ function AppContent() {
               }}
               title="Buka tampilan Kanban Board 4 kolom (To Do, In Progress, Review / QA, Done)"
             >
-              🗂️ Kanban
+              <IconLabel icon="kanban" size={13}>Kanban</IconLabel>
             </button>
             <button
               type="button"
@@ -1242,7 +1299,12 @@ function AppContent() {
                           <div className="ko-task-meta">
                             <span className="ko-task-meta-left">
                               <span>{tk.appName}</span>
-                              {tk.devBranch && <code className="ko-task-branch">⎇ {tk.devBranch}</code>}
+                              {tk.devBranch && (
+                                <code className="ko-task-branch ko-ico-label compact">
+                                  <AppIcon name="git-branch" size={11} />
+                                  <span>{tk.devBranch}</span>
+                                </code>
+                              )}
                               {tk.requiresDbWrite && !tk.dbAdjustedByUser && <span className="ko-task-db-flag">DB Manual</span>}
                             </span>
                             <span className="ko-task-stage">
@@ -1269,7 +1331,7 @@ function AppContent() {
             })()
           ) : (
             <ul>
-              <li>Belum ada task untuk {floorScopeShort}. Klik <b>🗂️ Kanban</b> untuk membuat task atau hubungkan Amora di <b>⚙️ Setting → Koneksi</b>.</li>
+              <li>Belum ada task untuk {floorScopeShort}. Klik <b>Kanban</b> untuk membuat task atau hubungkan Amora di <b>Setting → Koneksi</b>.</li>
             </ul>
           )
         ) : board.items.length > 0 ? (
@@ -1282,7 +1344,7 @@ function AppContent() {
           </ul>
         ) : (
           <ul>
-            <li>Semua agen sedang santai. Buka <b>🗂️ Kanban</b> atau <b>Maintenance PDAM</b> untuk memulai task.</li>
+            <li>Semua agen sedang santai. Buka <b>Kanban</b> atau <b>Maintenance PDAM</b> untuk memulai task.</li>
           </ul>
         )}
         {board.metrics.length > 0 && (
@@ -1302,6 +1364,7 @@ function AppContent() {
       {!p.rec && (() => {
         const scopedTickets = floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView);
         const openCount = scopedTickets.filter((tk) => tk.stage !== 'done').length;
+        const todoKanbanCount = scopedTickets.filter((tk) => ticketKanbanColumn(tk, executingTicketId) === 'todo').length;
         const hasWork = openCount > 0 || scopedAnomalies.some((a) => a.count > 0);
         const curTicket = sim.activeTicketId ? (scopedTickets.find((tk) => tk.id === sim.activeTicketId) ?? null) : null;
         const curModelObj = aiModels.find((m) => m.id === aiSettings?.model);
@@ -1359,12 +1422,15 @@ function AppContent() {
                   }
                 }}
               >
-                <span className="ko-pill-lbl">🗂️ Kanban</span>
+                <span className="ko-pill-lbl">
+                  <AppIcon name="kanban" size={15} />
+                  <span>Kanban</span>
+                </span>
                 <span className="ko-pill-meta">
                   {unreadCount > 0
                     ? `+${unreadCount} baru`
                     : simBoard
-                      ? `${simBoard.tickets.length} task`
+                      ? `${todoKanbanCount} To Do`
                       : 'Board'}
                 </span>
               </button>
@@ -1402,7 +1468,10 @@ function AppContent() {
                   }
                 }}
               >
-                <span className="ko-pill-lbl">⚙️ Setting</span>
+                <span className="ko-pill-lbl">
+                  <AppIcon name="settings" size={15} />
+                  <span>Setting</span>
+                </span>
                 <span className="ko-pill-meta">
                   {aiLockedNow ? 'Belum Login' : `${shortModel} · ${pillQuota} · ${usedTok.toLocaleString('id-ID')} token`}
                 </span>
@@ -1481,10 +1550,20 @@ function AppContent() {
                     .then((d) => {
                       if (d?.state) setSim(d.state);
                       setExecution(d?.execution ?? null);
+                      setAmoraAlerts([]);
+                      setAmoraToasts([]);
+                      setReadAlertKeys(new Set());
+                      saveReadAlertKeys(new Set());
+                      window.dispatchEvent(new CustomEvent('kantor-ai-chat-clear'));
                     })
                     .catch(() => undefined);
                 } else {
                   setSim(createInitialSimState());
+                  setAmoraAlerts([]);
+                  setAmoraToasts([]);
+                  setReadAlertKeys(new Set());
+                  saveReadAlertKeys(new Set());
+                  window.dispatchEvent(new CustomEvent('kantor-ai-chat-clear'));
                 }
               }}
             />
@@ -1684,6 +1763,7 @@ function AppContent() {
         <AiSettingCard
           open={aiOpen}
           onClose={() => setAiOpen(false)}
+          requestedTab={settingTabReq}
           ai={aiSettings}
           models={aiModels}
           liveTicketId={execution?.status === 'running' ? execution.runningTicketId : null}
@@ -1969,6 +2049,10 @@ function AppContent() {
         />
       )}
 
+      <AutoNotice message={aiNotice} durationMs={3800} onDone={() => setAiNotice(null)} />
+      <AutoNotice message={skillsNotice} durationMs={3800} onDone={() => setSkillsNotice(null)} />
+      <AutoNotice message={syncNotice} durationMs={3800} onDone={() => setSyncNotice(null)} />
+
       {!p.lapse && !p.rec && (
         <AmoraTaskToastStack
           toasts={amoraToasts}
@@ -1991,7 +2075,7 @@ function AppContent() {
         />
       )}
 
-      {!p.rec && (TAMPIL_PEMILIH_GAYA || (authSession.authRequired && authSession.authenticated)) && (
+      {!p.rec && (
         <div className="ko-bottom-right">
           {TAMPIL_PEMILIH_GAYA && (
             <nav className="ko-gaya" aria-label="Gaya 3D">
@@ -2008,10 +2092,23 @@ function AppContent() {
                 </ul>
               )}
               <button type="button" className="ko-gaya-btn" aria-expanded={pilihBuka} onClick={() => setPilihBuka((b) => !b)}>
-                Gaya: {g.nama}
+                <AppIcon name="palette" size={15} />
+                <span>Gaya: {g.nama}</span>
               </button>
             </nav>
           )}
+          <AiChatWidget
+            activeFloor={floorView}
+            authenticated
+            localContext={{
+              todoCount: (floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView)).filter(
+                (tk) => ticketKanbanColumn(tk, executingTicketId) === 'todo',
+              ).length,
+              anomalyTotal: scopedAnomalies.reduce((n, a) => n + a.count, 0),
+              floorLabel: floorScopeShort,
+            }}
+            onExecuteActions={handleChatActions}
+          />
           {authSession.authRequired && authSession.authenticated && (
             <button
               type="button"
@@ -2019,7 +2116,8 @@ function AppContent() {
               onClick={handleAuthLogout}
               title={`Keluar & kunci dashboard (${authSession.username || 'operator'})`}
             >
-              🔒 Kunci
+              <AppIcon name="lock" size={15} />
+              <span>Kunci</span>
             </button>
           )}
         </div>
@@ -2287,13 +2385,19 @@ function AppContent() {
                 </div>
               )}
 
-              {liveOpen.urgent.length > 0 && <p className="ko-sheet-urgent">⚠ {liveOpen.urgent.join(' · ')}</p>}
+              {liveOpen.urgent.length > 0 && (
+                <p className="ko-sheet-urgent">
+                  <IconLabel icon="alert" size={14}>{liveOpen.urgent.join(' · ')}</IconLabel>
+                </p>
+              )}
               {liveOpen.waiting.length > 0 && (
                 <div className="ko-sheet-wait">
                   <small>Menunggu tindak lanjut:</small>
                   <ul>
                     {liveOpen.waiting.map((w, i) => (
-                      <li key={i}>⏳ {w}</li>
+                      <li key={i}>
+                        <IconLabel icon="clock" size={13}>{w}</IconLabel>
+                      </li>
                     ))}
                   </ul>
                 </div>
@@ -2342,33 +2446,35 @@ function Tag({
     phase,
     tickSec,
   });
-  const idleEmoji =
+  const idleSpotIcon: AppIconName | null =
     idle === 'kopi' || idle === 'pantry'
-      ? '☕'
+      ? 'coffee'
       : idle === 'papan'
-        ? '📌'
+        ? 'pin'
         : idle === 'sofa' || idle === 'lounge'
-          ? '💬'
+          ? 'message'
           : idle === 'ibadah'
-            ? '🕌'
+            ? 'building'
             : idle === 'rooftop'
-              ? '🌿'
+              ? 'leaf'
               : idle === 'server'
-                ? '🖥️'
+                ? 'server'
                 : idle === 'arsip'
-                  ? '🗂️'
+                  ? 'folder'
                   : idle === 'rapat'
-                    ? '👥'
+                    ? 'users'
                     : null;
-  const thinkText = workExpr?.text ?? idleEmoji;
+  const thinkIcon = workExpr?.icon ?? idleSpotIcon;
+  const thinkText = workExpr?.label ?? null;
   const thinkMood = workExpr?.mood ?? 'idle';
   return (
     <div className="ko-tag" ref={refFn} data-act={a} style={{ ['--agent' as string]: d.desk.color }}>
       <div className="ko-tag-in">
         {!quiet && d.bubble && spot && a !== 'pulang' && <p className="ko-bubble">{d.bubble}</p>}
-        {!quiet && thinkText && !(d.bubble && spot) && (
+        {!quiet && (thinkIcon || thinkText) && !(d.bubble && spot) && (
           <span className="ko-think" data-mood={thinkMood}>
-            {thinkText}
+            {thinkIcon && <AppIcon name={thinkIcon} size={11} />}
+            {thinkText && <span>{thinkText}</span>}
           </span>
         )}
         <div className="ko-tag-row">
@@ -2382,7 +2488,11 @@ function Tag({
               !
             </button>
           )}
-          {!quiet && d.urgent.length > 0 && <span className="ko-urgent">⚠</span>}
+          {!quiet && d.urgent.length > 0 && (
+            <span className="ko-urgent" title={d.urgent.join(' · ')}>
+              <AppIcon name="alert" size={11} />
+            </span>
+          )}
         </div>
       </div>
     </div>

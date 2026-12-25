@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { AppIcon, IconLabel } from './Icons';
+import { useToast } from './ToastContext';
 import {
   getAmoraAlertKey,
   getDesktopPermissionState,
@@ -103,7 +105,10 @@ export function AmoraBellControl({
           }
         }}
       >
-        <span className="ko-pill-lbl">{soundEnabled ? '🔔' : '🔕'} Notifikasi</span>
+        <span className="ko-pill-lbl">
+          <AppIcon name={soundEnabled ? 'bell' : 'bell-off'} size={15} />
+          <span>Notifikasi</span>
+        </span>
         <span className="ko-pill-meta">
           {unreadCount > 0
             ? `${unreadCount} baru`
@@ -121,30 +126,32 @@ export function AmoraBellControl({
               <small>Sinkron task baru otomatis tiap 5 detik · Klik item untuk lihat detail task.</small>
             </div>
             <button type="button" className="ko-notif-close" onClick={() => setMenuOpen(false)} aria-label="Tutup">
-              ✕
+              <AppIcon name="close" size={14} />
             </button>
           </div>
 
           <div className="ko-notif-prefs">
             <label className="ko-notif-chk">
               <input type="checkbox" checked={soundEnabled} onChange={(e) => onToggleSound(e.target.checked)} />
-              <span>🔊 Suara Ping Task Baru</span>
+              <IconLabel icon="volume" size={14}>Suara Ping Task Baru</IconLabel>
             </label>
 
             {perm === 'granted' ? (
               <label className="ko-notif-chk">
                 <input type="checkbox" checked={desktopEnabled} onChange={(e) => onToggleDesktop(e.target.checked)} />
-                <span>🖥 Notifikasi Browser Desktop</span>
+                <IconLabel icon="monitor" size={14}>Notifikasi Browser Desktop</IconLabel>
               </label>
             ) : perm === 'default' ? (
               <div className="ko-notif-perm-row">
-                <span>🖥 Notifikasi Browser belum aktif</span>
+                <IconLabel icon="monitor" size={14}>Notifikasi Browser belum aktif</IconLabel>
                 <button type="button" className="ko-sim-primary" onClick={() => void handleEnableDesktop()}>
                   Aktifkan
                 </button>
               </div>
             ) : perm === 'denied' ? (
-              <small className="ko-notif-perm-warn">⚠ Izin notifikasi browser diblokir di pengaturan browser.</small>
+              <small className="ko-notif-perm-warn">
+                <IconLabel icon="alert" size={13}>Izin notifikasi browser diblokir di pengaturan browser.</IconLabel>
+              </small>
             ) : null}
 
             <div className="ko-notif-menu-acts">
@@ -157,7 +164,7 @@ export function AmoraBellControl({
                   onOpenKanban();
                 }}
               >
-                <span aria-hidden="true">🗂️</span>
+                <AppIcon name="kanban" size={14} />
                 <span>Buka Kanban</span>
               </button>
             </div>
@@ -192,7 +199,7 @@ export function AmoraBellControl({
                     : 'Semua notifikasi sudah dibaca'
                 }
               >
-                <span aria-hidden="true">✓</span>
+                <AppIcon name="check" size={14} />
                 <span>Tandai dibaca</span>
               </button>
               <button
@@ -206,7 +213,7 @@ export function AmoraBellControl({
                     : 'Tidak ada notifikasi untuk dibersihkan'
                 }
               >
-                <span aria-hidden="true">🗑</span>
+                <AppIcon name="trash" size={14} />
                 <span>Clear</span>
               </button>
             </div>
@@ -231,7 +238,7 @@ export function AmoraBellControl({
                             <b>{a.ticketId || (a.externalId ? `#${a.externalId}` : 'AMORA')}</b>
                             <span className={`ko-task-kind ${a.kind}`}>{KIND_BADGE[a.kind] || 'TASK'}</span>
                             <span className={`ko-notif-state-pill ${isRead ? 'read' : 'unread'}`}>
-                              {isRead ? '✓ Dibaca' : 'Belum dibaca'}
+                              {isRead ? <IconLabel icon="check" size={11} gap={3}>Dibaca</IconLabel> : 'Belum dibaca'}
                             </span>
                             <time>{formatJakartaTime(new Date(a.at))} WIB</time>
                           </div>
@@ -248,7 +255,7 @@ export function AmoraBellControl({
                               onMarkOneRead(a);
                             }}
                           >
-                            ✓
+                            <AppIcon name="check" size={13} />
                           </button>
                         )}
                       </div>
@@ -284,72 +291,98 @@ export function AmoraTaskToastStack({
   onOpenKanban: () => void;
 }) {
   const [perm, setPerm] = useState<DesktopPermissionState>(getDesktopPermissionState);
-  if (toasts.length === 0) return null;
+  const toastCtx = useToast();
+  const prevIdsRef = useRef<string[]>([]);
+  const handlersRef = useRef({ onEnableDesktop, onDismissToast, onSelectTask, onOpenKanban });
+  handlersRef.current = { onEnableDesktop, onDismissToast, onSelectTask, onOpenKanban };
 
-  return (
-    <div className="ko-amora-toast-stack" aria-live="polite" aria-label="Notifikasi Task Baru Amora">
-      {toasts.slice(0, 3).map((a) => (
-        <div key={a.alertId} className="ko-amora-toast">
-          <div className="ko-amora-toast-head">
-            <div className="ko-amora-toast-title">
-              <span className="ko-amora-toast-ico" aria-hidden="true">📥</span>
-              <b>Task Baru dari Amora</b>
-              <span className={`ko-task-kind ${a.kind}`}>{KIND_BADGE[a.kind] || 'TASK'}</span>
+  useEffect(() => {
+    if (!toastCtx) return;
+    const visible = toasts.slice(0, 3);
+    const nextIds = visible.map((a) => `amora-${a.alertId}`);
+    for (const oldId of prevIdsRef.current) {
+      if (!nextIds.includes(oldId)) {
+        toastCtx.dismissToast(oldId);
+      }
+    }
+    prevIdsRef.current = nextIds;
+
+    for (const a of visible) {
+      const variant = a.kind === 'error' ? 'error' : a.kind === 'bug' ? 'warning' : 'info';
+      toastCtx.upsertToast(`amora-${a.alertId}`, {
+        message: `${a.ticketId || (a.externalId ? `#${a.externalId}` : 'AMORA')}: ${a.title}`,
+        variant,
+        durationMs: 4000,
+        onDismiss: () => handlersRef.current.onDismissToast(a.alertId),
+        content: (
+          <div className="ko-toast-rich">
+            <div className="ko-toast-rich-head">
+              <span className="ko-toast-rich-title">
+                <AppIcon name="inbox" size={15} />
+                <strong>Task Baru dari Amora</strong>
+                <span className="ko-toast-kind-pill">{KIND_BADGE[a.kind] || 'TASK'}</span>
+              </span>
             </div>
-            <button
-              type="button"
-              className="ko-amora-toast-close"
-              onClick={() => onDismissToast(a.alertId)}
-              aria-label="Tutup notifikasi"
-            >
-              ✕
-            </button>
-          </div>
-          <div className="ko-amora-toast-meta">
-            <b>{a.ticketId || (a.externalId ? `#${a.externalId}` : 'AMORA')}</b>
-            <span>·</span>
-            <span>Lt.{a.floor} · {a.appName}</span>
-            <span>·</span>
-            <time>{formatJakartaTime(new Date(a.at))} WIB</time>
-            {soundEnabled && <span title="Suara ping aktif">🔊</span>}
-          </div>
-          <p className="ko-amora-toast-body">{a.title}</p>
-          <div className="ko-amora-toast-acts">
-            <button
-              type="button"
-              className="ko-sim-primary"
-              onClick={() => {
-                onDismissToast(a.alertId);
-                onSelectTask(a);
-              }}
-            >
-              👁 Lihat Task
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onDismissToast(a.alertId);
-                onOpenKanban();
-              }}
-            >
-              🗂️ Kanban
-            </button>
-            {perm === 'default' && desktopEnabled && (
+            <div className="ko-toast-rich-meta">
+              <strong>{a.ticketId || (a.externalId ? `#${a.externalId}` : 'AMORA')}</strong>
+              <span>·</span>
+              <span>Lt.{a.floor} · {a.appName}</span>
+              <span>·</span>
+              <time>{formatJakartaTime(new Date(a.at))} WIB</time>
+              {soundEnabled && <AppIcon name="volume" size={13} />}
+            </div>
+            <div className="ko-toast-text">{a.title}</div>
+            <div className="ko-toast-actions">
               <button
                 type="button"
-                className="ko-toast-desk-btn"
-                onClick={async () => {
-                  const res = await requestDesktopNotificationPermission();
-                  setPerm(res);
-                  onEnableDesktop(res);
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current.onDismissToast(a.alertId);
+                  handlersRef.current.onSelectTask(a);
                 }}
               >
-                🔔 Notif Desktop
+                <AppIcon name="eye" size={13} />
+                <span>Lihat Task</span>
               </button>
-            )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current.onDismissToast(a.alertId);
+                  handlersRef.current.onOpenKanban();
+                }}
+              >
+                <AppIcon name="kanban" size={13} />
+                <span>Kanban</span>
+              </button>
+              {perm === 'default' && desktopEnabled && (
+                <button
+                  type="button"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    const res = await requestDesktopNotificationPermission();
+                    setPerm(res);
+                    handlersRef.current.onEnableDesktop(res);
+                  }}
+                >
+                  <AppIcon name="bell" size={13} />
+                  <span>Notif Desktop</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
-    </div>
-  );
+        ),
+      });
+    }
+  }, [toastCtx, toasts, perm, desktopEnabled, soundEnabled]);
+
+  useEffect(() => {
+    if (!toastCtx) return;
+    return () => {
+      for (const id of prevIdsRef.current) toastCtx.dismissToast(id);
+      prevIdsRef.current = [];
+    };
+  }, [toastCtx]);
+
+  return null;
 }
