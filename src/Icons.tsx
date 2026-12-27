@@ -26,6 +26,7 @@ export type AppIconName =
   | 'eye-off'
   | 'file'
   | 'folder'
+  | 'gamepad'
   | 'git-branch'
   | 'globe'
   | 'inbox'
@@ -327,6 +328,16 @@ function renderPaths(name: AppIconName): ReactNode {
     case 'folder':
       return (
         <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+      );
+    case 'gamepad':
+      return (
+        <>
+          <line x1="6" x2="10" y1="12" y2="12" />
+          <line x1="8" x2="8" y1="10" y2="14" />
+          <line x1="15" x2="15.01" y1="13" y2="13" />
+          <line x1="18" x2="18.01" y1="11" y2="11" />
+          <rect width="20" height="12" x="2" y="6" rx="2" />
+        </>
       );
     case 'git-branch':
       return (

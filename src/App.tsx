@@ -3,7 +3,8 @@ import { flushSync } from 'react-dom';
 import { GAYA, KAMERA_SUTRADARA, KAMERA_ZOOM, KANTOR, TAMPIL_PEMILIH_GAYA } from './config';
 import { DAFTAR_GAYA, KUNCI_SIMPAN, cariGaya, gayaAwal, type GayaId } from './gaya/daftar';
 import { IDLE_LABEL, idleAt, isNight, lapseAt, missionBoard, officeDesks, params as readParams, type DeskState, type IdleSpot } from './office';
-import { resolveActorThinkLabel } from './actorExpressions';
+import { resolveActorThinkLabel, resolveLiveReactionBadge, type ActorLiveReaction } from './actorExpressions';
+import type { CeoSeatSpot } from './ceoWalk';
 import AiChatWidget, { type AgentChatAction } from './AiChatWidget';
 import AiSettingCard, { type AiAutoSwapConfig, type AiModelOption, type AiSettingsState } from './AiSettingCard';
 import { AmoraBellControl, AmoraTaskToastStack } from './AmoraTaskAlerts';
@@ -24,9 +25,11 @@ import {
 import AuthGate, { type AuthSessionState } from './AuthGate';
 import AutoNotice from './AutoNotice';
 import { ConfirmProvider, useConfirm } from './ConfirmDialog';
+import HarvestMoonDialog from './HarvestMoonDialog';
 import type { CreateTaskPayload } from './CreateTaskModal';
 import { AppIcon, IconLabel, type AppIconName } from './Icons';
 import KanbanModal from './KanbanModal';
+import { evaluateInitialSetup } from './setupChecklist';
 import SimPanel, {
   type ConnectionTestResult,
   type ExecutionStatus,
@@ -34,6 +37,7 @@ import SimPanel, {
   type IntegrationStatus,
   type KnowledgeDoc,
 } from './SimPanel';
+import { useToast } from './ToastContext';
 import type { CustomSkillItem, SkillFormPayload } from './SkillsTab';
 import {
   APP_CATALOG,
@@ -55,6 +59,7 @@ import {
   parseReportSections,
   roleKeyForApp,
   simulationBoard,
+  summarizeLatestAnomalies,
   ticketKanbanColumn,
   type ActorDeskPhase,
   type AnomalyRoomTarget,
@@ -76,6 +81,7 @@ export default function App() {
 
 function AppContent() {
   const confirm = useConfirm();
+  const toastCtx = useToast();
   const p = useMemo(() => readParams(new URLSearchParams(location.search)), []);
   const [now, setNow] = useState(() => new Date());
   const [t, setT] = useState(0);
@@ -103,7 +109,41 @@ function AppContent() {
   const [aiOpen, setAiOpen] = useState(false);
   const [settingTabReq, setSettingTabReq] = useState<{ tab: 'ai' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null>(null);
   const [kanbanOpen, setKanbanOpen] = useState(false);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [createModalReq, setCreateModalReq] = useState<number | null>(null);
+  const [diffModalReq, setDiffModalReq] = useState<{ ticketId: string; seq: number } | null>(null);
+  const [commentModalReq, setCommentModalReq] = useState<{ ticketId: string; seq: number } | null>(null);
+  const [notifMenuReq, setNotifMenuReq] = useState<{ open: boolean; seq: number } | null>(null);
+  const [ceoMode, setCeoMode] = useState(false);
+  const [ceoView, setCeoView] = useState<'first' | 'third'>('third');
+  const [ceoFloorReq, setCeoFloorReq] = useState<{ floor: 1 | 2; seq: number } | null>(null);
+  const [ceoSitReq, setCeoSitReq] = useState<{ action: 'sit' | 'stand' | 'toggle'; seq: number } | null>(null);
+  const [ceoTelemetry, setCeoTelemetry] = useState<{
+    floor: 1 | 2;
+    room: string;
+    onStairs: boolean;
+    nearActorKey: string | null;
+    nearActorDist: number;
+    nearBoard: boolean;
+    nearSeat: CeoSeatSpot | null;
+    seatedSeat: CeoSeatSpot | null;
+  }>({
+    floor: 1,
+    room: 'Ruang Kerja Utama',
+    onStairs: false,
+    nearActorKey: null,
+    nearActorDist: 999,
+    nearBoard: false,
+    nearSeat: null,
+    seatedSeat: null,
+  });
+  const [ceoTalkKey, setCeoTalkKey] = useState<string | null>(null);
+  const [ceoTalkMessages, setCeoTalkMessages] = useState<{ role: 'ceo' | 'actor'; text: string }[]>([]);
+  const [ceoTalkDraft, setCeoTalkDraft] = useState('');
+  const [ceoTalkBusy, setCeoTalkBusy] = useState(false);
+  const [ceoSprintOn, setCeoSprintOn] = useState(false);
+  const ceoPadRef = useRef({ forward: 0, strafe: 0, turn: 0, run: false });
+  ceoPadRef.current.run = ceoSprintOn;
   const [anomaliOpen, setAnomaliOpen] = useState(false);
   const [missionOpen, setMissionOpen] = useState(false);
   const [missionFilter, setMissionFilter] = useState<'all' | 'masuk' | 'progress' | 'selesai'>('all');
@@ -130,6 +170,7 @@ function AppContent() {
   const [desktopNotifEnabled, setDesktopNotifEnabledState] = useState<boolean>(getDesktopNotifEnabled);
   const seenAlertKeysRef = useRef<Set<string> | null>(null);
   const amoraBootCheckedRef = useRef(false);
+  const setupPromptedScopesRef = useRef<Set<string>>(new Set());
   const soundEnabledRef = useRef(soundEnabled);
   const desktopEnabledRef = useRef(desktopNotifEnabled);
   soundEnabledRef.current = soundEnabled;
@@ -143,6 +184,7 @@ function AppContent() {
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
   const [floorView, setFloorView] = useState<1 | 2 | 'all'>(1);
   const [actorDeskPhases, setActorDeskPhases] = useState<Record<string, ActorDeskPhase>>({});
+  const [actorReactions, setActorReactions] = useState<Record<string, ActorLiveReaction | null>>({});
   const actorDeskPhasesRef = useRef<Record<string, ActorDeskPhase>>({});
   const [preparingActors, setPreparingActors] = useState<string[]>([]);
   const [backendPendingActors, setBackendPendingActors] = useState<string[]>([]);
@@ -288,8 +330,121 @@ function AppContent() {
     } catch {
       /* abaikan error jaringan */
     }
+    setupPromptedScopesRef.current.clear();
+    setSetupModalOpen(false);
+    toastCtx?.dismissToast('setup-required');
+    try {
+      window.sessionStorage.removeItem('kantor-ai-setup-dismissed-v1');
+      window.sessionStorage.removeItem('kantor-ai-setup-dismissed-v1-1');
+      window.sessionStorage.removeItem('kantor-ai-setup-dismissed-v1-2');
+      window.sessionStorage.removeItem('kantor-ai-setup-dismissed-v1-all');
+    } catch {
+      /* abaikan error penyimpanan */
+    }
     setAuthSession((prev) => ({ ...prev, checked: true, authenticated: false }));
   };
+
+  const setupScopeKey = String(floorView);
+  const setupDismissKey = `kantor-ai-setup-dismissed-v1-${setupScopeKey}`;
+
+  const setupSummary = useMemo(
+    () => (workerOnline && integrations ? evaluateInitialSetup(integrations, floorView) : null),
+    [workerOnline, integrations, floorView],
+  );
+
+  const openKoneksiSetting = (targetFloor?: 1 | 2) => {
+    const resolvedFloor =
+      targetFloor ?? (setupSummary && setupSummary.incompleteFloors.length === 1 ? setupSummary.incompleteFloors[0]!.floor : undefined);
+    if (resolvedFloor === 1 || resolvedFloor === 2) {
+      setFloorView(resolvedFloor);
+    }
+    setSetupModalOpen(false);
+    setSimOpen(false);
+    setKanbanOpen(false);
+    setSettingTabReq({ tab: 'koneksi', seq: Date.now() });
+    setAiOpen(true);
+    toastCtx?.dismissToast('setup-required');
+  };
+
+  const dismissSetupModal = () => {
+    setSetupModalOpen(false);
+    try {
+      window.sessionStorage.setItem(setupDismissKey, '1');
+    } catch {
+      /* abaikan */
+    }
+  };
+
+  useEffect(() => {
+    if (p.lapse || p.rec) return;
+    if (!authSession.checked || (authSession.authRequired && !authSession.authenticated)) return;
+    if (!workerOnline || !setupSummary) return;
+
+    if (setupSummary.allReady) {
+      setupPromptedScopesRef.current.delete(setupScopeKey);
+      toastCtx?.dismissToast('setup-required');
+      setSetupModalOpen(false);
+      try {
+        window.sessionStorage.removeItem(setupDismissKey);
+      } catch {
+        /* abaikan */
+      }
+      return;
+    }
+
+    if (aiOpen) return;
+
+    if (!setupPromptedScopesRef.current.has(setupScopeKey)) {
+      setupPromptedScopesRef.current.add(setupScopeKey);
+      let wasDismissed = false;
+      try {
+        wasDismissed = window.sessionStorage.getItem(setupDismissKey) === '1';
+      } catch {
+        /* abaikan */
+      }
+      if (!wasDismissed) {
+        setSetupModalOpen(true);
+      }
+      const singleFl = setupSummary.incompleteFloors.length === 1 ? setupSummary.incompleteFloors[0]! : null;
+      const missingText = setupSummary.incompleteFloors
+        .map((fl) => `${fl.shortLabel}: ${fl.missingItems.map((m) => m.title.replace(/\s+Lt\.\s*[12]$/, '')).join(', ')}`)
+        .join(' · ');
+      toastCtx?.upsertToast('setup-required', {
+        variant: 'warning',
+        durationMs: 9000,
+        message: `Setup Awal Wajib (${singleFl ? singleFl.label : 'Per Lantai'}): Lengkapi ${missingText} di menu Setting → Koneksi.`,
+        content: (
+          <div className="ko-toast-rich">
+            <div className="ko-toast-rich-head">
+              <span className="ko-toast-rich-title">
+                <AppIcon name="alert" size={15} />
+                <strong>
+                  {singleFl
+                    ? `Pengaturan Awal Wajib · ${singleFl.shortLabel}`
+                    : 'Pengaturan Awal Wajib Belum Lengkap'}
+                </strong>
+              </span>
+            </div>
+            <div className="ko-toast-text">
+              Silakan lengkapi: <b>{missingText}</b> di menu <b>Setting → Koneksi</b>.
+            </div>
+            <div className="ko-toast-actions">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openKoneksiSetting(singleFl?.floor ?? setupSummary.incompleteFloors[0]?.floor);
+                }}
+              >
+                <AppIcon name="settings" size={13} />
+                <span>Buka Setting → Koneksi</span>
+              </button>
+            </div>
+          </div>
+        ),
+      });
+    }
+  }, [p.lapse, p.rec, authSession.checked, authSession.authRequired, authSession.authenticated, workerOnline, setupScopeKey, setupDismissKey, setupSummary, aiOpen, toastCtx]);
 
   const aiLockedNow = Boolean(
     workerOnline && aiSettings && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
@@ -776,48 +931,369 @@ function AppContent() {
     );
   }
 
+  const handleTestConnections = () => {
+    if (!workerOnline) {
+      setSyncNotice('Jalankan "npm run dev" atau "npm start" untuk menguji koneksi MCP, Amora & Skills.');
+      return;
+    }
+    if (connectionTestBusy) return;
+    setConnectionTestBusy(true);
+    callWorker('/api/connections/test', {})
+      .then((d: ConnectionTestResult) => {
+        if (d?.ok) {
+          setConnectionTest(d);
+          setSyncNotice(
+            d.allOk
+              ? `Semua koneksi aktif & terhubung (${d.testedAt}).`
+              : `Hasil tes (${d.testedAt}): sebagian koneksi perlu dicek.`,
+          );
+        } else {
+          setSyncNotice('Tes koneksi gagal dijalankan.');
+        }
+      })
+      .catch((e) => setSyncNotice(`Tes koneksi gagal: ${e instanceof Error ? e.message : 'Error'}`))
+      .finally(() => setConnectionTestBusy(false));
+  };
+
+  const resolveChatTargetTicket = (requestedId?: string) => {
+    if (requestedId) {
+      const exact = sim.tickets.find((tk) => tk.id.toUpperCase() === requestedId.toUpperCase());
+      if (exact) return exact;
+    }
+    if (sim.activeTicketId) {
+      const cur = sim.tickets.find((tk) => tk.id === sim.activeTicketId);
+      if (cur) return cur;
+    }
+    const floorList = floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView);
+    return floorList[0] ?? sim.tickets[0] ?? null;
+  };
+
   const handleChatActions = (actions: AgentChatAction[]) => {
     for (const act of actions) {
-      if (act.type === 'switch_floor' && act.floor) {
-        setFloorView(act.floor);
-        if (roomFocus && act.floor !== 'all' && roomFocus.floor !== act.floor) setRoomFocus(null);
-      } else if (act.type === 'open_kanban') {
-        setKanbanOpen(true);
-        setSimOpen(false);
-        setAiOpen(false);
-      } else if (act.type === 'open_create_task') {
-        setKanbanOpen(true);
-        setSimOpen(false);
-        setAiOpen(false);
-        setCreateModalReq(Date.now());
-      } else if (act.type === 'open_setting') {
-        if (act.tab) setSettingTabReq({ tab: act.tab, seq: Date.now() });
-        setAiOpen(true);
-        setSimOpen(false);
-        setKanbanOpen(false);
-      } else if (act.type === 'open_maintenance') {
-        setSimOpen(true);
-        setAiOpen(false);
-        setKanbanOpen(false);
-      } else if (act.type === 'focus_anomaly') {
-        const targetApp = act.floor === 2 ? 'akuntansi' : act.floor === 1 ? 'inventori' : floorView === 2 ? 'akuntansi' : 'inventori';
-        const target = getAnomalyRoomTarget('PDAM Tirta Sukapura', targetApp);
-        if (target) {
-          setFloorView(target.floor);
-          setRoomFocus(target);
+      switch (act.type) {
+        case 'close_all_panels':
+          setKanbanOpen(false);
+          setSimOpen(false);
+          setAiOpen(false);
+          setSetupModalOpen(false);
+          setPilihBuka(false);
+          setOpen(null);
+          setRoomFocus(null);
+          setNotifMenuReq({ open: false, seq: Date.now() });
+          break;
+        case 'lock_dashboard':
+          if (authSession.authRequired && authSession.authenticated) {
+            void handleAuthLogout();
+          } else {
+            setSyncNotice('Server berjalan tanpa mode AuthGate aktif.');
+          }
+          break;
+        case 'switch_floor':
+          if (act.floor) {
+            setFloorView(act.floor);
+            if (roomFocus && act.floor !== 'all' && roomFocus.floor !== act.floor) setRoomFocus(null);
+          }
+          break;
+        case 'open_kanban':
+          setKanbanOpen(true);
+          setSimOpen(false);
+          setAiOpen(false);
+          break;
+        case 'close_kanban':
+          setKanbanOpen(false);
+          break;
+        case 'open_create_task':
+          setKanbanOpen(true);
+          setSimOpen(false);
+          setAiOpen(false);
+          setCreateModalReq(Date.now());
+          break;
+        case 'open_setting':
+          if (act.tab) setSettingTabReq({ tab: act.tab, seq: Date.now() });
+          setAiOpen(true);
+          setSimOpen(false);
+          setKanbanOpen(false);
+          break;
+        case 'close_setting':
+          setAiOpen(false);
+          break;
+        case 'test_connections':
+          setSettingTabReq({ tab: 'koneksi', seq: Date.now() });
+          setAiOpen(true);
+          setSimOpen(false);
+          setKanbanOpen(false);
+          handleTestConnections();
+          break;
+        case 'open_setup_modal':
+          if (setupSummary && !setupSummary.allReady) {
+            setSetupModalOpen(true);
+          } else {
+            setSettingTabReq({ tab: 'koneksi', seq: Date.now() });
+            setAiOpen(true);
+            setSyncNotice('Pengaturan Awal Wajib pada lantai ini sudah lengkap!');
+          }
+          break;
+        case 'close_setup_modal':
+          dismissSetupModal();
+          break;
+        case 'open_maintenance':
+          setSimOpen(true);
+          setAiOpen(false);
+          setKanbanOpen(false);
+          break;
+        case 'close_maintenance':
+          setSimOpen(false);
+          break;
+        case 'open_anomaly_panel':
+          if (act.floor === 1 || act.floor === 2) setFloorView(act.floor);
           setAnomaliOpen(true);
+          break;
+        case 'close_anomaly_panel':
+          setAnomaliOpen(false);
+          break;
+        case 'focus_anomaly': {
+          const targetApp = act.floor === 2 ? 'akuntansi' : act.floor === 1 ? 'inventori' : floorView === 2 ? 'akuntansi' : 'inventori';
+          const target = getAnomalyRoomTarget('PDAM Tirta Sukapura', targetApp);
+          if (target) {
+            setFloorView(target.floor);
+            setRoomFocus(target);
+            setAnomaliOpen(true);
+          }
+          break;
         }
-      } else if (act.type === 'trigger_anomaly') {
-        void handleAuditAnomali(act.appKey);
-      } else if (act.type === 'select_ticket' && act.ticketId) {
-        const found = sim.tickets.find((tk) => tk.id === act.ticketId);
-        selectTicketDirect(act.ticketId, found ? findApp(found.appKey).floor : undefined);
-        setSimOpen(true);
-        setKanbanOpen(false);
-        setAiOpen(false);
-      } else if (act.type === 'switch_gaya' && act.gayaId) {
-        gantiGaya(act.gayaId as GayaId);
+        case 'trigger_anomaly':
+          void handleAuditAnomali(act.appKey);
+          break;
+        case 'reset_camera':
+          setRoomFocus(null);
+          break;
+        case 'open_mission_board':
+          setMissionOpen(true);
+          if (act.missionFilter) setMissionFilter(act.missionFilter);
+          break;
+        case 'close_mission_board':
+          setMissionOpen(false);
+          break;
+        case 'select_ticket':
+          if (act.ticketId) {
+            const found = sim.tickets.find((tk) => tk.id === act.ticketId);
+            selectTicketDirect(act.ticketId, found ? findApp(found.appKey).floor : undefined);
+            setSimOpen(true);
+            setKanbanOpen(false);
+            setAiOpen(false);
+          }
+          break;
+        case 'open_diff': {
+          const floorScoped = floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView);
+          const candidate =
+            (act.ticketId ? resolveChatTargetTicket(act.ticketId) : null) ??
+            (sim.activeTicketId ? sim.tickets.find((tk) => tk.id === sim.activeTicketId && Boolean(tk.devBranch)) : null) ??
+            floorScoped.find((tk) => Boolean(tk.devBranch)) ??
+            resolveChatTargetTicket(act.ticketId);
+          if (candidate && candidate.devBranch) {
+            if (sim.activeTicketId !== candidate.id) handleSelectTicket(candidate.id);
+            setKanbanOpen(true);
+            setSimOpen(false);
+            setAiOpen(false);
+            setDiffModalReq({ ticketId: candidate.id, seq: Date.now() });
+          } else {
+            setSyncNotice('Belum ada branch / diff kode pada task lantai ini. Jalankan Eksekusi AI terlebih dahulu.');
+          }
+          break;
+        }
+        case 'open_comment': {
+          const targetTk = resolveChatTargetTicket(act.ticketId);
+          if (targetTk) {
+            if (sim.activeTicketId !== targetTk.id) handleSelectTicket(targetTk.id);
+            setKanbanOpen(true);
+            setSimOpen(false);
+            setAiOpen(false);
+            setCommentModalReq({ ticketId: targetTk.id, seq: Date.now() });
+          } else {
+            setKanbanOpen(true);
+          }
+          break;
+        }
+        case 'execute_ticket': {
+          const targetTk = resolveChatTargetTicket(act.ticketId);
+          if (targetTk) {
+            if (sim.activeTicketId !== targetTk.id) handleSelectTicket(targetTk.id);
+            setSimOpen(true);
+            setKanbanOpen(false);
+            setAiOpen(false);
+            void executeTicket(targetTk.id);
+          } else {
+            setSyncNotice('Belum ada task aktif untuk dieksekusi.');
+          }
+          break;
+        }
+        case 'stop_execution':
+          void stopExecution();
+          break;
+        case 'switch_gaya':
+          if (act.gayaId) {
+            gantiGaya(act.gayaId as GayaId);
+            setPilihBuka(false);
+          }
+          break;
+        case 'open_gaya_menu':
+          setPilihBuka(true);
+          break;
+        case 'close_gaya_menu':
+          setPilihBuka(false);
+          break;
+        case 'open_notif':
+          setNotifMenuReq({ open: true, seq: Date.now() });
+          break;
+        case 'close_notif':
+          setNotifMenuReq({ open: false, seq: Date.now() });
+          break;
+        case 'mark_notif_read':
+          markAllAlertsRead();
+          break;
+        case 'clear_notif':
+          void clearAllAlerts();
+          break;
+        case 'toggle_notif_sound': {
+          const nextSound = typeof act.enabled === 'boolean' ? act.enabled : !soundEnabled;
+          setSoundEnabledState(nextSound);
+          setSoundEnabled(nextSound);
+          break;
+        }
+        case 'open_agent':
+          if (act.agentKey) {
+            const preferredKey =
+              floorView === 2 && !act.agentKey.endsWith('_ak') ? `${act.agentKey}_ak` : act.agentKey;
+            const targetDesk =
+              desks.find((d) => d.desk.key === preferredKey) ??
+              desks.find((d) => d.desk.key === act.agentKey) ??
+              null;
+            if (targetDesk) {
+              if (targetDesk.desk.floor === 2 && floorView === 1) setFloorView(2);
+              else if (targetDesk.desk.floor === 1 && floorView === 2) setFloorView(1);
+              setOpen(targetDesk);
+            }
+          }
+          break;
+        case 'close_agent':
+          setOpen(null);
+          break;
+        case 'enter_ceo_mode':
+          setCeoMode(true);
+          if (act.ceoView) setCeoView(act.ceoView);
+          setSimOpen(false);
+          setKanbanOpen(false);
+          setAiOpen(false);
+          setSetupModalOpen(false);
+          setRoomFocus(null);
+          break;
+        case 'exit_ceo_mode':
+          setCeoMode(false);
+          setCeoTalkKey(null);
+          break;
+        case 'set_ceo_view':
+          if (act.ceoView) {
+            setCeoMode(true);
+            setCeoView(act.ceoView);
+          }
+          break;
       }
+    }
+  };
+
+  const enterCeoMode = () => {
+    setCeoMode(true);
+    setSimOpen(false);
+    setKanbanOpen(false);
+    setAiOpen(false);
+    setSetupModalOpen(false);
+    setRoomFocus(null);
+    setOpen(null);
+    setCeoTalkKey(null);
+  };
+
+  const exitCeoMode = () => {
+    setCeoMode(false);
+    setCeoTalkKey(null);
+    setCeoTalkMessages([]);
+    setCeoTalkDraft('');
+    ceoPadRef.current = { forward: 0, strafe: 0, turn: 0, run: false };
+    setCeoSprintOn(false);
+  };
+
+  const jumpCeoToFloor = (fl: 1 | 2) => {
+    setFloorView(fl);
+    setCeoFloorReq({ floor: fl, seq: Date.now() });
+  };
+
+  const openCeoActorTalk = (actorKey: string) => {
+    const found = desks.find((d) => d.desk.key === actorKey);
+    if (!found) return;
+    setCeoTalkKey(actorKey);
+    setCeoTalkDraft('');
+    const idleNote =
+      found.doing.activity === 'siaga'
+        ? IDLE_LABEL[idleAt(found.desk.key, t).spot]
+        : found.doing.label;
+    setCeoTalkMessages([
+      {
+        role: 'actor',
+        text: `Selamat datang di Lantai ${found.desk.floor ?? 1}, Pak/Bu CEO! Saya ${found.agen.nama} (${found.agen.tugas}). Status saya saat ini: ${idleNote}. Ada arahan atau yang ingin ditanyakan?`,
+      },
+    ]);
+  };
+
+  const sendCeoActorMessage = async (textOverride?: string) => {
+    if (!ceoTalkKey || ceoTalkBusy) return;
+    const found = desks.find((d) => d.desk.key === ceoTalkKey);
+    if (!found) return;
+    const msg = String(textOverride ?? ceoTalkDraft).trim();
+    if (!msg) return;
+    if (!textOverride) setCeoTalkDraft('');
+    setCeoTalkMessages((prev) => [...prev, { role: 'ceo', text: msg }]);
+    setCeoTalkBusy(true);
+    try {
+      const fl = (found.desk.floor ?? 1) as 1 | 2;
+      const roleCtxPrompt = [
+        `Kamu berperan sebagai ${found.agen.nama} (${found.agen.tugas}) di Lantai ${fl} PT Aurora Tekno Global.`,
+        `Aktivitasmu saat ini: "${found.doing.label}".`,
+        found.urgent.length ? `Butir mendesak: ${found.urgent.join('; ')}.` : '',
+        found.waiting.length ? `Menunggu keputusan: ${found.waiting.join('; ')}.` : '',
+        'Pengguna adalah CEO yang baru saja menghampiri kamu di Kantor 3D dan berbicara langsung.',
+        'Jawab ringkas (maks 4 kalimat), sopan, akurat sesuai kondisi live workspace di Lantai ini.',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: msg,
+          activeFloor: fl,
+          systemPrompt: roleCtxPrompt,
+          temperature: 0.6,
+          history: ceoTalkMessages.slice(-6).map((m) => ({
+            role: m.role === 'ceo' ? 'user' : 'assistant',
+            text: m.text,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      const replyText =
+        res.ok && data?.ok && data.reply
+          ? String(data.reply)
+          : `Saat ini saya (${found.agen.nama}) berada pada status "${found.doing.label}". Silakan buka Detail Laporan untuk melihat daftar task lengkap.`;
+      setCeoTalkMessages((prev) => [...prev, { role: 'actor', text: replyText }]);
+    } catch {
+      setCeoTalkMessages((prev) => [
+        ...prev,
+        {
+          role: 'actor',
+          text: `Status saya (${found.agen.nama}): ${found.doing.label}. Worker backend belum terhubung untuk respons AI penuh.`,
+        },
+      ]);
+    } finally {
+      setCeoTalkBusy(false);
     }
   };
 
@@ -856,15 +1332,30 @@ function AppContent() {
             deskPreparation={!p.lapse && !p.rec}
             executingTicketId={executingTicketId}
             executingStartedAt={execution?.status === 'running' ? execution.startedAt : null}
+            clockTime={!p.lapse && !p.rec ? wibClock.hms : `${time}:00`}
             onReady={() => {
               sceneMountedRef.current = true;
             }}
             onActorDeskPhaseChange={handleActorDeskPhaseChange}
+            onActorLiveReactionChange={setActorReactions}
             onOpenKanban={() => {
               setKanbanOpen(true);
               setSimOpen(false);
               setAiOpen(false);
             }}
+            ceoMode={ceoMode}
+            ceoView={ceoView}
+            ceoFloorReq={ceoFloorReq}
+            ceoSitReq={ceoSitReq}
+            ceoTalkKey={ceoTalkKey ?? (ceoMode && open ? open.desk.key : null)}
+            ceoTalkBusy={ceoTalkBusy}
+            ceoPadRef={ceoPadRef}
+            onCeoTelemetry={(info) => {
+              setCeoTelemetry(info);
+            }}
+            onCeoInteractActor={openCeoActorTalk}
+            onToggleCeoView={() => setCeoView((v) => (v === 'first' ? 'third' : 'first'))}
+            onExitCeoMode={exitCeoMode}
           />
         </Suspense>
         {g.tiltShift && <div className="ko-tilt" aria-hidden="true" />}
@@ -887,11 +1378,12 @@ function AppContent() {
                 spot={spotKey === d.desk.key}
                 idle={d.doing.activity === 'siaga' ? idleAt(d.desk.key, t).spot : null}
                 phase={actorDeskPhases[d.desk.key]}
+                reaction={actorReactions[d.desk.key] ?? null}
                 isExecutingThisActor={isExecActor}
                 elapsedSec={elapsedSec}
                 tickSec={Math.floor(t)}
                 refFn={(el) => (el ? anchors.current.set(d.desk.key, el) : anchors.current.delete(d.desk.key))}
-                onOpen={() => setOpen(d)}
+                onOpen={() => (ceoMode ? openCeoActorTalk(d.desk.key) : setOpen(d))}
               />
             );
           })}
@@ -923,21 +1415,56 @@ function AppContent() {
           </div>
         </div>
         {!p.rec && (
-          <div className="ko-floor-switch" role="group" aria-label="Pilih Lantai Kantor">
-            <button type="button" aria-pressed={floorView === 1} onClick={() => { setFloorView(1); if (roomFocus && roomFocus.floor !== 1) setRoomFocus(null); }}>
-              Lt. 1 · Inventori
-            </button>
-            <button type="button" aria-pressed={floorView === 2} onClick={() => { setFloorView(2); if (roomFocus && roomFocus.floor !== 2) setRoomFocus(null); }}>
-              Lt. 2 · Akuntansi
-            </button>
-            <button type="button" aria-pressed={floorView === 'all'} onClick={() => setFloorView('all')}>
-              Semua
-            </button>
+          <div className="ko-hud-center">
+            <div className="ko-floor-switch" role="group" aria-label="Pilih Lantai Kantor">
+              <button
+                type="button"
+                aria-pressed={!ceoMode && floorView === 1}
+                onClick={() => {
+                  if (ceoMode) jumpCeoToFloor(1);
+                  else {
+                    setFloorView(1);
+                    if (roomFocus && roomFocus.floor !== 1) setRoomFocus(null);
+                  }
+                }}
+              >
+                Lt. 1 · Inventori
+              </button>
+              <button
+                type="button"
+                aria-pressed={!ceoMode && floorView === 2}
+                onClick={() => {
+                  if (ceoMode) jumpCeoToFloor(2);
+                  else {
+                    setFloorView(2);
+                    if (roomFocus && roomFocus.floor !== 2) setRoomFocus(null);
+                  }
+                }}
+              >
+                Lt. 2 · Akuntansi
+              </button>
+              {!ceoMode && (
+                <button type="button" aria-pressed={floorView === 'all'} onClick={() => setFloorView('all')}>
+                  Semua
+                </button>
+              )}
+            </div>
+            {!p.lapse && (
+              <button
+                type="button"
+                className={`ko-ceo-enter-btn${ceoMode ? ' is-active' : ''}`}
+                onClick={() => (ceoMode ? exitCeoMode() : enterCeoMode())}
+                title={ceoMode ? 'Keluar Mode CEO 3D (Esc)' : 'Masuk ke Kantor 3D sebagai CEO (First-Person / Third-Person)'}
+              >
+                <AppIcon name={ceoMode ? 'close' : 'user'} size={14} />
+                <span>{ceoMode ? 'Keluar CEO' : 'Mode CEO 3D'}</span>
+              </button>
+            )}
           </div>
         )}
         <div className="ko-clock">
           <b>{time.replace(':', '.')}</b>
-          <small>{wibClock.indoDateLong}</small>
+          <small>{wibClock.indoDateLong} · WIB</small>
         </div>
       </header>
 
@@ -958,13 +1485,11 @@ function AppContent() {
         </div>
       )}
 
-      {!p.rec && (() => {
-        const latestAnomsByApp = Array.from(
-          scopedAnomalies
-            .reduce((m, a) => (m.has(a.appKey) ? m : m.set(a.appKey, a)), new Map<string, (typeof scopedAnomalies)[number]>())
-            .values(),
+      {!p.rec && !ceoMode && (() => {
+        const { latestByApp: latestAnomsByApp, totalCount: anomalyTotal } = summarizeLatestAnomalies(
+          sim.anomalies,
+          floorView,
         );
-        const anomalyTotal = latestAnomsByApp.reduce((n, a) => n + a.count, 0);
         const hasAuditBatch = scopedAnomalies.length > 0;
         const isCleanAudit = hasAuditBatch && anomalyTotal === 0;
         const hasAnomalyAlert = hasAuditBatch && anomalyTotal > 0;
@@ -1206,7 +1731,8 @@ function AppContent() {
         );
       })()}
 
-      <aside className={`ko-mini${missionOpen ? '' : ' is-closed'}`}>
+      {!ceoMode && (
+        <aside className={`ko-mini${missionOpen ? '' : ' is-closed'}`}>
         <div className="ko-mini-head">
           <div className="ko-mini-title">
             <h2>Mission Board</h2>
@@ -1359,9 +1885,10 @@ function AppContent() {
         )}
           </>
         )}
-      </aside>
+        </aside>
+      )}
 
-      {!p.rec && (() => {
+      {!p.rec && !ceoMode && (() => {
         const scopedTickets = floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView);
         const openCount = scopedTickets.filter((tk) => tk.stage !== 'done').length;
         const todoKanbanCount = scopedTickets.filter((tk) => ticketKanbanColumn(tk, executingTicketId) === 'todo').length;
@@ -1391,6 +1918,9 @@ function AppContent() {
                 unreadCount={unreadCount}
                 soundEnabled={soundEnabled}
                 desktopEnabled={desktopNotifEnabled}
+                setupSummary={setupSummary}
+                onOpenKoneksiSetting={openKoneksiSetting}
+                menuOpenReq={notifMenuReq}
                 onToggleSound={(next) => {
                   setSoundEnabledState(next);
                   setSoundEnabled(next);
@@ -1457,10 +1987,25 @@ function AppContent() {
 
               <button
                 type="button"
-                className={`ko-sim-toggle ko-ai-toggle${aiOpen ? ' is-open' : ''}`}
+                className={`ko-sim-toggle ko-ai-toggle${aiOpen ? ' is-open' : ''}${setupSummary && !setupSummary.allReady ? ' has-setup-warn' : ''}`}
                 aria-expanded={aiOpen}
+                title={
+                  setupSummary && !setupSummary.allReady
+                    ? `Setup awal wajib belum lengkap (${
+                        setupSummary.incompleteFloors.length === 1
+                          ? `${setupSummary.incompleteFloors[0]!.label} ${setupSummary.incompleteFloors[0]!.doneCount}/${setupSummary.incompleteFloors[0]!.totalCount}`
+                          : `${setupSummary.doneCount}/${setupSummary.totalCount}`
+                      }) — klik untuk melengkapi`
+                    : 'Buka Setting Kantor AI'
+                }
                 onClick={() => {
                   const next = !aiOpen;
+                  if (next && setupSummary && !setupSummary.allReady) {
+                    setSettingTabReq({ tab: 'koneksi', seq: Date.now() });
+                    if (setupSummary.incompleteFloors.length === 1) {
+                      setFloorView(setupSummary.incompleteFloors[0]!.floor);
+                    }
+                  }
                   setAiOpen(next);
                   if (next) {
                     setSimOpen(false);
@@ -1472,8 +2017,14 @@ function AppContent() {
                   <AppIcon name="settings" size={15} />
                   <span>Setting</span>
                 </span>
-                <span className="ko-pill-meta">
-                  {aiLockedNow ? 'Belum Login' : `${shortModel} · ${pillQuota} · ${usedTok.toLocaleString('id-ID')} token`}
+                <span className={`ko-pill-meta${setupSummary && !setupSummary.allReady ? ' is-warn' : ''}`}>
+                  {setupSummary && !setupSummary.allReady
+                    ? setupSummary.incompleteFloors.length === 1
+                      ? `Setup ${setupSummary.incompleteFloors[0]!.shortLabel}`
+                      : `Setup ${setupSummary.doneCount}/${setupSummary.totalCount}`
+                    : aiLockedNow
+                      ? 'Belum Login'
+                      : `${shortModel} · ${pillQuota} · ${usedTok.toLocaleString('id-ID')} token`}
                 </span>
               </button>
             </div>
@@ -1786,29 +2337,7 @@ function AppContent() {
           knowledgeDocs={knowledgeDocs}
           connectionTest={connectionTest}
           connectionTestBusy={connectionTestBusy}
-          onTestConnections={() => {
-            if (!workerOnline) {
-              setSyncNotice('Jalankan "npm run dev" atau "npm start" untuk menguji koneksi MCP, Amora & Skills.');
-              return;
-            }
-            if (connectionTestBusy) return;
-            setConnectionTestBusy(true);
-            callWorker('/api/connections/test', {})
-              .then((d: ConnectionTestResult) => {
-                if (d?.ok) {
-                  setConnectionTest(d);
-                  setSyncNotice(
-                    d.allOk
-                      ? `Semua koneksi aktif & terhubung (${d.testedAt}).`
-                      : `Hasil tes (${d.testedAt}): sebagian koneksi perlu dicek.`,
-                  );
-                } else {
-                  setSyncNotice('Tes koneksi gagal dijalankan.');
-                }
-              })
-              .catch((e) => setSyncNotice(`Tes koneksi gagal: ${e instanceof Error ? e.message : 'Error'}`))
-              .finally(() => setConnectionTestBusy(false));
-          }}
+          onTestConnections={handleTestConnections}
           onSaveAmoraToken={async (floor: 1 | 2, token: string) => {
             if (!workerOnline) {
               setSyncNotice('Worker backend belum aktif.');
@@ -2013,6 +2542,8 @@ function AppContent() {
           onLockFloor={lockFloorHandler}
           pendingExecTicketId={pendingExecTicketId}
           createModalReq={createModalReq}
+          diffModalReq={diffModalReq}
+          commentModalReq={commentModalReq}
           onSelectTicket={handleSelectTicket}
           onOpenTicketFlow={(ticketId) => {
             if (sim.activeTicketId !== ticketId) handleSelectTicket(ticketId);
@@ -2052,6 +2583,116 @@ function AppContent() {
       <AutoNotice message={aiNotice} durationMs={3800} onDone={() => setAiNotice(null)} />
       <AutoNotice message={skillsNotice} durationMs={3800} onDone={() => setSkillsNotice(null)} />
       <AutoNotice message={syncNotice} durationMs={3800} onDone={() => setSyncNotice(null)} />
+
+      {!p.lapse && !p.rec && setupModalOpen && setupSummary && !setupSummary.allReady && (() => {
+        const singleFl = setupSummary.incompleteFloors.length === 1 ? setupSummary.incompleteFloors[0]! : null;
+        return (
+        <div
+          className="ko-create-overlay ko-setup-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pengaturan Awal Wajib Kantor AI"
+          onClick={dismissSetupModal}
+        >
+          <div className="ko-create-modal ko-setup-modal" onClick={(e) => e.stopPropagation()}>
+            <header className="ko-create-head">
+              <div className="ko-cmt-head-title">
+                <h3>
+                  <IconLabel icon="settings" size={17} gap={8}>Pengaturan Awal Wajib</IconLabel>
+                </h3>
+                <small>
+                  {singleFl
+                    ? `Lengkapi koneksi & notifikasi untuk ${singleFl.label} sebelum mulai bekerja`
+                    : 'Lengkapi koneksi & notifikasi per lantai berikut sebelum mulai memakai Kantor AI'}
+                </small>
+              </div>
+              <div className="ko-cmt-head-right">
+                <span className="ko-sim-badge warn">
+                  {singleFl
+                    ? `${singleFl.shortLabel} · ${singleFl.doneCount}/${singleFl.totalCount} Siap`
+                    : `${setupSummary.incompleteFloors.length} Lantai Belum Siap`}
+                </span>
+                <button type="button" className="ko-kanban-close-btn" onClick={dismissSetupModal} aria-label="Tutup panduan awal">
+                  <span className="ko-btn-ico" aria-hidden="true">
+                    <AppIcon name="close" size={14} />
+                  </span>
+                  <span>Tutup</span>
+                </button>
+              </div>
+            </header>
+
+            <div className="ko-setup-body">
+              <p className="ko-setup-intro">
+                Pastikan <b>Koneksi Worker, Amora, Git &amp; MCP</b> serta <b>Notifikasi Email (Anomali &amp; Task Selesai)</b> sudah terisi di menu <b>Setting → Koneksi</b> untuk lantai yang masih kosong berikut:
+              </p>
+
+              <div className="ko-setup-floors">
+                {setupSummary.incompleteFloors.map((fl) => (
+                  <div key={fl.floor} className="ko-setup-floor-group">
+                    <div className="ko-setup-floor-head">
+                      <div className="ko-setup-floor-title">
+                        <IconLabel icon={fl.floor === 1 ? 'building' : 'bar-chart'} size={14}>
+                          {fl.label}
+                        </IconLabel>
+                        <span className="ko-sim-badge warn">
+                          {fl.doneCount}/{fl.totalCount} Siap
+                        </span>
+                      </div>
+                      {setupSummary.incompleteFloors.length > 1 && (
+                        <button
+                          type="button"
+                          className="ko-setup-floor-go"
+                          onClick={() => openKoneksiSetting(fl.floor)}
+                        >
+                          <IconLabel icon="plug" size={12} gap={5}>{`Isi ${fl.shortLabel}`}</IconLabel>
+                        </button>
+                      )}
+                    </div>
+
+                    <ul className="ko-setup-list">
+                      {fl.items.map((item, idx) => (
+                        <li key={`${fl.floor}-${item.id}`} className={`ko-setup-item ${item.ok ? 'is-ok' : 'is-warn'}`}>
+                          <span className="ko-setup-ico" aria-hidden="true">
+                            <AppIcon name={item.ok ? 'check-circle' : 'alert'} size={17} />
+                          </span>
+                          <div className="ko-setup-copy">
+                            <div className="ko-setup-row-top">
+                              <b>
+                                {idx + 1}. {item.title}
+                              </b>
+                              <span className={`ko-sim-badge ${item.ok ? 'ok' : 'warn'}`}>
+                                {item.ok ? 'Siap' : 'Wajib Diisi'}
+                              </span>
+                            </div>
+                            <small>{item.description}</small>
+                            <span className="ko-setup-status-txt">{item.statusText}</span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <footer className="ko-setup-foot">
+              <button type="button" className="ko-amora-cancel" onClick={dismissSetupModal}>
+                Nanti Saja
+              </button>
+              <button
+                type="button"
+                className="ko-sim-primary"
+                onClick={() => openKoneksiSetting(singleFl?.floor ?? setupSummary.incompleteFloors[0]?.floor)}
+              >
+                <IconLabel icon="plug" size={14}>
+                  {singleFl ? `Isi ${singleFl.shortLabel} di Setting → Koneksi` : 'Isi di Menu Setting → Koneksi'}
+                </IconLabel>
+              </button>
+            </footer>
+          </div>
+        </div>
+        );
+      })()}
 
       {!p.lapse && !p.rec && (
         <AmoraTaskToastStack
@@ -2100,13 +2741,20 @@ function AppContent() {
           <AiChatWidget
             activeFloor={floorView}
             authenticated
-            localContext={{
-              todoCount: (floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView)).filter(
-                (tk) => ticketKanbanColumn(tk, executingTicketId) === 'todo',
-              ).length,
-              anomalyTotal: scopedAnomalies.reduce((n, a) => n + a.count, 0),
-              floorLabel: floorScopeShort,
-            }}
+            localContext={(() => {
+              const ft = floorView === 'all' ? sim.tickets : sim.tickets.filter((tk) => findApp(tk.appKey).floor === floorView);
+              return {
+                todoCount: ft.filter((tk) => ticketKanbanColumn(tk, executingTicketId) === 'todo').length,
+                inProgressCount: ft.filter((tk) => ticketKanbanColumn(tk, executingTicketId) === 'in_progress').length,
+                reviewQaCount: ft.filter((tk) => ticketKanbanColumn(tk, executingTicketId) === 'review_qa').length,
+                doneCount: ft.filter((tk) => ticketKanbanColumn(tk, executingTicketId) === 'done').length,
+                anomalyTotal: summarizeLatestAnomalies(sim.anomalies, floorView).totalCount,
+                floorLabel: floorScopeShort,
+                setupReady: setupSummary ? setupSummary.allReady : true,
+                floorLocked: floorKeyLockedForView,
+                aiSignedIn: !aiLockedNow,
+              };
+            })()}
             onExecuteActions={handleChatActions}
           />
           {authSession.authRequired && authSession.authenticated && (
@@ -2122,6 +2770,207 @@ function AppContent() {
           )}
         </div>
       )}
+
+      {!p.lapse && !p.rec && ceoMode && (() => {
+        const nearDesk = ceoTelemetry.nearActorKey
+          ? desks.find((d) => d.desk.key === ceoTelemetry.nearActorKey) ?? null
+          : null;
+        const talkDesk = ceoTalkKey ? desks.find((d) => d.desk.key === ceoTalkKey) ?? null : null;
+        const bindPadHold = (patch: Partial<{ forward: number; strafe: number; turn: number }>) => ({
+          onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+            e.preventDefault();
+            Object.assign(ceoPadRef.current, patch);
+          },
+          onPointerUp: () => {
+            if (patch.forward !== undefined) ceoPadRef.current.forward = 0;
+            if (patch.strafe !== undefined) ceoPadRef.current.strafe = 0;
+            if (patch.turn !== undefined) ceoPadRef.current.turn = 0;
+          },
+          onPointerLeave: () => {
+            if (patch.forward !== undefined) ceoPadRef.current.forward = 0;
+            if (patch.strafe !== undefined) ceoPadRef.current.strafe = 0;
+            if (patch.turn !== undefined) ceoPadRef.current.turn = 0;
+          },
+          onPointerCancel: () => {
+            ceoPadRef.current.forward = 0;
+            ceoPadRef.current.strafe = 0;
+            ceoPadRef.current.turn = 0;
+          },
+        });
+        return (
+          <>
+            <div className="ko-ceo-hud-bar" role="region" aria-label="Kontrol Mode CEO 3D">
+              <span className="ko-ceo-loc">
+                <IconLabel icon="map-pin" size={13}>
+                  {`Lt. ${ceoTelemetry.floor} · ${ceoTelemetry.room} · ${wibClock.hm} WIB`}
+                </IconLabel>
+              </span>
+              <div className="ko-ceo-seg" role="group" aria-label="Sudut pandang kamera CEO">
+                <button
+                  type="button"
+                  aria-pressed={ceoView === 'first'}
+                  onClick={() => setCeoView('first')}
+                  title="Tampilan kamera orang pertama (V)"
+                >
+                  <IconLabel icon="eye" size={13} gap={5}>First-Person</IconLabel>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={ceoView === 'third'}
+                  onClick={() => setCeoView('third')}
+                  title="Tampilan karakter CEO dari belakang (V)"
+                >
+                  <IconLabel icon="user" size={13} gap={5}>Third-Person</IconLabel>
+                </button>
+              </div>
+              <div className="ko-ceo-seg" role="group" aria-label="Pindah cepat lantai">
+                <button type="button" aria-pressed={ceoTelemetry.floor === 1 && !ceoTelemetry.onStairs} onClick={() => jumpCeoToFloor(1)}>
+                  Lt. 1
+                </button>
+                <button type="button" aria-pressed={ceoTelemetry.floor === 2 && !ceoTelemetry.onStairs} onClick={() => jumpCeoToFloor(2)}>
+                  Lt. 2
+                </button>
+              </div>
+              <button type="button" className="ko-ceo-exit-btn" onClick={exitCeoMode} title="Kembali ke tampilan ikhtisar (Esc)">
+                <AppIcon name="close" size={13} />
+                <span>Keluar [Esc]</span>
+              </button>
+            </div>
+
+            {ceoView === 'first' && !talkDesk && !kanbanOpen && !aiOpen && !simOpen && (
+              <div className="ko-ceo-reticle" aria-hidden="true" />
+            )}
+
+            {!talkDesk && !open && (nearDesk || ceoTelemetry.nearBoard || ceoTelemetry.nearSeat || ceoTelemetry.seatedSeat) && (
+              <div className="ko-ceo-prompts">
+                {(nearDesk || ceoTelemetry.nearBoard) && (
+                  <button
+                    type="button"
+                    className="ko-ceo-prompt"
+                    onClick={() => {
+                      if (nearDesk) openCeoActorTalk(nearDesk.desk.key);
+                      else setKanbanOpen(true);
+                    }}
+                  >
+                    <span className="ko-ceo-prompt-key">E</span>
+                    <span>
+                      {nearDesk ? (
+                        <>
+                          Berinteraksi dengan <b>{nearDesk.agen.nama}</b> · {nearDesk.doing.label}
+                        </>
+                      ) : (
+                        <>
+                          Buka <b>Kanban Board</b>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                )}
+                {(ceoTelemetry.seatedSeat || ceoTelemetry.nearSeat) && (
+                  <button
+                    type="button"
+                    className={`ko-ceo-prompt${ceoTelemetry.seatedSeat ? ' is-seated' : ' is-sit'}`}
+                    onClick={() =>
+                      setCeoSitReq({ action: ceoTelemetry.seatedSeat ? 'stand' : 'sit', seq: Date.now() })
+                    }
+                  >
+                    <span className="ko-ceo-prompt-key">F</span>
+                    <span>
+                      {ceoTelemetry.seatedSeat ? (
+                        <>
+                          Sedang duduk di <b>{ceoTelemetry.seatedSeat.label}</b> · Klik / [F] / WASD untuk berdiri
+                        </>
+                      ) : (
+                        <>
+                          Duduk di <b>{ceoTelemetry.nearSeat?.label}</b>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {!talkDesk && !open && (
+              <div className="ko-ceo-pad-wrap" aria-label="Kontrol Game CEO">
+                <div className="ko-ceo-pad-grid">
+                  <button type="button" className="ko-ceo-pad-btn" title="Putar kamera ke kiri (Q)" {...bindPadHold({ turn: 1 })}>
+                    ↺
+                  </button>
+                  <button type="button" className="ko-ceo-pad-btn" title="Jalan maju (W / Panah Atas)" {...bindPadHold({ forward: 1 })}>
+                    ▲
+                  </button>
+                  <button type="button" className="ko-ceo-pad-btn" title="Putar kamera ke kanan" {...bindPadHold({ turn: -1 })}>
+                    ↻
+                  </button>
+                  <button type="button" className="ko-ceo-pad-btn" title="Geser kiri (A / Panah Kiri)" {...bindPadHold({ strafe: -1 })}>
+                    ◀
+                  </button>
+                  <button type="button" className="ko-ceo-pad-btn" title="Jalan mundur (S / Panah Bawah)" {...bindPadHold({ forward: -1 })}>
+                    ▼
+                  </button>
+                  <button type="button" className="ko-ceo-pad-btn" title="Geser kanan (D / Panah Kanan)" {...bindPadHold({ strafe: 1 })}>
+                    ▶
+                  </button>
+                </div>
+                <div className="ko-ceo-pad-side">
+                  <button
+                    type="button"
+                    className={`ko-ceo-pad-chip${ceoSprintOn ? ' is-on' : ''}`}
+                    aria-pressed={ceoSprintOn}
+                    onClick={() => setCeoSprintOn((v) => !v)}
+                    title="Mode lari lebih cepat (Shift)"
+                  >
+                    <IconLabel icon="zap" size={12} gap={4}>Lari</IconLabel>
+                  </button>
+                  {nearDesk && (
+                    <button
+                      type="button"
+                      className="ko-ceo-pad-chip is-act"
+                      onClick={() => openCeoActorTalk(nearDesk.desk.key)}
+                    >
+                      <IconLabel icon="message" size={12} gap={4}>{nearDesk.agen.nama}</IconLabel>
+                    </button>
+                  )}
+                  {(ceoTelemetry.seatedSeat || ceoTelemetry.nearSeat) && (
+                    <button
+                      type="button"
+                      className={`ko-ceo-pad-chip${ceoTelemetry.seatedSeat ? ' is-on' : ' is-act'}`}
+                      onClick={() =>
+                        setCeoSitReq({ action: ceoTelemetry.seatedSeat ? 'stand' : 'sit', seq: Date.now() })
+                      }
+                    >
+                      <IconLabel icon="user" size={12} gap={4}>
+                        {ceoTelemetry.seatedSeat ? 'Berdiri [F]' : 'Duduk [F]'}
+                      </IconLabel>
+                    </button>
+                  )}
+                </div>
+                <small className="ko-ceo-hint">
+                  WASD/Panah: Jalan · Tangga timur: Lt. 1 ↔ Lt. 2 · F: Duduk di meja · V: First-Person · E: Interaksi
+                </small>
+              </div>
+            )}
+
+            {talkDesk && (
+              <HarvestMoonDialog
+                desk={talkDesk}
+                actorIndex={Math.max(0, desks.findIndex((d) => d.desk.key === talkDesk.desk.key))}
+                messages={ceoTalkMessages}
+                busy={ceoTalkBusy}
+                draft={ceoTalkDraft}
+                onDraftChange={setCeoTalkDraft}
+                onSend={(txt) => void sendCeoActorMessage(txt)}
+                onOpenDetail={() => {
+                  setCeoTalkKey(null);
+                  setOpen(talkDesk);
+                }}
+                onClose={() => setCeoTalkKey(null)}
+              />
+            )}
+          </>
+        );
+      })()}
 
       {open && (() => {
         const liveOpen = desks.find((d) => d.desk.key === open.desk.key) ?? open;
@@ -2419,6 +3268,7 @@ function Tag({
   spot,
   idle,
   phase,
+  reaction,
   isExecutingThisActor,
   elapsedSec,
   tickSec,
@@ -2430,6 +3280,7 @@ function Tag({
   spot: boolean;
   idle: IdleSpot | null;
   phase?: ActorDeskPhase;
+  reaction?: ActorLiveReaction | null;
   isExecutingThisActor: boolean;
   elapsedSec: number;
   tickSec: number;
@@ -2446,32 +3297,50 @@ function Tag({
     phase,
     tickSec,
   });
+  const liveExpr = resolveLiveReactionBadge(reaction);
   const idleSpotIcon: AppIconName | null =
     idle === 'kopi' || idle === 'pantry'
       ? 'coffee'
       : idle === 'papan'
         ? 'pin'
-        : idle === 'sofa' || idle === 'lounge'
-          ? 'message'
-          : idle === 'ibadah'
-            ? 'building'
-            : idle === 'rooftop'
-              ? 'leaf'
-              : idle === 'server'
-                ? 'server'
-                : idle === 'arsip'
-                  ? 'folder'
-                  : idle === 'rapat'
-                    ? 'users'
-                    : null;
-  const thinkIcon = workExpr?.icon ?? idleSpotIcon;
-  const thinkText = workExpr?.label ?? null;
-  const thinkMood = workExpr?.mood ?? 'idle';
+        : idle === 'sofa'
+          ? 'gamepad'
+          : idle === 'lounge'
+            ? 'bar-chart'
+            : idle === 'ibadah'
+              ? 'building'
+              : idle === 'rooftop'
+                ? 'leaf'
+                : idle === 'server'
+                  ? 'server'
+                  : idle === 'arsip'
+                    ? 'folder'
+                    : idle === 'rapat'
+                      ? 'users'
+                      : null;
+  const priorityLive =
+    liveExpr &&
+    (liveExpr.mood === 'happy' ||
+      reaction === 'stretch' ||
+      reaction === 'ceo_talk' ||
+      reaction === 'ceo_think' ||
+      reaction === 'ceo_wave' ||
+      reaction === 'ceo_bye');
+  const activeExpr =
+    workExpr && workExpr.mood === 'struggle'
+      ? workExpr
+      : priorityLive
+        ? liveExpr
+        : workExpr ?? liveExpr;
+  const thinkIcon = activeExpr?.icon ?? (!quiet ? idleSpotIcon : null);
+  const thinkText = activeExpr?.label ?? null;
+  const thinkMood = activeExpr?.mood ?? 'idle';
+  const showThinkPill = (!quiet || Boolean(liveExpr)) && Boolean(thinkIcon || thinkText) && !(d.bubble && spot);
   return (
     <div className="ko-tag" ref={refFn} data-act={a} style={{ ['--agent' as string]: d.desk.color }}>
       <div className="ko-tag-in">
         {!quiet && d.bubble && spot && a !== 'pulang' && <p className="ko-bubble">{d.bubble}</p>}
-        {!quiet && (thinkIcon || thinkText) && !(d.bubble && spot) && (
+        {showThinkPill && (
           <span className="ko-think" data-mood={thinkMood}>
             {thinkIcon && <AppIcon name={thinkIcon} size={11} />}
             {thinkText && <span>{thinkText}</span>}

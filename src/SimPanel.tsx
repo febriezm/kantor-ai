@@ -14,6 +14,7 @@ import {
   findApp,
   formatIndoDateInput,
   parseReportSections,
+  summarizeLatestAnomalies,
   type TaskChecklistItem,
   type WorkflowSimState,
   type WorkflowStage,
@@ -377,7 +378,7 @@ export default function SimPanel({
       : PIPELINE.findIndex((x) => x.stage === active.stage)
     : -1;
   const openCount = scopedTickets.filter((t) => t.stage !== 'done').length;
-  const anomCount = scopedAnomalies.reduce((n, a) => n + a.count, 0);
+  const anomCount = summarizeLatestAnomalies(state.anomalies, activeFloor).totalCount;
 
   useEffect(() => {
     setClarifyFollowUp('');

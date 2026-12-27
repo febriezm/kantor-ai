@@ -1663,6 +1663,17 @@ export function createApiHandler(opts = {}) {
           rootDir,
           state: store.get(),
           aiStore,
+          integrations: {
+            amora: getAmoraStatus(process.env, { db, rootDir }),
+            mcp: getMcpConfigStatus(process.env),
+            git: getGitCredentialsStatus(process.env, { db }),
+            email: getEmailStatus(process.env, { db }),
+            skills: skillsStore.getSummary(),
+          },
+          floorAccess: toPublicFloorAccess(resolveFloorAccess(req, auth)),
+          execution: executor.getStatus(),
+          skills: skillsStore.list(),
+          knowledgeDocs: readKnowledgeDocs(rootDir),
         });
         return json(res, 200, result);
       }

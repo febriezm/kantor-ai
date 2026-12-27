@@ -36,6 +36,8 @@ interface Props {
   onLockFloor?: (floor: number | 'all') => Promise<void> | void;
   pendingExecTicketId?: string | null;
   createModalReq?: number | null;
+  diffModalReq?: { ticketId: string; seq: number } | null;
+  commentModalReq?: { ticketId: string; seq: number } | null;
   onSelectTicket: (ticketId: string) => void;
   onOpenTicketFlow: (ticketId: string) => void;
   onSyncState?: (nextState: WorkflowSimState) => void;
@@ -127,6 +129,8 @@ export default function KanbanModal({
   onLockFloor,
   pendingExecTicketId = null,
   createModalReq = null,
+  diffModalReq = null,
+  commentModalReq = null,
   onSelectTicket,
   onOpenTicketFlow,
   onSyncState,
@@ -178,6 +182,8 @@ export default function KanbanModal({
     done: 'default',
   });
   const lastCreateReqRef = useRef<number | null>(createModalReq);
+  const lastDiffReqRef = useRef<number | null>(diffModalReq?.seq ?? null);
+  const lastCommentReqRef = useRef<number | null>(commentModalReq?.seq ?? null);
 
   useEffect(() => {
     if (createModalReq && open && lastCreateReqRef.current !== createModalReq) {
@@ -185,6 +191,20 @@ export default function KanbanModal({
       setCreateOpen(true);
     }
   }, [createModalReq, open]);
+
+  useEffect(() => {
+    if (diffModalReq && open && lastDiffReqRef.current !== diffModalReq.seq) {
+      lastDiffReqRef.current = diffModalReq.seq;
+      setDiffTicketId(diffModalReq.ticketId);
+    }
+  }, [diffModalReq, open]);
+
+  useEffect(() => {
+    if (commentModalReq && open && lastCommentReqRef.current !== commentModalReq.seq) {
+      lastCommentReqRef.current = commentModalReq.seq;
+      setCommentTicketId(commentModalReq.ticketId);
+    }
+  }, [commentModalReq, open]);
 
   useEffect(() => {
     setCommentDraft('');

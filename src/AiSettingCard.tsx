@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
 import { AppIcon, IconLabel, stripLeadingStatusEmoji, type AppIconName } from './Icons';
+import { evaluateInitialSetup } from './setupChecklist';
 import type { ConnectionTestResult, FloorAccessState, IntegrationStatus, KnowledgeDoc } from './SimPanel';
 import SkillsTab, { type CustomSkillItem, type SkillFormPayload } from './SkillsTab';
 import { APP_CATALOG, formatIndoDateInput, formatJakartaDateTime, formatJakartaTime } from './workflow';
@@ -1130,8 +1131,54 @@ export default function AiSettingCard({
         />
       )}
 
-      {tab === 'koneksi' && (
+      {tab === 'koneksi' && (() => {
+        const setupSummary = workerOnline && integrations ? evaluateInitialSetup(integrations, activeFloor) : null;
+        const singleMissingFl =
+          setupSummary && setupSummary.incompleteFloors.length === 1 ? setupSummary.incompleteFloors[0]! : null;
+        return (
         <div className="ko-sim-body ko-sim-kb-body">
+          {setupSummary && !setupSummary.allReady && (
+            <div className="ko-sim-card ko-koneksi-checklist is-warn">
+              <div className="ko-sim-card-top">
+                <b>
+                  <IconLabel icon="alert" size={15}>
+                    {singleMissingFl
+                      ? `Pengaturan Awal Wajib · ${singleMissingFl.label} (${singleMissingFl.doneCount}/${singleMissingFl.totalCount} Siap)`
+                      : `Pengaturan Awal Wajib (${setupSummary.doneCount}/${setupSummary.totalCount} Siap)`}
+                  </IconLabel>
+                </b>
+                <span className="ko-sim-badge warn">
+                  {setupSummary.missingItems.length} Perlu Diisi
+                </span>
+              </div>
+              <small>
+                {singleMissingFl
+                  ? `Lengkapi seluruh poin bertanda peringatan untuk ${singleMissingFl.label} di kartu Koneksi (kiri) dan Notifikasi Email (kanan).`
+                  : 'Lengkapi seluruh poin bertanda peringatan per lantai di kartu Koneksi (kiri) dan Notifikasi Email (kanan).'}
+              </small>
+              <div className="ko-koneksi-floors-list">
+                {setupSummary.incompleteFloors.map((fl) => (
+                  <div key={fl.floor} className="ko-koneksi-floor-group">
+                    {setupSummary.incompleteFloors.length > 1 && (
+                      <div className="ko-koneksi-floor-head">
+                        <b>{fl.label}</b>
+                        <span>{fl.doneCount}/{fl.totalCount} Siap</span>
+                      </div>
+                    )}
+                    <div className="ko-koneksi-chk-chips">
+                      {fl.items.map((it) => (
+                        <span key={`${fl.floor}-${it.id}`} className={`ko-koneksi-chk-chip ${it.ok ? 'ok' : 'warn'}`} title={it.statusText}>
+                          <IconLabel icon={it.ok ? 'check-circle' : 'alert'} size={12} gap={4}>
+                            {`${it.title}: ${it.statusText}`}
+                          </IconLabel>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="ko-sim-card ko-know-conn-card">
             <div className="ko-sim-card-top ko-know-conn-head">
               <div>
@@ -2042,7 +2089,8 @@ export default function AiSettingCard({
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'knowledge' && (
         <div className={`ko-sim-body ko-sim-kb-body ko-setting-kb-grid${floorApps.length === 1 ? ' is-single-floor' : ''}`}>

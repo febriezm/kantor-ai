@@ -34,24 +34,24 @@ t('timelapse empat babak, berulang', () => {
 });
 t('agen santai pergi dan kembali', () => {
   const seen = new Set();
-  for (let x = 0; x < 96; x += 0.5) seen.add(O.idleAt('pm', x).spot);
+  for (let x = 0; x < 192; x += 0.5) seen.add(O.idleAt('pm', x).spot);
   assert.ok(seen.has('meja') && seen.has('ibadah') && seen.has('rapat') && seen.size === 6);
 
   const seenDev = new Set();
-  for (let x = 0; x < 96; x += 0.5) seenDev.add(O.idleAt('developer', x).spot);
+  for (let x = 0; x < 192; x += 0.5) seenDev.add(O.idleAt('developer', x).spot);
   assert.ok(seenDev.has('server') && seenDev.has('rapat'));
 
   const seenF2 = new Set();
-  for (let x = 0; x < 96; x += 0.5) seenF2.add(O.idleAt('pm_ak', x).spot);
+  for (let x = 0; x < 192; x += 0.5) seenF2.add(O.idleAt('pm_ak', x).spot);
   assert.ok(seenF2.has('meja') && seenF2.has('rooftop') && seenF2.has('lounge') && seenF2.has('arsip') && seenF2.has('rapat') && !seenF2.has('ibadah'));
 
   const seenDevAk = new Set();
-  for (let x = 0; x < 96; x += 0.5) seenDevAk.add(O.idleAt('developer_ak', x).spot);
+  for (let x = 0; x < 192; x += 0.5) seenDevAk.add(O.idleAt('developer_ak', x).spot);
   assert.ok(seenDevAk.has('pantry') && seenDevAk.has('rapat'));
 
-  // Detik 36 (jendela 32..48): seluruh tim di Lantai 1 & Lantai 2 serentak rapat bersama di Ruang Rapat
+  // Detik 75 (jendela 64..96): seluruh tim di Lantai 1 & Lantai 2 serentak rapat bersama di Ruang Rapat
   for (const k of ['pm', 'anomali', 'developer', 'tester', 'techwriter', 'pm_ak', 'anomali_ak', 'developer_ak', 'tester_ak', 'techwriter_ak']) {
-    const res = O.idleAt(k, 36);
+    const res = O.idleAt(k, 75);
     assert.equal(res.spot, 'rapat');
     assert.equal(res.k, 1);
   }
@@ -3258,6 +3258,177 @@ try {
     assert.ok(Array.isArray(chatResUpload.data.attachments) && chatResUpload.data.attachments.length === 1);
     assert.ok(String(chatResUpload.data.attachments[0].extractedText).includes('Pipa PVC 2 Inch'));
     assert.ok(String(chatResUpload.data.reply).includes('Pipa PVC 2 Inch'));
+    // Uji pemahaman pengetahuan utuh Kantor AI + kondisi live (koneksi, key lantai, skills, knowledge)
+    assert.ok(chatMod.KANTOR_AI_KNOWLEDGE_DOC.includes('SIMENTOR'));
+    assert.ok(chatMod.KANTOR_AI_KNOWLEDGE_DOC.includes('AKSARA'));
+    assert.ok(chatMod.KANTOR_AI_KNOWLEDGE_DOC.includes('17 Gaya 3D'));
+    assert.equal(chatMod.parseChatActions('Kenapa tombol eksekusi di Lantai 2 terkunci?', null).length, 0);
+    assert.equal(chatMod.parseChatActions('Apa fungsi setting koneksi?', null).length, 0);
+    const actKnowledge = chatMod.parseChatActions('Buka setting knowledge', null);
+    assert.ok(actKnowledge.some((a) => a.type === 'open_setting' && a.tab === 'knowledge'));
+    // Uji seluruh perintah fitur, menu, modal, tema gaya, panel, & agent melalui Chat Bot
+    const ticketStateForCmd = { tickets: [{ id: 'AMR-201', appKey: 'akuntansi' }] };
+    assert.ok(chatMod.parseChatActions('Ganti tema hologram', null).some((a) => a.type === 'switch_gaya' && a.gayaId === 'hologram'));
+    assert.ok(chatMod.parseChatActions('Pakai tema pecel lele', null).some((a) => a.type === 'switch_gaya' && a.gayaId === 'pecellele'));
+    assert.ok(chatMod.parseChatActions('Ubah gaya menjadi balok kayu', null).some((a) => a.type === 'switch_gaya' && a.gayaId === 'kayu'));
+    assert.ok(chatMod.parseChatActions('Buka daftar gaya', null).some((a) => a.type === 'open_gaya_menu'));
+    assert.ok(chatMod.parseChatActions('Buka Kanban', null).some((a) => a.type === 'open_kanban'));
+    assert.ok(chatMod.parseChatActions('Buat task baru', null).some((a) => a.type === 'open_create_task'));
+    assert.ok(chatMod.parseChatActions('Buka setting skills', null).some((a) => a.type === 'open_setting' && a.tab === 'skills'));
+    assert.ok(chatMod.parseChatActions('Tes koneksi', null).some((a) => a.type === 'test_connections'));
+    assert.ok(chatMod.parseChatActions('Buka Maintenance PDAM', null).some((a) => a.type === 'open_maintenance'));
+    assert.ok(chatMod.parseChatActions('Buka Mission Board selesai', null).some((a) => a.type === 'open_mission_board' && a.missionFilter === 'selesai'));
+    assert.ok(chatMod.parseChatActions('Buka panel anomali lantai 1', null).some((a) => a.type === 'open_anomaly_panel' && a.floor === 1));
+    assert.ok(chatMod.parseChatActions('Reset kamera', null).some((a) => a.type === 'reset_camera'));
+    assert.ok(chatMod.parseChatActions('Buka menu notifikasi', null).some((a) => a.type === 'open_notif'));
+    assert.ok(chatMod.parseChatActions('Tandai semua notifikasi dibaca', null).some((a) => a.type === 'mark_notif_read'));
+    assert.ok(chatMod.parseChatActions('Matikan suara ping', null).some((a) => a.type === 'toggle_notif_sound' && a.enabled === false));
+    assert.ok(chatMod.parseChatActions('Buka diff kode AMR-201', ticketStateForCmd).some((a) => a.type === 'open_diff' && a.ticketId === 'AMR-201'));
+    assert.ok(chatMod.parseChatActions('Buka komentar AMR-201', ticketStateForCmd).some((a) => a.type === 'open_comment' && a.ticketId === 'AMR-201'));
+    assert.ok(chatMod.parseChatActions('Eksekusi AMR-201', ticketStateForCmd).some((a) => a.type === 'execute_ticket' && a.ticketId === 'AMR-201'));
+    assert.ok(chatMod.parseChatActions('Hentikan eksekusi AI', null).some((a) => a.type === 'stop_execution'));
+    assert.ok(chatMod.parseChatActions('Buka profil agen Developer', null).some((a) => a.type === 'open_agent' && a.agentKey === 'developer'));
+    assert.ok(chatMod.parseChatActions('Buka pengaturan awal wajib', null).some((a) => a.type === 'open_setup_modal'));
+    assert.ok(chatMod.parseChatActions('Tutup semua panel', null).some((a) => a.type === 'close_all_panels'));
+    const extracted = chatMod.extractAiEmittedActions('Siap diubah!\n[KANTOR_ACTION:switch_gaya|angkringan] [KANTOR_ACTION:open_diff|AMR-201]', ticketStateForCmd);
+    assert.equal(extracted.reply, 'Siap diubah!');
+    assert.ok(extracted.actions.some((a) => a.type === 'switch_gaya' && a.gayaId === 'angkringan'));
+    assert.ok(extracted.actions.some((a) => a.type === 'open_diff' && a.ticketId === 'AMR-201'));
+    assert.ok(chatMod.parseChatActions('Masuk mode CEO First-Person', null).some((a) => a.type === 'enter_ceo_mode' && a.ceoView === 'first'));
+    assert.ok(chatMod.parseChatActions('Ganti kamera Third-Person', null).some((a) => a.type === 'set_ceo_view' && a.ceoView === 'third'));
+    assert.ok(chatMod.parseChatActions('Keluar mode CEO', null).some((a) => a.type === 'exit_ceo_mode'));
+    const extractedCeo = chatMod.extractAiEmittedActions('Selamat berkeliling!\n[KANTOR_ACTION:enter_ceo_mode|first]', null);
+    assert.ok(extractedCeo.actions.some((a) => a.type === 'enter_ceo_mode' && a.ceoView === 'first'));
+
+    const richCtx = chatMod.buildChatContextSummary({
+      activeFloor: 2,
+      state: {
+        activeTicketId: 'AMR-201',
+        tickets: [{ id: 'AMR-201', appKey: 'akuntansi', stage: 'dev_work', title: 'Perbaiki jurnal DPH', devBranch: 'feat/amr-201-akuntansi', pdam: 'PDAM Tirta Sukapura', kind: 'bug', createdAt: '10:00', time: '10:00', pmNotes: [], qaNotes: [], logs: [], dbAdjustedByUser: false }],
+        anomalies: [],
+      },
+      integrations: {
+        amora: { mode: 'rest', configured: true, floors: { '1': { configured: true, tokenMeta: { expired: false } }, '2': { configured: false } } },
+        git: { floors: { '1': { configured: true, username: 'ops-inv' }, '2': { configured: false } } },
+        mcp: { http: { configured: true, database: 'db_inventori_sukapura' }, akuntansi: { configured: true, database: 'db_accis_sukapura_tasik' } },
+        email: { enabled: true, smtpConfigured: true, anyRecipientConfigured: true, toGlobalList: ['lead@pdam.id'], host: 'smtp.gmail.com' },
+        skills: { count: 1, activeCount: 1 },
+      },
+      floorAccess: {
+        anyRequired: true,
+        floors: {
+          '1': { floor: 1, required: true, unlocked: true, operator: 'Budi' },
+          '2': { floor: 2, required: true, unlocked: false, operator: null },
+        },
+      },
+      execution: { status: 'running', runningTicketId: 'AMR-201', currentAction: 'Editing controller' },
+      skills: [{ id: 'zero', name: 'Zero Bug Phalcon', description: 'Validasi strict', enabled: true, roles: ['all'] }],
+      knowledgeDocs: [{ appKey: 'akuntansi', file: 'knowledge/akuntansi.md', title: 'Knowledge Akuntansi', content: 'AKSARA Phalcon 5 Phoenix' }],
+    });
+    const richPrompt = chatMod.buildGeneralPurposePrompt({
+      message: 'Kenapa tidak bisa eksekusi task di Lantai 2?',
+      context: richCtx,
+    });
+    assert.ok(richPrompt.includes('PENGETAHUAN LENGKAP APLIKASI KANTOR AI'));
+    assert.ok(richPrompt.includes('Lt.2=TERKUNCI'));
+    assert.ok(richPrompt.includes('Zero Bug Phalcon'));
+    assert.ok(richPrompt.includes('knowledge/akuntansi.md'));
+
+    const lockAnswer = await chatMod.processAgentChat({
+      message: 'Kenapa tombol eksekusi di Lantai 2 terkunci?',
+      activeFloor: 2,
+      allowCli: false,
+      floorAccess: {
+        anyRequired: true,
+        floors: {
+          '1': { floor: 1, required: true, unlocked: true, operator: 'Budi' },
+          '2': { floor: 2, required: true, unlocked: false },
+        },
+      },
+      integrations: {
+        amora: { mode: 'rest', configured: true, floors: { '1': { configured: true }, '2': { configured: false } } },
+        git: { floors: { '1': { configured: true }, '2': { configured: false } } },
+        mcp: { http: { configured: true }, akuntansi: { configured: true } },
+        email: { enabled: true, smtpConfigured: true, anyRecipientConfigured: true, toGlobalList: ['lead@pdam.id'] },
+      },
+    });
+    assert.ok(String(lockAnswer.reply).includes('Key Lantai 2 masih terkunci'));
+    assert.ok(String(lockAnswer.reply).includes('Setup Awal Wajib'));
+
+    // Uji anomali dengan audit berulang tidak dihitung ganda (hanya hitung audit terbaru per app)
+    const { summarizeLatestAnomalies } = (
+      await runnerImport(path.join(root, 'src/workflow.ts'), {
+        root,
+        configFile: false,
+        cacheDir: path.join(os.tmpdir(), 'kantor-vite'),
+        logLevel: 'error',
+      })
+    ).module;
+    const repeatedAnomalyState = {
+      tickets: [],
+      anomalies: [
+        {
+          id: 'ANM-902',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'inventori',
+          summary: '15 temuan',
+          count: 15,
+          reportedAt: '13:00',
+          reportedDate: '27 Desember 2026',
+          details: [{ judul: 'Stok Minus', rincian: '15 barang minus', tabel: 'simentor_stok', jumlah: 15, tingkat: 'tinggi' }],
+        },
+        {
+          id: 'ANM-901',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'inventori',
+          summary: '15 temuan',
+          count: 15,
+          reportedAt: '11:00',
+          reportedDate: '27 Desember 2026',
+          details: [{ judul: 'Stok Minus', rincian: '15 barang minus', tabel: 'simentor_stok', jumlah: 15, tingkat: 'tinggi' }],
+        },
+        {
+          id: 'ANM-900',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'inventori',
+          summary: '15 temuan',
+          count: 15,
+          reportedAt: '09:00',
+          reportedDate: '27 Desember 2026',
+          details: [{ judul: 'Stok Minus', rincian: '15 barang minus', tabel: 'simentor_stok', jumlah: 15, tingkat: 'tinggi' }],
+        },
+        {
+          id: 'ANM-899',
+          pdam: 'PDAM Tirta Sukapura',
+          appKey: 'akuntansi',
+          summary: '2 temuan',
+          count: 2,
+          reportedAt: '09:00',
+          reportedDate: '27 Desember 2026',
+          details: [{ judul: 'Selisih Jurnal', rincian: '2 jurnal', tabel: 'mjournal', jumlah: 2, tingkat: 'sedang' }],
+        },
+      ],
+    };
+    const sumL1 = summarizeLatestAnomalies(repeatedAnomalyState.anomalies, 1);
+    assert.equal(sumL1.totalCount, 15);
+    assert.equal(sumL1.latestByApp.length, 1);
+    assert.equal(sumL1.auditCountByApp.inventori, 3);
+    const anomCtx = chatMod.buildChatContextSummary({
+      state: repeatedAnomalyState,
+      activeFloor: 1,
+    });
+    assert.equal(anomCtx.anomalyTotal, 15);
+    assert.equal(anomCtx.anomalies.length, 1);
+    assert.equal(anomCtx.anomalies[0].auditRuns, 3);
+    const anomChatReply = await chatMod.processAgentChat({
+      message: 'Tampilkan temuan anomali khususnya pada lantai satu',
+      activeFloor: 'all',
+      state: repeatedAnomalyState,
+      allowCli: false,
+    });
+    assert.ok(String(anomChatReply.reply).includes('15'));
+    assert.ok(!String(anomChatReply.reply).includes('45'));
+    assert.ok(String(anomChatReply.reply).includes('3× audit'));
     // Uji GET /api/chat/attachments melayani file chat dan menolak path traversal
     const uploadedBasename = path.basename(chatResUpload.data.attachments[0].localPath);
     const attGetRes = await new Promise((resolve) => {
@@ -3366,5 +3537,236 @@ try {
     mailDb?.close();
     if (fsSync.existsSync(tmpMailDir)) fsSync.rmSync(tmpMailDir, { recursive: true, force: true });
   }
+}
+
+{
+  // Uji evaluateInitialSetup per lantai: checklist wajib Token JWT Amora, Git Push, MCP DB, dan Notifikasi Email
+  const S = (await runnerImport(path.join(root, 'src/setupChecklist.ts'), { root, configFile: false, cacheDir: path.join(os.tmpdir(), 'kantor-vite'), logLevel: 'error' })).module;
+
+  const emptyAll = S.evaluateInitialSetup(null, 'all');
+  assert.equal(emptyAll.allReady, false);
+  assert.equal(emptyAll.doneCount, 0);
+  assert.equal(emptyAll.totalCount, 8);
+  assert.deepEqual(emptyAll.incompleteFloors.map((f) => f.floor), [1, 2]);
+  const emptyF1 = S.evaluateInitialSetup(null, 1);
+  assert.equal(emptyF1.totalCount, 4);
+  assert.deepEqual(emptyF1.missingItems.map((i) => i.id), ['amora', 'git', 'mcp', 'email']);
+
+  // Jika Lantai 1 sudah lengkap semua, Lantai 1 TIDAK muncul di incompleteFloors -> hanya Lantai 2 yang muncul
+  const f1DoneF2Partial = S.evaluateInitialSetup({
+    amora: {
+      mode: 'rest',
+      configured: true,
+      floors: {
+        '1': { configured: true, tokenMeta: { expired: false } },
+        '2': { configured: true, tokenMeta: { expired: true } },
+      },
+    },
+    git: {
+      floors: {
+        '1': { configured: true },
+        '2': { configured: false },
+      },
+    },
+    mcp: {
+      http: { configured: true },
+      akuntansi: { configured: true },
+    },
+    email: {
+      enabled: true,
+      smtpConfigured: true,
+      anyRecipientConfigured: true,
+      toGlobalList: [],
+      toFloor1List: ['inv@pdam.id'],
+      toFloor2List: [],
+      host: 'smtp.gmail.com',
+    },
+  }, 'all');
+  assert.equal(f1DoneF2Partial.allReady, false);
+  assert.deepEqual(f1DoneF2Partial.incompleteFloors.map((f) => f.floor), [2]);
+  const f1OnlyCheck = S.evaluateInitialSetup({
+    amora: { mode: 'rest', configured: true, floors: { '1': { configured: true, tokenMeta: { expired: false } } } },
+    git: { floors: { '1': { configured: true } } },
+    mcp: { http: { configured: true } },
+    email: { enabled: true, smtpConfigured: true, toGlobalList: [], toFloor1List: ['inv@pdam.id'], toFloor2List: [] },
+  }, 1);
+  assert.equal(f1OnlyCheck.allReady, true);
+  assert.equal(f1OnlyCheck.incompleteFloors.length, 0);
+  const f2OnlyCheck = f1DoneF2Partial.incompleteFloors[0];
+  assert.equal(f2OnlyCheck.doneCount, 1); // MCP Lt.2 siap; JWT expired + Git kosong + Email Lt.2/Global kosong
+  assert.deepEqual(f2OnlyCheck.missingItems.map((i) => i.id), ['amora', 'git', 'email']);
+  assert.ok(f2OnlyCheck.missingItems[0].statusText.includes('kedaluwarsa'));
+
+  const fullRestSummary = S.evaluateInitialSetup({
+    amora: {
+      mode: 'rest',
+      configured: true,
+      floors: {
+        '1': { configured: true, tokenMeta: { expired: false } },
+        '2': { configured: true, tokenMeta: { expired: false } },
+      },
+    },
+    git: {
+      floors: {
+        '1': { configured: true },
+        '2': { configured: true },
+      },
+    },
+    mcp: {
+      http: { configured: true },
+      akuntansi: { configured: true },
+    },
+    email: {
+      enabled: true,
+      smtpConfigured: true,
+      anyRecipientConfigured: true,
+      toGlobalList: ['lead@pdam.id'],
+      toFloor1List: [],
+      toFloor2List: [],
+      host: 'smtp.gmail.com',
+    },
+  }, 'all');
+  assert.equal(fullRestSummary.allReady, true);
+  assert.equal(fullRestSummary.doneCount, 8);
+  assert.equal(fullRestSummary.incompleteFloors.length, 0);
+
+  const mcpModeSummary = S.evaluateInitialSetup({
+    amora: { mode: 'mcp', configured: true },
+    git: { floors: { '1': { configured: false }, '2': { configured: false } } },
+    mcp: { http: { configured: false }, akuntansi: { configured: false } },
+    email: { enabled: false, smtpConfigured: false, anyRecipientConfigured: false },
+  }, 1);
+  assert.equal(mcpModeSummary.items.find((i) => i.id === 'amora').ok, true);
+  assert.equal(mcpModeSummary.doneCount, 1);
+  n++;
+}
+
+{
+  // Uji navigasi 3D Mode CEO (kolisi dinding, melewati pintu ruangan, & naik tangga Lt.1 -> Lt.2)
+  const C = (await runnerImport(path.join(root, 'src/ceoWalk.ts'), { root, configFile: false, cacheDir: path.join(os.tmpdir(), 'kantor-vite'), logLevel: 'error' })).module;
+  assert.equal(C.ceoFloorAtY(0), 1);
+  assert.equal(C.ceoFloorAtY(C.CEO_FLOOR2_Y), 2);
+  assert.equal(C.ceoRoomNameAt(-4.5, 0, -5.0), 'Ruang PM & Anomali');
+  assert.equal(C.ceoRoomNameAt(-9.0, 0, 1.0), 'Ruang Server');
+  assert.equal(C.ceoRoomNameAt(-9.0, C.CEO_FLOOR2_Y, 1.0), 'Ruang Arsip Audit');
+  assert.equal(C.ceoRoomNameAt(-8.0, 0, 6.0), 'Mushola');
+  assert.equal(C.ceoRoomNameAt(-8.0, C.CEO_FLOOR2_Y, 6.0), 'Rooftop Cafe');
+  assert.equal(C.ceoRoomNameAt(11.6, 1.5, 1.0), 'Tangga Lt. 1 ↔ Lt. 2');
+
+  // Tembok solid Ruang PM di x=-6.0, z=-2.7 harus menahan langkah menembus -2.7
+  const blockedWall = C.stepCeoPosition({ x: -6.0, y: 0, z: -2.2 }, 0, -0.45);
+  assert.ok(blockedWall.z > -2.6);
+  // Pintu Ruang PM di x=-3.5 bisa dilewati menuju Ruang PM
+  let pmWalk = { x: -3.5, y: 0, z: -2.0 };
+  for (let i = 0; i < 6; i++) pmWalk = C.stepCeoPosition(pmWalk, 0, -0.25);
+  assert.ok(pmWalk.z < -2.9);
+  assert.equal(C.ceoRoomNameAt(pmWalk.x, pmWalk.y, pmWalk.z), 'Ruang PM & Anomali');
+
+  // Naik & turun tangga eksterior sisi timur dengan langkah kecil 60fps (0.04m/langkah) tanpa nyangkut
+  let stairUp = { x: 10.6, y: 0, z: 2.7 };
+  for (let i = 0; i < 25; i++) stairUp = C.stepCeoPosition(stairUp, 0.04, 0);
+  assert.ok(C.isOnExteriorStairs(stairUp.x));
+  for (let i = 0; i < 125; i++) stairUp = C.stepCeoPosition(stairUp, 0, -0.04);
+  assert.equal(C.ceoFloorAtY(stairUp.y), 2);
+  assert.ok(stairUp.y >= C.CEO_FLOOR2_Y - 0.01);
+  // Keluar mulus dari bordes atas ke dalam Lantai 2 (langkah 0.04m/frame)
+  for (let i = 0; i < 28; i++) stairUp = C.stepCeoPosition(stairUp, -0.04, 0);
+  assert.equal(C.isOnExteriorStairs(stairUp.x), false);
+  assert.ok(stairUp.x < 10.75);
+  assert.equal(C.ceoFloorAtY(stairUp.y), 2);
+
+  // Turun kembali dari Lantai 2 -> tangga -> masuk Lantai 1 (termasuk dari bibir tangga z = 3.25)
+  let stairDown = { x: 10.6, y: C.CEO_FLOOR2_Y, z: -1.85 };
+  for (let i = 0; i < 25; i++) stairDown = C.stepCeoPosition(stairDown, 0.04, 0);
+  assert.ok(C.isOnExteriorStairs(stairDown.x));
+  for (let i = 0; i < 130; i++) stairDown = C.stepCeoPosition(stairDown, 0, 0.04);
+  assert.equal(C.ceoFloorAtY(stairDown.y), 1);
+  for (let i = 0; i < 28; i++) stairDown = C.stepCeoPosition(stairDown, -0.04, 0);
+  assert.equal(C.isOnExteriorStairs(stairDown.x), false);
+  assert.ok(stairDown.x < 10.75);
+  assert.equal(C.ceoFloorAtY(stairDown.y), 1);
+
+  // Pastikan seluruh pintu ruangan bebas dilewati (Meeting, Server/Arsip, Koridor Selatan, Mushola/Rooftop, Pantry)
+  const testPass = (start, dx, dz, steps, expectedRoom) => {
+    let p = { ...start };
+    for (let i = 0; i < steps; i++) p = C.stepCeoPosition(p, dx, dz);
+    assert.equal(C.ceoRoomNameAt(p.x, p.y, p.z), expectedRoom);
+  };
+  testPass({ x: 4.85, y: 0, z: -2.0 }, 0, -0.05, 30, 'Ruang Meeting');
+  testPass({ x: -6.5, y: 0, z: 2.2 }, -0.05, 0, 30, 'Ruang Server');
+  testPass({ x: -6.5, y: C.CEO_FLOOR2_Y, z: 2.2 }, -0.05, 0, 30, 'Ruang Arsip Audit');
+  testPass({ x: 3.55, y: 0, z: 2.8 }, 0, 0.05, 30, 'Dapur & Pantry');
+  testPass({ x: 3.55, y: 0, z: 4.3 }, -0.05, 0, 30, 'Santai & Lounge');
+  testPass({ x: -4.2, y: 0, z: 4.5 }, -0.05, 0, 30, 'Mushola');
+  testPass({ x: -4.2, y: C.CEO_FLOOR2_Y, z: 4.5 }, -0.05, 0, 30, 'Rooftop Cafe');
+  testPass({ x: 2.2, y: 0, z: 4.5 }, 0.05, 0, 30, 'Dapur & Pantry');
+
+  // Kursi/meja duduk CEO mencakup seluruh 10 meja agen & seluruh meja rapat/cafe/pantry/rooftop/lounge
+  const ceoTestDesks = O.officeDesks(1, '09:00');
+  const seats = C.buildAllCeoSeats(ceoTestDesks);
+  assert.ok(seats.filter((s) => Boolean(s.deskKey)).length === ceoTestDesks.length);
+  assert.equal(seats.filter((s) => s.label === 'Meja Cafe Bar' && s.yOffset === 0.18).length, 5);
+  assert.ok(seats.some((s) => s.id === 'pm_piano_1' && s.floor === 1));
+  assert.ok(seats.some((s) => s.id === 'lounge_1_5' && s.yOffset === -0.16));
+  assert.ok(seats.some((s) => s.label === 'Meja Meeting Lt. 1' && s.floor === 1 && s.yOffset === -0.02));
+  assert.ok(seats.some((s) => s.label === 'Meja Meeting Bundar' && s.floor === 2));
+  assert.ok(seats.some((s) => s.label === 'Meja Bistro Pantry' && s.floor === 2));
+  assert.ok(seats.some((s) => s.label === 'Meja Rooftop Cafe' && s.floor === 2));
+  assert.ok(seats.some((s) => s.label === 'Meja Game Lounge' && s.floor === 1));
+  assert.ok(seats.some((s) => s.label === 'Meja Executive Lounge' && s.floor === 2));
+  const nearPmSeat = C.nearestCeoSeat(seats, -4.6, 1, -5.0);
+  assert.ok(nearPmSeat && nearPmSeat.deskKey === 'pm' && Math.abs(nearPmSeat.x - (-4.5)) < 0.05);
+
+  // Kolisi benda/furnitur solid pada Lt. 1 & Lt. 2 (CEO tidak menembus meja kerja, rapat, bar, bistro, rak server, sofa)
+  const blkDesk = C.stepCeoPosition({ x: -3.8, y: 0, z: 1.05 }, 0, -0.35);
+  assert.ok(blkDesk.z > 0.72); // Menabrak sisi selatan meja Developer
+  const blkMeet1 = C.stepCeoPosition({ x: 5.0, y: 0, z: -4.4 }, 0, -0.4);
+  assert.ok(blkMeet1.z > -4.72); // Menabrak meja rapat oak Lt.1
+  const blkMeet2 = C.stepCeoPosition({ x: 3.2, y: C.CEO_FLOOR2_Y, z: -3.8 }, 0, -0.4);
+  assert.ok(blkMeet2.z > -4.12); // Menabrak meja bundar Lt.2
+  const blkCafe = C.stepCeoPosition({ x: 7.1, y: 0, z: 6.72 }, 0, -0.4);
+  assert.ok(blkCafe.z > 6.42); // Menabrak island Cafe Bar Lt.1
+  const blkServer = C.stepCeoPosition({ x: -9.8, y: 0, z: 0.6 }, -0.4, 0);
+  assert.ok(blkServer.x > -10.2); // Menabrak rak server Lt.1
+  const blkSofa = C.stepCeoPosition({ x: 1.45, y: 0, z: 7.0 }, 0.4, 0);
+  assert.ok(blkSofa.x < 1.75); // Menabrak sofa panjang lounge
+
+  // Kursi-kursi di seluruh lantai juga solid dan tidak dapat ditembus CEO maupun aktor
+  assert.equal(C.isWalkableForFloor(-3.8, 1, 1.02, 0.24), false); // Kursi Developer
+  assert.equal(C.isWalkableForFloor(-4.5, 1, -5.2, 0.24), false); // Kursi Tamu PM
+  assert.equal(C.isWalkableForFloor(2.8, 1, -5.5, 0.24), false); // Kursi Meeting Lt.1
+  assert.equal(C.isWalkableForFloor(7.08, 1, 6.74, 0.24), false); // Bar stool Cafe Lt.1
+  assert.equal(C.isWalkableForFloor(7.2, 2, 7.05, 0.24), false); // Kursi Bistro Pantry Lt.2
+  assert.equal(C.isWalkableForFloor(-9.25, 2, 5.55, 0.24), false); // Kursi Rooftop Cafe Lt.2
+  assert.equal(C.isWalkableForFloor(-7.75, 2, 0.25, 0.24), false); // Kursi Scanner Arsip Lt.2
+  const blkDevChair = C.stepCeoPosition({ x: -3.8, y: 0, z: 1.65 }, 0, -0.4);
+  assert.ok(blkDevChair.z > 1.32); // CEO tertahan oleh kursi Developer
+
+  // CEO tidak menembus aktor yang sedang berada pada lantai yang sama
+  const ceoBlockedByActor = C.stepCeoPosition({ x: 3.55, y: 0, z: 2.15 }, 0, -0.45, [{ x: 3.55, z: 1.45 }]);
+  assert.ok(ceoBlockedByActor.z >= 1.98); // Tertahan minimal CEO_RADIUS + 0.26 = 0.54m di depan aktor
+
+  // Semua kursi dari buildAllCeoSeats memiliki posisi keluar stepOutOfSeat yang bebas kolisi
+  for (const s of seats) {
+    const out = C.stepOutOfSeat(s);
+    assert.ok(C.isWalkableForFloor(out.x, s.floor, out.z, C.CEO_RADIUS), `stepOutOfSeat gagal untuk ${s.id}`);
+  }
+
+  // Jalur A* aktor antar-ruangan bebas dari dinding, kursi, maupun benda solid (Lt.1 & Lt.2)
+  const pathF1 = C.findWalkableFloorPath(-4.95, -6.92, 6.38, 6.7, 1);
+  assert.ok(pathF1.length >= 4);
+  for (let i = 1; i < pathF1.length - 1; i++) {
+    assert.ok(C.isWalkableForFloor(pathF1[i][0], 1, pathF1[i][1], 0.2), `titik jalur Lt.1 ${i} menabrak benda`);
+  }
+  const pathF2 = C.findWalkableFloorPath(-4.95, -6.92, -8.09, 5.55, 2);
+  assert.ok(pathF2.length >= 4);
+  for (let i = 1; i < pathF2.length - 1; i++) {
+    assert.ok(C.isWalkableForFloor(pathF2[i][0], 2, pathF2[i][1], 0.2), `titik jalur Lt.2 ${i} menabrak benda`);
+  }
+
+  // Di Lantai 2 di luar bordes tidak boleh jatuh keluar sisi timur (x=10.6, z=5.0 tertahan)
+  const f2Edge = C.stepCeoPosition({ x: 10.6, y: C.CEO_FLOOR2_Y, z: 5.0 }, 0.3, 0);
+  assert.ok(f2Edge.x <= 10.75);
+  n++;
 }
 console.log(`${n} tes lulus`);

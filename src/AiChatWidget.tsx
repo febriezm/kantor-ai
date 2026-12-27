@@ -14,20 +14,53 @@ import { formatJakartaTime } from './workflow';
 export interface AgentChatAction {
   type:
     | 'open_kanban'
+    | 'close_kanban'
     | 'open_create_task'
     | 'open_setting'
+    | 'close_setting'
+    | 'test_connections'
     | 'open_maintenance'
+    | 'close_maintenance'
     | 'switch_floor'
     | 'focus_anomaly'
+    | 'open_anomaly_panel'
+    | 'close_anomaly_panel'
     | 'trigger_anomaly'
+    | 'reset_camera'
+    | 'open_mission_board'
+    | 'close_mission_board'
     | 'select_ticket'
-    | 'switch_gaya';
+    | 'open_diff'
+    | 'open_comment'
+    | 'execute_ticket'
+    | 'stop_execution'
+    | 'switch_gaya'
+    | 'open_gaya_menu'
+    | 'close_gaya_menu'
+    | 'open_notif'
+    | 'close_notif'
+    | 'mark_notif_read'
+    | 'clear_notif'
+    | 'toggle_notif_sound'
+    | 'open_agent'
+    | 'close_agent'
+    | 'open_setup_modal'
+    | 'close_setup_modal'
+    | 'close_all_panels'
+    | 'lock_dashboard'
+    | 'enter_ceo_mode'
+    | 'exit_ceo_mode'
+    | 'set_ceo_view';
   label: string;
   tab?: 'ai' | 'koneksi' | 'skills' | 'knowledge';
   floor?: 1 | 2 | 'all';
   appKey?: string;
   ticketId?: string;
   gayaId?: string;
+  missionFilter?: 'all' | 'masuk' | 'progress' | 'selesai';
+  agentKey?: string;
+  enabled?: boolean;
+  ceoView?: 'first' | 'third';
 }
 
 export interface ChatAttachmentMeta {
@@ -65,8 +98,14 @@ interface Props {
   authenticated?: boolean;
   localContext?: {
     todoCount: number;
+    inProgressCount?: number;
+    reviewQaCount?: number;
+    doneCount?: number;
     anomalyTotal: number;
     floorLabel: string;
+    setupReady?: boolean;
+    floorLocked?: boolean;
+    aiSignedIn?: boolean;
   };
   onExecuteActions?: (actions: AgentChatAction[]) => void;
 }
@@ -76,9 +115,9 @@ const MAX_CHAT_FILES = 6;
 const MAX_CHAT_FILE_BYTES = 15 * 1024 * 1024;
 
 const QUICK_PROMPTS = [
+  'Ringkasan status task, koneksi & anomali saat ini',
+  'Jelaskan alur kerja & fitur Kantor AI',
   'Brainstorming 3 ide fitur baru dalam bentuk tabel',
-  'Ringkasan task To Do & anomali saat ini',
-  'Tulis email update progres singkat bahasa Inggris',
 ] as const;
 
 function isImageAttachment(name?: string, mimeType?: string): boolean {
@@ -307,24 +346,39 @@ function buildAuthGateReply(msg: string): string {
 
 function buildOfflineDashboardReply(
   msg: string,
-  ctx?: { todoCount: number; anomalyTotal: number; floorLabel: string },
+  ctx?: Props['localContext'],
   opts?: { regenerate?: boolean },
 ): { reply: string; actions: AgentChatAction[] } {
   const lower = msg.toLowerCase();
   const actions: AgentChatAction[] = [];
-  const isQuestion = /\b(cara|bagaimana|apa|contoh|jelaskan|tulis|buatkan)\b/i.test(lower);
+  const isQuestion =
+    /\?$/.test(lower.trim()) ||
+    /\b(cara|bagaimana|apa|siapa|kenapa|mengapa|fitur|fungsi|status|contoh|jelaskan|tulis|buatkan)\b/i.test(lower);
 
   if (!isQuestion) {
-    if (/\b(buka|tampilkan|lihat)\s+(papan\s+)?kanban\b/i.test(lower)) {
+    if (/\b(tutup|bersihkan)\s+(semua\s+)?(modal|panel|jendela|layar)\b/i.test(lower)) {
+      actions.push({ type: 'close_all_panels', label: 'Tutup Semua Panel' });
+    } else if (/\b(buka|tampilkan|lihat)\s+(papan\s+)?kanban\b/i.test(lower)) {
       actions.push({ type: 'open_kanban', label: 'Buka Kanban Board' });
-    } else if (/\b(buat|tambah)\s+task\b/i.test(lower)) {
+    } else if (/\btutup\s+(papan\s+)?kanban\b/i.test(lower)) {
+      actions.push({ type: 'close_kanban', label: 'Tutup Kanban Board' });
+    } else if (/\b(buat\s+task|tambah\s+task|task\s+baru)\b/i.test(lower)) {
       actions.push({ type: 'open_create_task', label: '+ Buat Task Baru' });
-    } else if (/\b(buka|lihat)\s+(menu\s+)?setting\b/i.test(lower)) {
-      const tab = /\b(smtp|koneksi|email|jwt|git)\b/i.test(lower) ? 'koneksi' : 'ai';
+    } else if (/\b(buka|lihat)\s+(menu\s+)?setting\b|\b(buka|ke)\s+(tab\s+)?(koneksi|skills?|knowledge|email|smtp)\b/i.test(lower)) {
+      let tab: 'ai' | 'koneksi' | 'skills' | 'knowledge' = 'ai';
+      if (/\b(smtp|koneksi|email|jwt|git|mcp|amora)\b/i.test(lower)) tab = 'koneksi';
+      else if (/\bskills?\b/i.test(lower)) tab = 'skills';
+      else if (/\bknowledge\b/i.test(lower)) tab = 'knowledge';
       actions.push({ type: 'open_setting', tab, label: `Buka Setting (${tab})` });
-    } else if (/\bpindah\s+lantai\s*2|lihat\s+akuntansi\b/i.test(lower)) {
+    } else if (/\btutup\s+(menu\s+)?setting\b/i.test(lower)) {
+      actions.push({ type: 'close_setting', label: 'Tutup Setting' });
+    } else if (/\b(buka|lihat)\s+(panel\s+)?maintenance\b/i.test(lower)) {
+      actions.push({ type: 'open_maintenance', label: 'Buka Maintenance PDAM' });
+    } else if (/\btutup\s+(panel\s+)?maintenance\b/i.test(lower)) {
+      actions.push({ type: 'close_maintenance', label: 'Tutup Maintenance PDAM' });
+    } else if (/\bpindah\s+(ke\s+)?lantai\s*(?:2|dua)|lihat\s+akuntansi\b/i.test(lower)) {
       actions.push({ type: 'switch_floor', floor: 2, label: 'Lt. 2 · Akuntansi' });
-    } else if (/\bpindah\s+lantai\s*1|lihat\s+inventori\b/i.test(lower)) {
+    } else if (/\bpindah\s+(ke\s+)?lantai\s*(?:1|satu)|lihat\s+inventori\b/i.test(lower)) {
       actions.push({ type: 'switch_floor', floor: 1, label: 'Lt. 1 · Inventori' });
     }
   }
@@ -336,12 +390,26 @@ function buildOfflineDashboardReply(
     };
   }
 
+  if (/\b(alur|workflow|fitur|kantor ai|kanban|maintenance|anomali|setting|kunci)\b/i.test(lower) && !/\b(status|berapa|rekap|ringkasan)\b/i.test(lower)) {
+    return {
+      reply: [
+        '**Gambaran Fitur Kantor AI 3D (PT Aurora Tekno Global):**',
+        '- **2 Lantai 3D**: Lantai 1 (`Inventori / SIMENTOR`) & Lantai 2 (`Akuntansi / AKSARA`) dengan 10 agen spesialis dan 17 Gaya 3D.',
+        '- **Kanban Board & Amora**: 4 kolom (`To Do`, `In Progress`, `Review / QA`, `Done`), `+ Buat Task` + lampiran file, komentar Write-Back, & sync tiap 5 detik.',
+        '- **Maintenance PDAM**: Key per lantai, `Eksekusi AI` (PM → Dev branch baru → QA → Tech Writer), dan `Diff Kode` (`Push Branch` / `Hapus Worktree`).',
+        '- **Audit Anomali & Email SMTP**: Audit DB MCP Read-Only tiap `09:00 WIB`, `Sorot 3D`, & notifikasi email harian/task selesai.',
+      ].join('\n'),
+      actions,
+    };
+  }
+
   if (ctx) {
     return {
       reply: [
-        `Mode lokal aktif pada **${ctx.floorLabel}**.`,
-        `- Task **To Do**: \`${ctx.todoCount}\` task · **Anomali**: \`${ctx.anomalyTotal}\` kasus`,
-        '- Hubungkan backend API & login Antigravity untuk pemrosesan AI general-purpose bebas.',
+        `Mode lokal aktif pada **${ctx.floorLabel}**:`,
+        `- Task: \`${ctx.todoCount}\` To Do · \`${ctx.inProgressCount ?? 0}\` In Progress · \`${ctx.reviewQaCount ?? 0}\` Review/QA · \`${ctx.doneCount ?? 0}\` Done`,
+        `- **Anomali**: \`${ctx.anomalyTotal}\` kasus · **Setup Lantai**: ${ctx.setupReady === false ? 'Belum lengkap' : 'Siap'} · **Key Lantai**: ${ctx.floorLocked ? 'Terkunci' : 'Terbuka'}`,
+        '- Hubungkan backend API & login Antigravity untuk pemrosesan AI penuh.',
       ].join('\n'),
       actions,
     };

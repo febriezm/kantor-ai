@@ -2,7 +2,39 @@ import { CanvasTexture, SRGBColorSpace } from 'three';
 import type { AppIconName } from './Icons';
 import type { DeskState } from './office';
 
-export type ActorMood = 'idle' | 'booting' | 'focus' | 'think' | 'struggle' | 'happy';
+export type ActorMood = 'idle' | 'booting' | 'focus' | 'think' | 'struggle' | 'happy' | 'social' | 'calm' | 'talk';
+
+export type ActorLiveReaction =
+  | 'ps5_play'
+  | 'ps5_goal'
+  | 'ps5_cheer'
+  | 'ps5_clap'
+  | 'ps5_watch'
+  | 'lounge_discuss'
+  | 'lounge_agree'
+  | 'kopi_sip'
+  | 'kopi_chat'
+  | 'rooftop_sip'
+  | 'rooftop_chat'
+  | 'pantry_sip'
+  | 'pantry_chat'
+  | 'papan_check'
+  | 'papan_aha'
+  | 'server_check'
+  | 'server_ok'
+  | 'arsip_check'
+  | 'arsip_ok'
+  | 'wudhu'
+  | 'sholat'
+  | 'rapat_speak'
+  | 'rapat_listen'
+  | 'ceo_wave'
+  | 'ceo_talk'
+  | 'ceo_think'
+  | 'ceo_bye'
+  | 'stretch'
+  | 'celebrate'
+  | 'handoff_talk';
 
 export interface MonitorTextureSet {
   off: CanvasTexture;
@@ -18,6 +50,10 @@ export interface FaceTextureSet {
   think: CanvasTexture;
   struggle: CanvasTexture;
   happy: CanvasTexture;
+  talk: CanvasTexture;
+  calm: CanvasTexture;
+  blink: CanvasTexture;
+  wow: CanvasTexture;
 }
 
 function makeCanvas(w: number, h: number, draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, disposables: { dispose(): void }[]): CanvasTexture {
@@ -215,13 +251,171 @@ export function createFaceTextures(disposables: { dispose(): void }[], ink = '#1
     c.beginPath();
     c.arc(68, 30, 6.5, Math.PI + 0.3, -0.3);
     c.stroke();
+    c.fillStyle = '#fb7185';
+    c.globalAlpha = 0.28;
+    c.beginPath();
+    c.ellipse(18, 39, 5.5, 3, 0, 0, Math.PI * 2);
+    c.ellipse(78, 39, 5.5, 3, 0, 0, Math.PI * 2);
+    c.fill();
+    c.globalAlpha = 1;
     c.fillStyle = '#f43f5e';
     c.beginPath();
     c.arc(48, 42, 8.5, 0, Math.PI);
     c.fill();
   });
 
-  return { idle, focus, think, struggle, happy };
+  const talk = drawBase((c) => {
+    c.fillStyle = ink;
+    c.beginPath();
+    c.arc(28, 28, 4.6, 0, Math.PI * 2);
+    c.arc(68, 28, 4.6, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = eyeGlint;
+    c.beginPath();
+    c.arc(29.6, 26.4, 1.4, 0, Math.PI * 2);
+    c.arc(69.6, 26.4, 1.4, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#e11d48';
+    c.beginPath();
+    c.ellipse(48, 45, 7, 5, 0, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = ink;
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.ellipse(48, 45, 7, 5, 0, 0, Math.PI * 2);
+    c.stroke();
+  });
+
+  const calm = drawBase((c) => {
+    c.strokeStyle = ink;
+    c.lineWidth = 3.2;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.arc(28, 27, 6.2, 0.25, Math.PI - 0.25);
+    c.stroke();
+    c.beginPath();
+    c.arc(68, 27, 6.2, 0.25, Math.PI - 0.25);
+    c.stroke();
+    c.lineWidth = 2.6;
+    c.beginPath();
+    c.arc(48, 40, 6.5, 0.25, Math.PI - 0.25);
+    c.stroke();
+  });
+
+  const blink = drawBase((c) => {
+    c.strokeStyle = ink;
+    c.lineWidth = 3.4;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.moveTo(22, 29);
+    c.lineTo(34, 29);
+    c.moveTo(62, 29);
+    c.lineTo(74, 29);
+    c.stroke();
+    c.lineWidth = 2.8;
+    c.beginPath();
+    c.arc(48, 40, 7.5, 0.25, Math.PI - 0.25);
+    c.stroke();
+  });
+
+  const wow = drawBase((c) => {
+    c.strokeStyle = ink;
+    c.lineWidth = 2.8;
+    c.lineCap = 'round';
+    c.beginPath();
+    c.arc(28, 20, 6, Math.PI + 0.4, -0.4);
+    c.stroke();
+    c.beginPath();
+    c.arc(68, 20, 6, Math.PI + 0.4, -0.4);
+    c.stroke();
+    c.fillStyle = ink;
+    c.beginPath();
+    c.arc(28, 29, 5.2, 0, Math.PI * 2);
+    c.arc(68, 29, 5.2, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = eyeGlint;
+    c.beginPath();
+    c.arc(29.8, 27, 1.8, 0, Math.PI * 2);
+    c.arc(69.8, 27, 1.8, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = '#f43f5e';
+    c.beginPath();
+    c.arc(48, 44, 9.2, 0, Math.PI);
+    c.fill();
+  });
+
+  return { idle, focus, think, struggle, happy, talk, calm, blink, wow };
+}
+
+/** Konversi reaksi live dari scene 3D menjadi pill ekspresi ringkas di atas kepala actor. */
+export function resolveLiveReactionBadge(
+  reaction: ActorLiveReaction | null | undefined,
+): { icon: AppIconName; label: string; mood: ActorMood } | null {
+  if (!reaction) return null;
+  switch (reaction) {
+    case 'ps5_play':
+      return { icon: 'gamepad', label: 'Main PS5', mood: 'focus' };
+    case 'ps5_goal':
+      return { icon: 'sparkles', label: 'Gol!!', mood: 'happy' };
+    case 'ps5_cheer':
+      return { icon: 'sparkles', label: 'Sorak!', mood: 'happy' };
+    case 'ps5_clap':
+      return { icon: 'zap', label: 'Semangat!', mood: 'happy' };
+    case 'ps5_watch':
+      return { icon: 'gamepad', label: 'Nonton TV', mood: 'social' };
+    case 'lounge_discuss':
+      return { icon: 'bar-chart', label: 'Cek KPI', mood: 'talk' };
+    case 'lounge_agree':
+      return { icon: 'check-circle', label: 'Setuju!', mood: 'happy' };
+    case 'kopi_sip':
+      return { icon: 'coffee', label: 'Ngopi', mood: 'calm' };
+    case 'kopi_chat':
+      return { icon: 'message', label: 'Ngobrol', mood: 'social' };
+    case 'rooftop_sip':
+      return { icon: 'leaf', label: 'Santai', mood: 'calm' };
+    case 'rooftop_chat':
+      return { icon: 'coffee', label: 'Ngopi bareng', mood: 'social' };
+    case 'pantry_sip':
+      return { icon: 'coffee', label: 'Seduh kopi', mood: 'calm' };
+    case 'pantry_chat':
+      return { icon: 'message', label: 'Cemilan', mood: 'social' };
+    case 'papan_check':
+      return { icon: 'pin', label: 'Cek papan', mood: 'think' };
+    case 'papan_aha':
+      return { icon: 'sparkles', label: 'Aha! Ketemu', mood: 'happy' };
+    case 'server_check':
+      return { icon: 'server', label: 'Cek server', mood: 'think' };
+    case 'server_ok':
+      return { icon: 'check-circle', label: 'Suhu aman!', mood: 'happy' };
+    case 'arsip_check':
+      return { icon: 'folder', label: 'Cek arsip', mood: 'think' };
+    case 'arsip_ok':
+      return { icon: 'check-circle', label: 'Arsip rapi', mood: 'happy' };
+    case 'wudhu':
+      return { icon: 'building', label: 'Wudhu', mood: 'calm' };
+    case 'sholat':
+      return { icon: 'building', label: 'Sholat', mood: 'calm' };
+    case 'rapat_speak':
+      return { icon: 'users', label: 'Presentasi', mood: 'talk' };
+    case 'rapat_listen':
+      return { icon: 'users', label: 'Menyimak', mood: 'think' };
+    case 'ceo_wave':
+      return { icon: 'user', label: 'Sapa CEO', mood: 'happy' };
+    case 'ceo_talk':
+      return { icon: 'message', label: 'Siap, CEO!', mood: 'talk' };
+    case 'ceo_think':
+      return { icon: 'loader', label: 'Cek data…', mood: 'think' };
+    case 'ceo_bye':
+      return { icon: 'user', label: 'Terima kasih', mood: 'happy' };
+    case 'stretch':
+      return { icon: 'sparkles', label: 'Peregangan', mood: 'calm' };
+    case 'celebrate':
+      return { icon: 'check-circle', label: 'Selesai!', mood: 'happy' };
+    case 'handoff_talk':
+      return { icon: 'message', label: 'Koordinasi', mood: 'talk' };
+    default:
+      return null;
+  }
 }
 
 /** Tentukan ikon SVG & teks ekspresi ringkas untuk pill di atas kepala actor. */

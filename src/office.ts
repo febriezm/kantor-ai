@@ -29,8 +29,22 @@ export const toMin = (hm: string) => {
   return (h ?? 0) * 60 + (m ?? 0);
 };
 
-/** Hari ISO (1 Senin … 7 Minggu) dari Date. */
-export const isoDay = (d: Date) => (d.getDay() === 0 ? 7 : d.getDay());
+/** Hari ISO (1 Senin … 7 Minggu) mengikuti zona waktu Jakarta (WIB / Asia/Jakarta). */
+export const isoDay = (d: Date) => {
+  try {
+    const wdShort = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', weekday: 'short' })
+      .format(d)
+      .toLowerCase()
+      .slice(0, 3);
+    const map: Record<string, number> = { sun: 7, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+    if (map[wdShort]) return map[wdShort]!;
+  } catch {
+    // Abaikan dan gunakan fallback UTC+7
+  }
+  const wib = new Date(d.getTime() + 7 * 3_600_000);
+  const wd = wib.getUTCDay();
+  return wd === 0 ? 7 : wd;
+};
 
 /** Apa yang dikerjakan agen pada `hari` (1–7) jam `time` (HH:MM). `selaluKerja` = akhir pekan dianggap hari kerja. */
 export function agentDoing(key: string, hari: number, time: string, selaluKerja = false): Doing {
@@ -116,21 +130,21 @@ export const IDLE_LABEL: Record<IdleSpot, string> = {
   rapat: 'rapat tim di ruang rapat',
 };
 
-// Rotasi santai Lt.1 & Lt.2 per role: putaran 0 langsung menampilkan aktivitas Ruang Server (Lt.1) & Ruang Arsip (Lt.2),
-// diikuti putaran berikutnya, lalu setiap detik 32..48 dalam siklus 48s seluruh tim rapat bersama di Ruang Rapat.
+// Rotasi santai Lt.1 & Lt.2 per role: putaran terjadwal memadukan pasangan rekan pada spot sosial (sofa, kopi, rooftop,
+// lounge, pantry, papan, server, arsip, ibadah) agar reaksi tim interaktif & nyata; lalu detik 64..96 rapat serentak.
 const ROTATION_F1: Record<string, readonly IdleSpot[]> = {
-  pm: ['kopi', 'papan', 'sofa', 'ibadah'],
-  anomali: ['server', 'ibadah', 'kopi', 'papan'],
-  developer: ['server', 'sofa', 'papan', 'kopi'],
-  tester: ['sofa', 'server', 'ibadah', 'kopi'],
-  techwriter: ['ibadah', 'kopi', 'papan', 'sofa'],
+  pm: ['kopi', 'sofa', 'papan', 'ibadah'],
+  anomali: ['server', 'papan', 'ibadah', 'kopi'],
+  developer: ['sofa', 'papan', 'kopi', 'server'],
+  tester: ['sofa', 'ibadah', 'kopi', 'server'],
+  techwriter: ['kopi', 'sofa', 'ibadah', 'papan'],
 };
 const ROTATION_F2: Record<string, readonly IdleSpot[]> = {
   pm_ak: ['rooftop', 'arsip', 'lounge', 'papan'],
-  anomali_ak: ['arsip', 'lounge', 'pantry', 'rooftop'],
+  anomali_ak: ['rooftop', 'arsip', 'lounge', 'pantry'],
   developer_ak: ['lounge', 'rooftop', 'pantry', 'papan'],
-  tester_ak: ['pantry', 'arsip', 'rooftop', 'lounge'],
-  techwriter_ak: ['arsip', 'pantry', 'rooftop', 'papan'],
+  tester_ak: ['lounge', 'rooftop', 'pantry', 'arsip'],
+  techwriter_ak: ['arsip', 'pantry', 'papan', 'rooftop'],
 };
 const FALLBACK_SPOTS_F1: readonly IdleSpot[] = ['papan', 'kopi', 'sofa', 'ibadah'];
 const FALLBACK_SPOTS_F2: readonly IdleSpot[] = ['papan', 'pantry', 'lounge', 'rooftop'];
@@ -140,27 +154,27 @@ export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; wal
   const i = Math.max(0, idx);
   const isF2 = idx >= 0 && AGEN[idx]!.lantai === 2;
   const ease = (x: number) => x * x * (3 - 2 * x);
-  const g = ((t % 48) + 48) % 48;
+  const g = ((t % 96) + 96) % 96;
 
-  // Jendela detik 32..48: seluruh tim pada masing-masing lantai rapat bersama di Ruang Rapat.
-  if (g >= 32) {
-    const m = g - 32;
-    if (m < 2.4) return { spot: 'rapat', k: ease(m / 2.4), walking: true, cycle: m };
-    if (m < 13.6) return { spot: 'rapat', k: 1, walking: false, cycle: m };
-    return { spot: 'rapat', k: 1 - ease((m - 13.6) / 2.4), walking: true, cycle: m };
+  // Jendela detik 64..96: seluruh tim pada masing-masing lantai rapat bersama di Ruang Rapat dengan kecepatan jalan standar.
+  if (g >= 64) {
+    const m = g - 64;
+    if (m < 5.5) return { spot: 'rapat', k: ease(m / 5.5), walking: true, cycle: m };
+    if (m < 26.5) return { spot: 'rapat', k: 1, walking: false, cycle: m };
+    return { spot: 'rapat', k: 1 - ease((m - 26.5) / 5.5), walking: true, cycle: m };
   }
 
-  const block = Math.floor(t / 48) * 2 + (g >= 16 ? 1 : 0);
-  const inRound = g % 16;
-  const stagger = (i % 5) * 0.55;
+  const block = Math.floor(t / 96) * 2 + (g >= 32 ? 1 : 0);
+  const inRound = g % 32;
+  const stagger = (i % 5) * 0.9;
   const cycle = inRound - stagger;
   const spots = (isF2 ? ROTATION_F2[key] ?? FALLBACK_SPOTS_F2 : ROTATION_F1[key] ?? FALLBACK_SPOTS_F1);
   const spot = spots[((block % spots.length) + spots.length) % spots.length]!;
 
-  if (cycle < 0) return { spot: 'meja', k: 0, walking: false, cycle: 14 };
-  if (cycle < 2.2) return { spot, k: ease(cycle / 2.2), walking: true, cycle };
-  if (cycle < 10.2) return { spot, k: 1, walking: false, cycle };
-  if (cycle < 12.4) return { spot, k: 1 - ease((cycle - 10.2) / 2.2), walking: true, cycle };
+  if (cycle < 0) return { spot: 'meja', k: 0, walking: false, cycle: 28 };
+  if (cycle < 5.2) return { spot, k: ease(cycle / 5.2), walking: true, cycle };
+  if (cycle < 22.0) return { spot, k: 1, walking: false, cycle };
+  if (cycle < 27.2) return { spot, k: 1 - ease((cycle - 22.0) / 5.2), walking: true, cycle };
   return { spot: 'meja', k: 0, walking: false, cycle };
 }
 

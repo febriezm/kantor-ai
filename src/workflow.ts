@@ -207,15 +207,20 @@ export function getClockPartsInZone(
       day,
     };
   } catch {
-    const year = safe.getFullYear();
-    const month = safe.getMonth() + 1;
-    const day = safe.getDate();
-    const wdNum = safe.getDay();
+    // Fallback eksplisit ke UTC+7 (Asia/Jakarta) bila Intl timezone tidak tersedia
+    const wib = new Date(safe.getTime() + 7 * 3_600_000);
+    const year = wib.getUTCFullYear();
+    const month = wib.getUTCMonth() + 1;
+    const day = wib.getUTCDate();
+    const hour = wib.getUTCHours();
+    const minute = wib.getUTCMinutes();
+    const second = wib.getUTCSeconds();
+    const wdNum = wib.getUTCDay();
     return {
       dayKey: `${year}-${pad(month)}-${pad(day)}`,
-      hm: `${pad(safe.getHours())}:${pad(safe.getMinutes())}`,
-      hms: `${pad(safe.getHours())}:${pad(safe.getMinutes())}:${pad(safe.getSeconds())}`,
-      minutesOfDay: safe.getHours() * 60 + safe.getMinutes(),
+      hm: `${pad(hour)}:${pad(minute)}`,
+      hms: `${pad(hour)}:${pad(minute)}:${pad(second)}`,
+      minutesOfDay: hour * 60 + minute,
       indoDate: `${day} ${BULAN_PENDEK[month - 1] ?? ''} ${year}`,
       indoDateLong: `${HARI_ID[wdNum] ?? ''}, ${day} ${BULAN_PANJANG[month - 1] ?? ''} ${year}`,
       isoDay: wdNum === 0 ? 7 : wdNum,
@@ -1124,6 +1129,37 @@ export function clearAnomalies(state: WorkflowSimState, appKey?: string): Workfl
     logs: state.logs.filter((l) => !(l.kind === 'anomali' && l.from === targetActor)),
     handoff: state.handoff && state.handoff.from === targetActor ? null : state.handoff,
   };
+}
+
+/**
+ * Ringkas temuan anomali aktif per aplikasi (mengambil hanya audit terbaru per appKey
+ * agar audit berulang dengan temuan yang sama tidak dihitung ganda).
+ */
+export function summarizeLatestAnomalies(
+  anomalies: readonly AnomalyFinding[],
+  floorFilter: 1 | 2 | 'all' = 'all',
+): {
+  scopedAll: AnomalyFinding[];
+  latestByApp: AnomalyFinding[];
+  totalCount: number;
+  auditCountByApp: Record<string, number>;
+} {
+  const scopedAll =
+    floorFilter === 'all'
+      ? [...anomalies]
+      : anomalies.filter((a) => findApp(a.appKey).floor === floorFilter);
+  const latestMap = new Map<string, AnomalyFinding>();
+  const auditCountByApp: Record<string, number> = {};
+  for (const a of scopedAll) {
+    const key = findApp(a.appKey).key;
+    auditCountByApp[key] = (auditCountByApp[key] ?? 0) + 1;
+    if (!latestMap.has(key)) {
+      latestMap.set(key, a);
+    }
+  }
+  const latestByApp = Array.from(latestMap.values());
+  const totalCount = latestByApp.reduce((sum, a) => sum + (Number(a.count) || 0), 0);
+  return { scopedAll, latestByApp, totalCount, auditCountByApp };
 }
 
 export function applyWorkflowToDesks(

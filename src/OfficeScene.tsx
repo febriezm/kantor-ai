@@ -15,6 +15,7 @@ import {
   type Material,
   type BufferGeometry,
   OrthographicCamera,
+  PerspectiveCamera,
   PlaneGeometry,
   PointLight,
   Raycaster,
@@ -28,11 +29,28 @@ import {
 import { RUANGAN } from './config';
 import { buatKitGaya } from './gaya';
 import type { Bahan, Dunia, Peran } from './gaya/alat';
-import { createFaceTextures, createMonitorTextures } from './actorExpressions';
+import { createFaceTextures, createMonitorTextures, type ActorLiveReaction } from './actorExpressions';
 
 type AgentKey = string;
+import {
+  CEO_FLOOR2_Y,
+  CEO_RUN_SPEED,
+  CEO_WALK_SPEED,
+  buildAllCeoSeats,
+  ceoFloorAtY,
+  ceoRoomNameAt,
+  findWalkableFloorPath,
+  isOnExteriorStairs,
+  isWalkableForFloor,
+  nearestCeoSeat,
+  stepCeoPosition,
+  stepOutOfSeat,
+  teleportCeoToFloor,
+  type CeoCameraView,
+  type CeoSeatSpot,
+} from './ceoWalk';
 import { idleAt, type DeskState, type IdleSpot } from './office';
-import type { ActorDeskPhase } from './workflow';
+import { JAKARTA_TIMEZONE, getClockPartsInZone, type ActorDeskPhase } from './workflow';
 
 /*
  * Kantor AI 3D (Three.js). Bentuk dan bahan datang dari gaya aktif (src/gaya/<id>.ts, `gaya`); tanpa model 3D, tekstur dari
@@ -76,8 +94,33 @@ export interface SceneProps {
   executingStartedAt?: number | null;
   /** Callback saat fase kesiapan meja tiap actor berubah. */
   onActorDeskPhaseChange?: (phases: Record<string, ActorDeskPhase>) => void;
+  /** Callback saat ekspresi / reaksi live tiap actor di 3D berubah (mis. gol PS5, ngobrol ngopi, sapa CEO). */
+  onActorLiveReactionChange?: (reactions: Record<string, ActorLiveReaction | null>) => void;
   /** Callback saat user mengklik papan tulis (Kanban) di scene 3D. */
   onOpenKanban?: () => void;
+  /** Opsional jam tampilan (`HH:mm` atau `HH:mm:ss` WIB) agar seluruh jam dinding 3D pada Lt. 1 & 2 selaras dengan HUD. */
+  clockTime?: string;
+  /** Mode CEO: masuk & berjalan-jalan di dalam Kantor 3D (First-Person / Third-Person). */
+  ceoMode?: boolean;
+  ceoView?: CeoCameraView;
+  ceoFloorReq?: { floor: 1 | 2; seq: number } | null;
+  ceoSitReq?: { action: 'sit' | 'stand' | 'toggle'; seq: number } | null;
+  ceoTalkKey?: string | null;
+  ceoTalkBusy?: boolean;
+  ceoPadRef?: React.RefObject<{ forward: number; strafe: number; turn: number; run: boolean }>;
+  onCeoTelemetry?: (info: {
+    floor: 1 | 2;
+    room: string;
+    onStairs: boolean;
+    nearActorKey: string | null;
+    nearActorDist: number;
+    nearBoard: boolean;
+    nearSeat: CeoSeatSpot | null;
+    seatedSeat: CeoSeatSpot | null;
+  }) => void;
+  onCeoInteractActor?: (actorKey: string) => void;
+  onToggleCeoView?: () => void;
+  onExitCeoMode?: () => void;
 }
 
 const shade = (hex: string, f: number) => {
@@ -98,12 +141,12 @@ const SKIN = ['#f1c7a5', '#d9a07b', '#c68863', '#e8b896', '#b97a56', '#f0c09c'];
 const HAIR = ['#2b1d16', '#1b1330', '#5a3825', '#2b1d16', '#7a4a2a', '#1b1330'];
 const BOARD = new Vector3(1.6, 0, -1.55);
 const MEETING_SEATS = [
-  { x: 2.8, z: -5.5, rotY: -Math.PI / 2 },
-  { x: 4.1, z: -6.55, rotY: Math.PI },
-  { x: 5.9, z: -6.55, rotY: Math.PI },
-  { x: 4.1, z: -4.45, rotY: 0 },
-  { x: 5.9, z: -4.45, rotY: 0 },
-  { x: 7.2, z: -5.5, rotY: Math.PI / 2 },
+  { x: 2.84, z: -5.5, rotY: -Math.PI / 2 },
+  { x: 4.1, z: -6.51, rotY: Math.PI },
+  { x: 5.9, z: -6.51, rotY: Math.PI },
+  { x: 4.1, z: -4.49, rotY: 0 },
+  { x: 5.9, z: -4.49, rotY: 0 },
+  { x: 7.16, z: -5.5, rotY: Math.PI / 2 },
 ] as const;
 
 // Slot unik per aktor (5 agen) di tiap zona agar tidak pernah bertumpuk / menyatu posisinya.
@@ -124,44 +167,44 @@ const MUSHOLA_SLOTS = [
 ] as const;
 
 const SOFA_SLOTS = [
-  { x: -0.68, z: 5.61, rotY: Math.PI - 0.58 },
-  { x: 1.98, z: 6.18, rotY: Math.PI / 2 },
-  { x: 0.02, z: 6.07, rotY: Math.PI - 0.58 },
-  { x: 1.98, z: 7.0, rotY: Math.PI / 2 },
-  { x: 1.98, z: 7.82, rotY: Math.PI / 2 },
+  { x: -0.59, z: 5.53, rotY: Math.PI - 0.58 },
+  { x: 2.02, z: 6.2, rotY: Math.PI / 2 },
+  { x: 0.13, z: 6.0, rotY: Math.PI - 0.58 },
+  { x: 2.02, z: 7.0, rotY: Math.PI / 2 },
+  { x: 1.05, z: 6.55, rotY: Math.PI / 2 - 0.25 }, // Berdiri & loncat sorak mendukung teman bermain game
 ] as const;
 
 const KOPI_SLOTS = [
-  { x: 6.05, z: 6.74 },
-  { x: 6.75, z: 6.74 },
-  { x: 7.45, z: 6.74 },
-  { x: 8.15, z: 6.74 },
-  { x: 5.45, z: 6.74 },
+  { x: 5.68, z: 6.7 },
+  { x: 6.38, z: 6.7 },
+  { x: 7.08, z: 6.7 },
+  { x: 7.78, z: 6.7 },
+  { x: 8.48, z: 6.7 },
 ] as const;
 
 const MEETING_SEATS_F2 = [
-  { x: 1.5, z: -5.5, rotY: -Math.PI / 2 },
-  { x: 2.35, z: -7.0, rotY: Math.PI + 0.52 },
-  { x: 4.05, z: -7.0, rotY: Math.PI - 0.52 },
-  { x: 4.9, z: -5.5, rotY: Math.PI / 2 },
-  { x: 4.05, z: -4.0, rotY: 0.52 },
-  { x: 2.35, z: -4.0, rotY: -0.52 },
+  { x: 1.54, z: -5.5, rotY: -Math.PI / 2 },
+  { x: 2.37, z: -6.97, rotY: Math.PI + 0.52 },
+  { x: 4.03, z: -6.97, rotY: Math.PI - 0.52 },
+  { x: 4.86, z: -5.5, rotY: Math.PI / 2 },
+  { x: 4.03, z: -4.03, rotY: 0.52 },
+  { x: 2.37, z: -4.03, rotY: -0.52 },
 ] as const;
 
 const ROOFTOP_SLOTS = [
-  { x: -9.25, z: 5.55, rotY: -Math.PI / 2 },
-  { x: -8.05, z: 5.55, rotY: Math.PI / 2 },
-  { x: -6.85, z: 7.35, rotY: -Math.PI / 2 },
-  { x: -5.65, z: 7.35, rotY: Math.PI / 2 },
-  { x: -8.05, z: 7.55, rotY: Math.PI / 2 },
+  { x: -9.21, z: 5.55, rotY: -Math.PI / 2 },
+  { x: -8.09, z: 5.55, rotY: Math.PI / 2 },
+  { x: -6.81, z: 7.35, rotY: -Math.PI / 2 },
+  { x: -5.69, z: 7.35, rotY: Math.PI / 2 },
+  { x: -8.09, z: 7.55, rotY: Math.PI / 2 },
 ] as const;
 
 const PANTRY_SLOTS = [
-  { x: 6.0, z: 7.05 },
-  { x: 6.6, z: 7.05 },
-  { x: 7.2, z: 7.05 },
-  { x: 7.8, z: 7.05 },
-  { x: 8.4, z: 7.05 },
+  { x: 6.0, z: 7.01 },
+  { x: 6.6, z: 7.01 },
+  { x: 7.2, z: 7.01 },
+  { x: 7.8, z: 7.01 },
+  { x: 8.4, z: 7.01 },
 ] as const;
 
 const SERVER_SLOTS = [
@@ -177,7 +220,7 @@ const ARSIP_SLOTS = [
   { x: -9.5, z: 2.05, rotY: Math.PI / 2, mode: 'stand' as const },
   { x: -9.5, z: -0.2, rotY: Math.PI / 2, mode: 'stand' as const },
   { x: -9.2, z: -1.45, rotY: 0, mode: 'sit' as const },
-  { x: -7.75, z: 0.25, rotY: Math.PI / 2, mode: 'sit' as const },
+  { x: -7.79, z: 0.25, rotY: Math.PI / 2, mode: 'sit' as const },
 ] as const;
 
 interface Actor {
@@ -193,6 +236,8 @@ interface Actor {
   legL: Mesh;
   legR: Mesh;
   pad: Group;
+  cup: Group;
+  tablet: Group;
   screen: Mesh;
   sideScreen: Mesh | null;
   deskTop: Mesh;
@@ -209,6 +254,15 @@ interface Actor {
   prevBusy: boolean;
   prevDest: Vector3;
   prevPos: Vector3;
+  frozenPos: Vector3 | null;
+  ceoFreezeFrom: Vector3 | null;
+  ceoFreezeStartT: number;
+  wasFacingCeo: boolean;
+  ceoByeUntilT: number;
+  ceoByePos: Vector3 | null;
+  ceoByeRotY: number;
+  ceoReturn: { fromPos: Vector3; startT: number; dur: number } | null;
+  canYieldFrame: boolean;
   walkBack: { fromDest: Vector3; fromK: number; startT: number; dur: number } | null;
   walkOut: { toDest: Vector3; toK: number; startT: number; dur: number } | null;
   deskPhase: ActorDeskPhase;
@@ -222,10 +276,103 @@ const DESK_SETTLE_SEC = 0.8;
 
 const smooth = (x: number) => x * x * (3 - 2 * x);
 
-export default function OfficeScene({ desks, night, boardCount, anchors, boardAnchor, cinematic, director, idleZoom = 0.9, manual, drive, onReady, onFail, gaya, handoff = null, cameraFocus = null, floorView = 1, boardCount2, preparingActors = [], deskPreparation = true, executingTicketId = null, executingStartedAt = null, onActorDeskPhaseChange, onOpenKanban }: SceneProps) {
+export default function OfficeScene({
+  desks,
+  night,
+  boardCount,
+  anchors,
+  boardAnchor,
+  cinematic,
+  director,
+  idleZoom = 0.9,
+  manual,
+  drive,
+  onReady,
+  onFail,
+  gaya,
+  handoff = null,
+  cameraFocus = null,
+  floorView = 1,
+  boardCount2,
+  preparingActors = [],
+  deskPreparation = true,
+  executingTicketId = null,
+  executingStartedAt = null,
+  clockTime,
+  onActorDeskPhaseChange,
+  onActorLiveReactionChange,
+  onOpenKanban,
+  ceoMode = false,
+  ceoView = 'third',
+  ceoFloorReq = null,
+  ceoSitReq = null,
+  ceoTalkKey = null,
+  ceoTalkBusy = false,
+  ceoPadRef,
+  onCeoTelemetry,
+  onCeoInteractActor,
+  onToggleCeoView,
+  onExitCeoMode,
+}: SceneProps) {
   const host = useRef<HTMLDivElement>(null);
-  const live = useRef({ desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, onOpenKanban, dirty: true });
-  live.current = { desks, night, boardCount, boardCount2, handoff, cameraFocus, floorView, preparingActors, deskPreparation, executingTicketId, executingStartedAt, onActorDeskPhaseChange, onOpenKanban, dirty: true };
+  const live = useRef({
+    desks,
+    night,
+    boardCount,
+    boardCount2,
+    handoff,
+    cameraFocus,
+    floorView,
+    preparingActors,
+    deskPreparation,
+    executingTicketId,
+    executingStartedAt,
+    clockTime,
+    onActorDeskPhaseChange,
+    onActorLiveReactionChange,
+    onOpenKanban,
+    ceoMode,
+    ceoView,
+    ceoFloorReq,
+    ceoSitReq,
+    ceoTalkKey,
+    ceoTalkBusy,
+    ceoPadRef,
+    onCeoTelemetry,
+    onCeoInteractActor,
+    onToggleCeoView,
+    onExitCeoMode,
+    dirty: true,
+  });
+  live.current = {
+    desks,
+    night,
+    boardCount,
+    boardCount2,
+    handoff,
+    cameraFocus,
+    floorView,
+    preparingActors,
+    deskPreparation,
+    executingTicketId,
+    executingStartedAt,
+    clockTime,
+    onActorDeskPhaseChange,
+    onActorLiveReactionChange,
+    onOpenKanban,
+    ceoMode,
+    ceoView,
+    ceoFloorReq,
+    ceoSitReq,
+    ceoTalkKey,
+    ceoTalkBusy,
+    ceoPadRef,
+    onCeoTelemetry,
+    onCeoInteractActor,
+    onToggleCeoView,
+    onExitCeoMode,
+    dirty: true,
+  };
 
   useEffect(() => {
     const el = host.current;
@@ -248,6 +395,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const kantor = new Group();
     scene.add(kantor);
     const camera = new OrthographicCamera(-15, 15, 10, -10, 0.1, 150);
+    const walkCam = new PerspectiveCamera(62, 16 / 9, 0.08, 180);
+    walkCam.rotation.order = 'YXZ';
     const target = new Vector3(CX, 1.2, 0.0);
 
     const C = K.cahaya;
@@ -289,6 +438,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     kantor.add(floor1Group, floor2Group, stairsGroup);
     let curParent: Group = kantor;
     const boardHitTargets: Mesh[] = [];
+    const actorHitTargets: Mesh[] = [];
 
     // ---------- the building (22m x 17m × 2 lantai: Lt.1 Inventori & Lt.2 Akuntansi) ----------
     const lineM = mat('#cdb79c', 'garis');
@@ -347,6 +497,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const notesByFloor: Record<1 | 2, Mesh[]> = { 1: [], 2: [] };
     const wudhuStreamsByFloor: Record<1 | 2, Mesh[]> = { 1: [], 2: [] };
     const standLamps: Mesh[] = [];
+    const wallClockHands: { hourHand: Group; minHand: Group; secHand: Group }[] = [];
     const ps5Huds: { floor: 1 | 2; a: Mesh; b: Mesh; c: Mesh; led: Mesh }[] = [];
     const pendant: { shade: Mesh; bulb: Mesh; light: PointLight | null; glow: string; intensity: number; floor: 1 | 2 }[] = [];
 
@@ -569,8 +720,21 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const wallClock = (x: number, y: number, zWall = Z0) => {
       add(cyl(0.22, 0.22, 0.05, trimM), x, y, zWall + 0.04).rotation.x = Math.PI / 2;
       add(cyl(0.18, 0.18, 0.055, acBodyM), x, y, zWall + 0.045).rotation.x = Math.PI / 2;
-      box(0.02, 0.11, 0.02, trimM, x, y + 0.04, zWall + 0.08);
-      box(0.08, 0.02, 0.02, trimM, x + 0.04, y, zWall + 0.08);
+      // Penanda angka 12, 3, 6, 9 pada dial jam dinding
+      for (const [tx, ty] of [[0, 0.145], [0.145, 0], [0, -0.145], [-0.145, 0]] as const) {
+        box(0.018, 0.022, 0.01, trimM, x + tx, y + ty, zWall + 0.072);
+      }
+      const hourHand = new Group();
+      hourHand.position.set(x, y, zWall + 0.078);
+      box(0.022, 0.088, 0.012, trimM, 0, 0.04, 0, hourHand);
+      const minHand = new Group();
+      minHand.position.set(x, y, zWall + 0.084);
+      box(0.015, 0.125, 0.01, trimM, 0, 0.058, 0, minHand);
+      const secHand = new Group();
+      secHand.position.set(x, y, zWall + 0.09);
+      box(0.008, 0.135, 0.008, mat('#ef4444', 'catatan'), 0, 0.06, 0, secHand);
+      curParent.add(hourHand, minHand, secHand);
+      wallClockHands.push({ hourHand, minHand, secHand });
     };
     const certFrameZ = (x: number, y: number, zWall = Z0) => {
       box(0.54, 0.42, 0.04, mat('#c99a5b', 'kayu'), x, y, zWall + 0.025);
@@ -599,9 +763,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     acUnit(2.6, 2.88);
     acUnitLeft(0.2, 2.82); // AC khusus di dalam Ruang Server
     acUnit(BOARD.x, 2.78, -2.62); // AC Ruang Kerja di atas feature wall Mission Board
-    acStanding(10.45, -2.1, -Math.PI / 4); // AC tambahan sisi kanan Ruang Kerja
+    acStanding(6.2, -2.35, 0); // AC tambahan di sisi utara Ruang Kerja agar akses tangga timur bebas hambatan
     if (floorNum === 1) acUnitLeft(7.6, 2.82); // AC Mushola Lt.1 (Lt.2 adalah Rooftop outdoor)
-    acStanding(-4.15, 3.84, 0); // AC Ruang Santai menempel rapi di sudut dinding utara
+    acStanding(1.15, 3.84, 0); // AC Ruang Santai di dinding utara (bebas pintu Lounge x=2.8 & Mushola x=-4.8)
     acStanding(3.35, 7.75, Math.PI / 2); // AC Ruang Dapur di sisi kiri agar sisi kulkas bersih
 
     // 1) Ruang PM (-11 .. -1, z: -8.5 .. -2.7):
@@ -614,6 +778,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     certFrameX(-3.05, 1.98);
     guestChair(-5.4, -5.2, 0, floorNum === 2 ? mat('#1e3a5f', 'kursi') : chairM);
     guestChair(-4.5, -5.2, 0, floorNum === 2 ? mat('#1e3a5f', 'kursi') : chairM);
+    guestChair(-2.1, -5.18, 0, floorNum === 2 ? mat('#1e3a5f', 'kursi') : chairM);
     trashBin(-5.9, -5.8);
     trashBin(-1.25, -5.8);
     trashBin(-7.45, -3.4);
@@ -814,7 +979,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       box(0.75, 0.03, 0.24, trimM, 5.0, 0.83, -5.5);
       add(cyl(0.14, 0.16, 0.04, trimM), 5.0, 0.84, -5.2);
       for (const [bx, bz] of [[4.15, -5.58], [5.85, -5.42]] as const) box(0.36, 0.03, 0.28, mat('#ffffff', 'kertas'), bx, 0.83, bz);
-      for (const ms of MEETING_SEATS) guestChair(ms.x, ms.z, ms.rotY);
+      for (const ms of MEETING_SEATS) {
+        guestChair(ms.x + Math.sin(ms.rotY) * 0.04, ms.z + Math.cos(ms.rotY) * 0.04, ms.rotY);
+      }
       plant(10.3, -7.8, 1.0);
     } else {
       // Lantai 2 Boardroom Bundar + Briefing Lounge Timur:
@@ -826,7 +993,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       for (const [lx, lz] of [[2.55, -5.5], [3.85, -5.5], [3.2, -6.15], [3.2, -4.85]] as const) {
         box(0.34, 0.025, 0.24, mat('#1e293b', 'kertas'), lx, 0.835, lz);
       }
-      for (const ms of MEETING_SEATS_F2) guestChair(ms.x, ms.z, ms.rotY, mat('#d6b98c', 'kursi'));
+      for (const ms of MEETING_SEATS_F2) {
+        guestChair(ms.x + Math.sin(ms.rotY) * 0.04, ms.z + Math.cos(ms.rotY) * 0.04, ms.rotY, mat('#d6b98c', 'kursi'));
+      }
       // Lampu Halo Ring modern menggantung di atas meja bundar.
       add(cyl(0.65, 0.65, 0.06, trimM), 3.2, 2.75, -5.5);
       const ringGlow = add(cyl(0.58, 0.58, 0.04, mat('#fff3b0', 'lampu', '#000000')), 3.2, 2.73, -5.5);
@@ -909,10 +1078,10 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     box(1.1, 0.88, 0.46, woodM, -6.1, 0.44, -2.28);
     if (floorNum === 2) {
       waterDispenser(7.2, -2.28);
-      box(0.95, 1.32, 0.62, acBodyM, -6.1, 0.66, 2.75);
-      box(0.86, 0.32, 0.52, trimM, -6.1, 1.15, 2.75);
-      box(0.36, 0.06, 0.26, mat('#ffffff', 'kertas'), -6.1, 1.35, 2.75);
-      box(0.36, 0.46, 0.32, mat('#2563eb', 'logam'), -5.3, 0.23, 2.78);
+      box(0.95, 1.32, 0.62, acBodyM, -5.5, 0.66, 2.95);
+      box(0.86, 0.32, 0.52, trimM, -5.5, 1.15, 2.95);
+      box(0.36, 0.06, 0.26, mat('#ffffff', 'kertas'), -5.5, 1.35, 2.95);
+      box(0.36, 0.46, 0.32, mat('#2563eb', 'logam'), -4.75, 0.23, 2.98);
       // 6-Door Staff Lockers (3 kolom x 2 baris).
       box(1.65, 1.88, 0.46, mat('#1e3a5f', 'kayu'), 9.05, 0.94, -2.22);
       for (let c = 0; c < 3; c++) {
@@ -921,20 +1090,20 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           box(0.03, 0.14, 0.03, metalM, 8.69 + c * 0.52, 0.52 + r * 0.88, -1.94);
         }
       }
-      // Acoustic desk dividers + Check-in Kiosk dekat tangga Lantai 2 + Air Purifier.
+      // Acoustic desk dividers + Check-in Kiosk (digeser menjauhi bordes atas tangga) + Air Purifier.
       for (const dx of [-3.8, -0.4, 6.6]) box(1.5, 0.46, 0.05, mat('#0f766e', 'sofa'), dx, 1.04, -0.14);
-      box(0.36, 1.15, 0.3, trimM, 10.25, 0.575, -1.25);
-      box(0.44, 0.32, 0.04, trimM, 10.25, 1.24, -1.25).rotation.x = -0.45;
-      box(0.38, 0.26, 0.02, screenMat('#0f172a', '#2dd4bf'), 10.25, 1.25, -1.23).rotation.x = -0.45;
-      add(cyl(0.16, 0.18, 0.56, acBodyM), -4.2, 0.28, 2.88);
-      add(cyl(0.12, 0.12, 0.02, screenMat('#4ade80', '#4ade80')), -4.2, 0.57, 2.88);
+      box(0.36, 1.15, 0.3, trimM, 10.35, 0.575, -0.15);
+      box(0.44, 0.32, 0.04, trimM, 10.35, 1.24, -0.15).rotation.x = -0.45;
+      box(0.38, 0.26, 0.02, screenMat('#0f172a', '#2dd4bf'), 10.35, 1.25, -0.13).rotation.x = -0.45;
+      add(cyl(0.16, 0.18, 0.56, acBodyM), -4.2, 0.28, 2.98);
+      add(cyl(0.12, 0.12, 0.02, screenMat('#4ade80', '#4ade80')), -4.2, 0.57, 2.98);
     } else {
       box(1.1, 0.88, 0.46, woodM, 7.2, 0.44, -2.28);
-      box(0.84, 0.9, 0.54, woodM, -6.15, 0.45, 2.75);
-      box(0.48, 0.32, 0.38, trimM, -6.15, 1.06, 2.75);
-      box(0.28, 0.05, 0.2, mat('#ffffff', 'kertas'), -6.15, 1.24, 2.75);
+      box(0.84, 0.9, 0.54, woodM, -5.6, 0.45, 2.92);
+      box(0.48, 0.32, 0.38, trimM, -5.6, 1.06, 2.92);
+      box(0.28, 0.05, 0.2, mat('#ffffff', 'kertas'), -5.6, 1.24, 2.92);
       shelf(9.6, -2.25, 0);
-      plant(-4.4, 2.88, 0.85);
+      plant(-4.4, 2.92, 0.85);
     }
     // Mesin Absensi & Kotak P3K pada dinding utara Ruang Kerja (z = -2.7) menghadap +Z.
     box(0.2, 0.24, 0.08, trimM, -1.3, 0.82, -2.59);
@@ -942,13 +1111,16 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     box(0.32, 0.38, 0.08, acBodyM, 3.55, 0.82, -2.59);
     box(0.16, 0.04, 0.02, mat('#ef4444', 'catatan'), 3.55, 0.82, -2.54);
     box(0.04, 0.16, 0.02, mat('#ef4444', 'catatan'), 3.55, 0.82, -2.54);
-    // CCTV sudut feature wall & APAR.
+    // CCTV sudut feature wall & APAR (jauh dari pintu Ruang Server/Arsip).
     add(ball(0.1, trimM, true), 2.8, 2.9, -2.55).rotation.x = Math.PI;
-    add(cyl(0.09, 0.09, 0.48, mat('#dc2626', 'logam')), -5.2, 0.24, 2.85);
-    add(cyl(0.03, 0.03, 0.08, trimM), -5.2, 0.52, 2.85);
-    for (const [bx, bz] of [[-2.9, 0.7], [0.5, 0.7], [7.5, 0.7]] as const) trashBin(bx, bz);
+    add(cyl(0.09, 0.09, 0.48, mat('#dc2626', 'logam')), -2.6, 0.24, 2.95);
+    add(cyl(0.03, 0.03, 0.08, trimM), -2.6, 0.52, 2.95);
+    for (const [bx, bz] of [[-3.15, 0.92], [0.25, 0.92], [7.25, 0.92]] as const) trashBin(bx, bz);
+    for (const dx of [-3.8, -0.4, 6.6]) {
+      guestChair(dx + 1.04, 0.3, Math.PI / 2, floorNum === 2 ? mat('#1e3a5f', 'kursi') : chairM);
+    }
     plant(-6.5, -1.5, 0.9);
-    plant(10.35, 2.85, 0.95);
+    plant(10.45, 0.35, 0.95);
 
     // 4) Zona Bawah (-11.0 .. +11.0, z: +3.5 .. +8.5):
     // Lantai 1: Mushola + Wudhu | PS5 Game Lounge | Cafe Bar Kayu.
@@ -974,7 +1146,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       box(0.04, 0.72, 0.62, mat('#d4a373', 'kayu'), X0 + 0.04, 1.45, 6.4);
       box(0.34, 0.78, 0.72, woodM, -5.35, 0.39, 7.85);
       box(0.22, 0.12, 0.34, mat('#ffffff', 'kertas'), -5.35, 0.84, 7.85);
-      box(0.3, 0.28, 0.6, woodM, -5.55, 0.14, 4.15);
+      box(0.3, 0.28, 0.6, woodM, -5.35, 0.14, 6.75);
       plant(-10.45, 8.05, 0.85);
 
       box(2.1, 0.58, 0.42, woodM, -0.9, 0.29, 3.82);
@@ -1070,17 +1242,17 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       add(cyl(0.05, 0.04, 0.11, mat('#ffffff', 'kertas')), 6.75, 1.14, 5.98);
       add(cyl(0.05, 0.04, 0.11, mat('#ffd166', 'kertas')), 7.25, 1.14, 5.98);
       box(0.18, 0.18, 0.04, trimM, 8.25, 1.18, 5.95);
-      for (const bx of [6.05, 6.75, 7.45, 8.15]) {
+      for (const ks of KOPI_SLOTS) {
         const st = new Group();
         add(cyl(0.19, 0.19, 0.06, barWoodM), 0, 0.68, 0, st);
         box(0.32, 0.22, 0.05, barWoodM, 0, 0.82, 0.17, st);
         add(cyl(0.035, 0.035, 0.66, trimM), 0, 0.34, 0, st);
         add(cyl(0.2, 0.2, 0.03, metalM), 0, 0.015, 0, st);
         add(cyl(0.14, 0.14, 0.02, metalM), 0, 0.24, 0, st);
-        st.position.set(bx, 0, 6.74);
+        st.position.set(ks.x, 0, 6.74);
         curParent.add(st);
       }
-      plant(3.35, 4.1, 0.95);
+      plant(4.4, 8.0, 0.95);
       plant(10.35, 7.85, 1.0);
     } else {
       // 4a-Lt2) Rooftop Cafe Outdoor (-11.0 .. -4.8): Mini Bar Kopi, kanopi awning cafe, lampu bohlam gantung, planter bunga & meja bistro kayu outdoor.
@@ -1235,8 +1407,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       for (const fx of [6.44, 6.56]) add(ball(0.06, mat('#ef4444', 'catatan')), fx, 0.9, 6.25);
       box(0.24, 0.08, 0.14, acBodyM, 7.3, 0.84, 6.25);
       add(cyl(0.06, 0.07, 0.18, partGlassM), 8.0, 0.88, 6.25);
-      for (const ps of PANTRY_SLOTS) guestChair(ps.x, ps.z, 0, mat('#0f766e', 'kursi'));
-      plant(3.35, 4.1, 0.95);
+      for (const ps of PANTRY_SLOTS) guestChair(ps.x, ps.z + 0.04, 0, mat('#0f766e', 'kursi'));
+      plant(4.4, 8.0, 0.95);
       plant(10.35, 7.85, 1.0);
     }
 
@@ -1432,6 +1604,24 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       pad.position.set(0, 0.96, -0.34);
       pad.visible = false;
       root.add(pad);
+      // Cangkir kopi ringan (ikut bergerak bersama tangan kanan saat menyeruput kopi di Cafe Bar / Pantry / Rooftop).
+      const cup = new Group();
+      add(cyl(0.052, 0.042, 0.11, mat('#fff8f0', 'kertas')), 0, 0, 0, cup);
+      add(cyl(0.044, 0.044, 0.012, mat('#3b2314', 'kayu')), 0, 0.052, 0, cup);
+      cup.position.set(0, -0.39, -0.04);
+      cup.visible = false;
+      armR.add(cup);
+      // Tablet kerja ringan (ikut di tangan kiri saat cek Server Lt.1, Arsip Lt.2, Lounge Strategy Lt.2, Board, atau presentasi Rapat).
+      const tablet = new Group();
+      box(0.18, 0.024, 0.24, trimM, 0, 0, 0, tablet);
+      box(0.14, 0.012, 0.19, screenMat('#38bdf8', '#38bdf8'), 0, 0.014, 0, tablet);
+      tablet.position.set(0.03, -0.39, -0.06);
+      tablet.visible = false;
+      armL.add(tablet);
+      for (const hitMesh of [body, head, armL, armR, legL, legR]) {
+        hitMesh.userData.actorKey = d.desk.key;
+        actorHitTargets.push(hitMesh);
+      }
       curParent.add(root);
       return {
         key: d.desk.key,
@@ -1446,6 +1636,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         legL,
         legR,
         pad,
+        cup,
+        tablet,
         screen,
         sideScreen,
         deskTop,
@@ -1462,6 +1654,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         prevBusy: false,
         prevDest: seat.clone(),
         prevPos: seat.clone(),
+        frozenPos: null,
+        ceoFreezeFrom: null,
+        ceoFreezeStartT: 0,
+        wasFacingCeo: false,
+        ceoByeUntilT: -1,
+        ceoByePos: null,
+        ceoByeRotY: homeRotY,
+        ceoReturn: null,
+        canYieldFrame: false,
         walkBack: null,
         walkOut: null,
         deskPhase: 'idle',
@@ -1472,6 +1673,52 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       };
     });
     curParent = kantor;
+
+    // ---------- Avatar CEO 3D (untuk mode berjalan-jalan First-Person / Third-Person) ----------
+    const ceoGroup = new Group();
+    ceoGroup.visible = false;
+    const ceoSuitM = mat('#1e293b', 'baju');
+    const ceoPantsM = mat('#0f172a', 'celana');
+    const ceoTieM = mat('#f59e0b', 'catatan', '#f59e0b');
+    const ceoSkinM = mat('#ecc09e', 'kulit');
+    const ceoHairM = mat('#1b1330', 'rambut');
+    const ceoBody = add(new Mesh(K.kapsul(0.24, 0.42, 'baju'), ceoSuitM), 0, 0.98, 0, ceoGroup);
+    ceoBody.scale.setScalar(K.agen.badan);
+    box(0.08, 0.28, 0.03, ceoTieM, 0, 0.98, -0.23 * K.agen.badan, ceoGroup);
+    box(0.09, 0.05, 0.02, mat('#fef08a', 'catatan', '#facc15'), 0.11 * K.agen.badan, 1.07, -0.22 * K.agen.badan, ceoGroup);
+    const ceoHead = add(ball(0.22, ceoSkinM), 0, 1.48 + hk, 0, ceoGroup);
+    const ceoFaceMesh = new Mesh(faceGeo, new MeshBasicMaterial({ map: faceTex.happy, transparent: true, depthWrite: false }));
+    disposables.push(ceoFaceMesh.material as Material);
+    ceoFaceMesh.position.set(0, -0.015, faceZ);
+    ceoFaceMesh.rotation.y = Math.PI;
+    ceoHead.add(ceoFaceMesh);
+    const ceoHair = add(ball(0.235, ceoHairM, true), 0, 0.02, 0.02, ceoHead);
+    ceoHair.rotation.x = 0.35;
+    ceoHead.scale.setScalar(K.agen.kepala);
+    const ceoLimb = (r: number, len: number, m: Material, px: number, py: number) => {
+      const g = K.kapsul(r, len, peranDari(m));
+      g.translate(0, -len / 2 - r / 2, 0);
+      return add(new Mesh(g, m), px, py, 0, ceoGroup);
+    };
+    const ceoArmL = ceoLimb(0.07, 0.34, ceoSuitM, -0.29, 1.18);
+    const ceoArmR = ceoLimb(0.07, 0.34, ceoSuitM, 0.29, 1.18);
+    const ceoLegL = ceoLimb(0.085, 0.38, ceoPantsM, -0.11, 0.7);
+    const ceoLegR = ceoLimb(0.085, 0.38, ceoPantsM, 0.11, 0.7);
+    kantor.add(ceoGroup);
+
+    const ceoSeats = buildAllCeoSeats(desks);
+    const ceoPose = teleportCeoToFloor((live.current.floorView === 2 ? 2 : 1) as 1 | 2);
+    let ceoBodyYaw = 0;
+    let ceoMoving = false;
+    let ceoWalkPhase = 0;
+    let ceoSeatedSeat: CeoSeatSpot | null = null;
+    let lastCeoFloorReqSeq = live.current.ceoFloorReq?.seq ?? null;
+    let lastCeoSitReqSeq = live.current.ceoSitReq?.seq ?? null;
+    let wasCeoMode = false;
+    let lastTelemetrySig = '';
+    const keysDown = new Set<string>();
+    const interactFnRef: { current: (() => void) | null } = { current: null };
+    const seatToggleFnRef: { current: (() => void) | null } = { current: null };
 
     // ---------- camera ----------
     let portrait = false;
@@ -1494,6 +1741,8 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       camera.top = halfH;
       camera.bottom = -halfH;
       camera.updateProjectionMatrix();
+      walkCam.aspect = Math.max(0.4, aspect);
+      walkCam.updateProjectionMatrix();
       live.current.dirty = true;
       // Rekam (manual): ukuran kanvas berubah = kanvas terhapus, jadi gambar ulang frame terakhir.
       redraw?.();
@@ -1559,9 +1808,24 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     };
 
     const proj = new Vector3();
-    const place = (node: HTMLElement | null | undefined, at: Vector3) => {
+    const camForwardTmp = new Vector3();
+    const toProjTmp = new Vector3();
+    const place = (node: HTMLElement | null | undefined, at: Vector3, activeCam: OrthographicCamera | PerspectiveCamera = camera) => {
       if (!node) return;
-      proj.copy(at).project(camera);
+      if (activeCam === walkCam) {
+        walkCam.getWorldDirection(camForwardTmp);
+        toProjTmp.copy(at).sub(walkCam.position);
+        if (toProjTmp.dot(camForwardTmp) <= 0.15) {
+          node.style.display = 'none';
+          return;
+        }
+      }
+      proj.copy(at).project(activeCam);
+      if (activeCam === walkCam && (proj.z < -1 || proj.z > 1)) {
+        node.style.display = 'none';
+        return;
+      }
+      node.style.display = '';
       const x = ((proj.x + 1) / 2) * el.clientWidth;
       const y = ((1 - proj.y) / 2) * el.clientHeight;
       node.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
@@ -1572,76 +1836,9 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const pos = new Vector3();
     const ahead = new Vector3();
     const tmp = new Vector3();
-    // Jalur antar-ruang: Ruang Kerja langsung berbatasan dengan Ruang PM & Meeting di z = -2.7, poros tengah x = 3.55, sisi bawah z = 4.9,
-    // serta pintu Ruang Server (Lt.1) & Ruang Arsip (Lt.2) di x = -7.2, z = 2.2.
-    const pathAt = (from: Vector3, to: Vector3, k: number, out: Vector3, _scratch: Vector3) => {
-      const zoneOf = (z: number) => (z < -2.7 ? 'top' : z < 3.5 ? 'mid' : 'bot');
-      const inWestRoom = (v: { x: number; z: number }) => zoneOf(v.z) === 'mid' && v.x < -7.2;
-      const pts: [number, number][] = [[from.x, from.z]];
-      if (inWestRoom(from) && inWestRoom(to)) {
-        pts.push([from.x, to.z], [to.x, to.z]);
-      } else {
-        const start = inWestRoom(from) ? { x: -6.5, z: 2.2 } : from;
-        const end = inWestRoom(to) ? { x: -6.5, z: 2.2 } : to;
-        if (inWestRoom(from)) pts.push([from.x, 2.2], [-7.7, 2.2], [-6.5, 2.2]);
-
-        const zA = zoneOf(start.z);
-        const zB = zoneOf(end.z);
-        const pushBot = () => {
-          pts.push([3.55, 4.9]);
-          if (end.x > 4.5 && end.z > 6.3) pts.push([4.6, 4.9], [4.6, 7.45], [end.x, 7.45]);
-          else if (end.x >= 1.7 && end.x <= 2.3 && end.z >= 5.9) pts.push([1.35, 4.9], [1.35, end.z]);
-          else if (end.x > -1.5 && end.x < 1.0 && end.z > 5.0 && end.z < 6.4) pts.push([0.95, 4.9], [0.95, 6.65]);
-          else pts.push([end.x, 4.9]);
-        };
-        if (zA === 'top') {
-          const doorX = start.x < -1.0 ? -3.5 : 4.85;
-          if (zB === 'top') {
-            const sameRoom = (start.x < -1.0 && end.x < -1.0) || (start.x >= -1.0 && end.x >= -1.0);
-            if (sameRoom && start.x < -1.0) {
-              pts.push([-3.5, start.z], [-3.5, end.z]);
-            } else {
-              const toDoorX = end.x < -1.0 ? -3.5 : 4.85;
-              pts.push([doorX, start.z], [doorX, -1.7], [toDoorX, -1.7], [toDoorX, end.z]);
-            }
-          } else if (zB === 'mid') {
-            pts.push([doorX, start.z], [doorX, -1.7], [end.x, -1.7]);
-          } else {
-            pts.push([doorX, start.z], [doorX, -1.7], [3.55, -1.7]);
-            pushBot();
-          }
-        } else if (zA === 'mid') {
-          if (zB === 'top') {
-            const toDoorX = end.x < -1.0 ? -3.5 : 4.85;
-            pts.push([start.x, 2.0], [3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, end.z]);
-          } else if (zB === 'mid') {
-            if (end.z < 0) pts.push([start.x, 2.0], [3.55, 2.0], [3.55, -1.65], [end.x, -1.65]);
-            else pts.push([start.x, 2.0], [end.x, 2.0]);
-          } else {
-            pts.push([start.x, 2.0], [3.55, 2.0]);
-            pushBot();
-          }
-        } else {
-          if (start.x > 4.5 && start.z > 6.3) pts.push([4.6, 7.45], [4.6, 4.9]);
-          else if (start.x >= 1.7 && start.x <= 2.3 && start.z >= 5.9) pts.push([1.35, start.z], [1.35, 4.9]);
-          else if (start.x > -1.5 && start.x < 1.0 && start.z > 5.0 && start.z < 6.4) pts.push([0.95, 6.65], [0.95, 4.9]);
-          else pts.push([start.x, 4.9]);
-          pts.push([3.55, 4.9]);
-          if (zB === 'top') {
-            const toDoorX = end.x < -1.0 ? -3.5 : 4.85;
-            pts.push([3.55, 2.0], [3.55, -1.7], [toDoorX, -1.7], [toDoorX, end.z]);
-          } else if (zB === 'mid') {
-            pts.push([3.55, 2.0]);
-            if (end.z < 0) pts.push([3.55, -1.65], [end.x, -1.65]);
-            else pts.push([end.x, 2.0]);
-          } else {
-            pushBot();
-          }
-        }
-        pts.push([end.x, end.z]);
-        if (inWestRoom(to)) pts.push([-7.7, 2.2], [to.x, 2.2]);
-      }
-      pts.push([to.x, to.z]);
+    // Jalur antar-ruang otomatis menghindari dinding & seluruh furnitur/benda solid pada masing-masing lantai.
+    const pathAt = (from: Vector3, to: Vector3, k: number, out: Vector3, _scratch: Vector3, floor: 1 | 2 = 1) => {
+      const pts = findWalkableFloorPath(from.x, from.z, to.x, to.z, floor);
       let total = 0;
       const segs: number[] = [];
       for (let i = 1; i < pts.length; i++) {
@@ -1683,11 +1880,23 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     let lastNight: boolean | null = null;
     let lastFloorView: 1 | 2 | 'all' | null = null;
     let lastPhaseSig = '';
+    let lastReactionSig = '';
     const applyState = (t: number) => {
-      const { desks: list, boardCount: count, boardCount2: count2, handoff: ho, floorView: fv = 1, preparingActors: prepList = [], deskPreparation: useDeskPrep = true } = live.current;
+      const {
+        desks: list,
+        boardCount: count,
+        boardCount2: count2,
+        handoff: ho,
+        floorView: fv = 1,
+        preparingActors: prepList = [],
+        deskPreparation: useDeskPrep = true,
+        ceoMode: inCeo = false,
+        ceoTalkKey = null,
+        ceoTalkBusy = false,
+      } = live.current;
       const preparingSet = new Set(prepList);
-      const showF2 = fv !== 1;
-      if (fv !== lastFloorView) {
+      const showF2 = inCeo ? true : fv !== 1;
+      if (fv !== lastFloorView || floor2Group.visible !== showF2) {
         lastFloorView = fv;
         floor2Group.visible = showF2;
         stairsGroup.visible = showF2;
@@ -1708,12 +1917,12 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         lastHoTs = 0;
       }
       const hoDt = lastHo ? t - hoStartT : 99;
-      const hoActive = !!lastHo && hoDt >= 0 && hoDt < 4.0 && !reduce;
+      const hoActive = !!lastHo && hoDt >= 0 && hoDt < 7.2 && !reduce;
       const hoFrom = hoActive ? actors.find((x) => x.key === lastHo!.from) ?? null : null;
       const hoTo = hoActive ? actors.find((x) => x.key === lastHo!.to) ?? null : null;
-      const talkPhase = !!(hoFrom && hoTo && hoDt >= 1.4 && hoDt < 2.8);
+      const talkPhase = !!(hoFrom && hoTo && hoDt >= 2.6 && hoDt < 5.0);
       if (hoFrom && hoTo && talkPhase && (fv === 'all' || hoTo.floor === fv)) {
-        const u = (hoDt - 1.4) / 1.4;
+        const u = (hoDt - 2.6) / 2.4;
         const fy = hoTo.floor === 2 ? FLOOR2_Y : 0;
         handoffOrb.visible = true;
         orbMat.color.set(lastHo!.color);
@@ -1761,12 +1970,50 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       for (const p of pendant) {
         if (p.light) p.light.intensity = isNight && (p.floor === 1 || showF2) ? (K.selaluMalam ? p.intensity * 0.45 : p.intensity) : 0;
       }
+      // Sinkronkan seluruh jam dinding 3D pada Lt. 1 & Lt. 2 dengan waktu Jakarta (WIB / Asia/Jakarta)
+      if (wallClockHands.length) {
+        const rawHms = live.current.clockTime || getClockPartsInZone(new Date(), JAKARTA_TIMEZONE).hms;
+        const [hRaw = 0, mRaw = 0, sRaw = 0] = rawHms.split(':').map(Number);
+        const h12 = (Number.isFinite(hRaw) ? hRaw : 0) % 12;
+        const mins = Number.isFinite(mRaw) ? mRaw : 0;
+        const secs = Number.isFinite(sRaw) ? sRaw : 0;
+        const hRot = -((h12 + mins / 60) / 12) * Math.PI * 2;
+        const mRot = -((mins + secs / 60) / 60) * Math.PI * 2;
+        const sRot = -(secs / 60) * Math.PI * 2;
+        for (const wc of wallClockHands) {
+          wc.hourHand.rotation.z = hRot;
+          wc.minHand.rotation.z = mRot;
+          wc.secHand.rotation.z = sRot;
+        }
+      }
       notesByFloor[1].forEach((n, i) => (n.visible = i < count));
       notesByFloor[2].forEach((n, i) => (n.visible = i < (count2 ?? count)));
       wudhuStreamsByFloor[1].forEach((ws) => (ws.visible = false));
       wudhuStreamsByFloor[2].forEach((ws) => (ws.visible = false));
       const ps5ActiveByFloor: Record<1 | 2, boolean> = { 1: false, 2: false };
+      const ps5GoalActiveByFloor: Record<1 | 2, boolean> = { 1: false, 2: false };
       const phaseSnapshot: Record<string, ActorDeskPhase> = {};
+      const reactionSnapshot: Record<string, ActorLiveReaction | null> = {};
+
+      // Sensus cepat rekan satu zona per lantai agar reaksi sosial (PS5, ngopi, rooftop, lounge, rapat) tersinkron nyata.
+      const zonePeers: Record<1 | 2, Partial<Record<IdleSpot, number>>> = { 1: {}, 2: {} };
+      let hasPs5GamerF1 = false;
+      if (cinematic && !reduce) {
+        for (const a0 of actors) {
+          const d0 = list.find((x) => x.desk.key === a0.key);
+          const raw0 = d0?.doing.activity ?? 'pulang';
+          const act0 = preparingSet.has(a0.key) && raw0 === 'siaga' ? 'kerja' : raw0;
+          if (act0 !== 'siaga' || hoFrom === a0) continue;
+          const id0 = idleAt(a0.key, t);
+          if (id0.k >= 0.92 && id0.spot !== 'meja') {
+            zonePeers[a0.floor][id0.spot] = (zonePeers[a0.floor][id0.spot] ?? 0) + 1;
+            const sIdx0 = a0.index % 5;
+            if (a0.floor === 1 && id0.spot === 'sofa' && (sIdx0 === 0 || sIdx0 === 2)) hasPs5GamerF1 = true;
+          }
+        }
+      }
+      const ps5GoalWaveF1 = hasPs5GamerF1 && ((t + 2.1) % 8.5) < 1.9;
+      const loungeAgreeWaveF2 = (zonePeers[2].lounge ?? 0) >= 1 && ((t + 1.4) % 9.0) < 2.2;
       for (const a of actors) {
         const slotIdx = a.index % 5;
         const d = list.find((x) => x.desk.key === a.key);
@@ -1775,7 +2022,18 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         const act = isPrep && rawAct === 'siaga' ? 'kerja' : rawAct;
         const away = act === 'pulang';
         const wantsDesk = act === 'kerja' || act === 'laporan' || act === 'belajar';
-        a.root.visible = !away;
+        const facingCeo = inCeo && ceoTalkKey === a.key && (!away || a.wasFacingCeo);
+        if (!facingCeo && a.wasFacingCeo) {
+          a.wasFacingCeo = false;
+          a.ceoByePos = (a.frozenPos ?? a.prevPos).clone();
+          a.ceoByeRotY = a.root.rotation.y;
+          a.ceoByeUntilT = t + 1.5;
+          a.ceoReturn = null;
+          a.frozenPos = null;
+        }
+        const inCeoFarewell = !facingCeo && a.ceoByePos !== null && t < a.ceoByeUntilT;
+        const inCeoHold = facingCeo || inCeoFarewell;
+        a.root.visible = !away || inCeoHold || a.ceoReturn !== null;
 
         // Seated, visiting peer desk on simulation handoff, meeting in Ruang Meeting, or (siaga, cinematic) idle spots.
         let k = 0;
@@ -1797,18 +2055,18 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           a.walkOut = null;
           a.walkBack = null;
           visitPos(hoTo, dest);
-          if (hoDt < 1.4) {
+          if (hoDt < 2.6) {
             origin = lastHo?.fromOrigin ?? a.seat;
-            k = smooth(hoDt / 1.4);
+            k = smooth(hoDt / 2.6);
             walking = true;
             going = true;
-          } else if (hoDt < 2.8) {
+          } else if (hoDt < 5.0) {
             origin = lastHo?.fromOrigin ?? a.seat;
             k = 1;
             talking = true;
           } else {
             origin = a.seat;
-            k = 1 - smooth((hoDt - 2.8) / 1.2);
+            k = 1 - smooth((hoDt - 5.0) / 2.2);
             walking = true;
             going = false;
           }
@@ -1824,7 +2082,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             idleCycle = idle.cycle;
             going = walking && idleAt(a.key, t + 0.05).k >= k;
           }
-          if (spot === 'papan') dest.set(BOARD.x + (slotIdx - 2) * 0.65, 0, -1.55);
+          if (spot === 'papan') dest.set(BOARD.x + (slotIdx - 2) * 0.72, 0, -1.55);
           else if (spot === 'kopi') dest.set(kSlot.x, 0, kSlot.z);
           else if (spot === 'pantry') {
             const pSlot = PANTRY_SLOTS[slotIdx]!;
@@ -1848,14 +2106,14 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             dest.set(mSeat.x, 0, mSeat.z);
             sofaRotY = mSeat.rotY;
           } else if (spot === 'ibadah') {
-            if (idleCycle < 4.3) {
+            if (idleCycle < 9.5) {
               dest.set(wSlot.x, 0, wSlot.z);
-              if (idleCycle >= 2.2) ibadahSub = 'wudhu';
-            } else if (idleCycle < 5.2) {
+              if (idleCycle >= 5.2) ibadahSub = 'wudhu';
+            } else if (idleCycle < 11.5) {
               dest.set(mSlot.x, 0, mSlot.z);
               ibadahSub = 'to_sajadah';
               walking = true;
-            } else if (idleCycle < 10.2) {
+            } else if (idleCycle < 20.5) {
               dest.set(mSlot.x, 0, mSlot.z);
               ibadahSub = 'sholat';
             } else {
@@ -1864,7 +2122,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           } else dest.copy(a.seat);
         }
 
-        // Hindari actor langsung berpindah/loncat ke meja atau area santai saat mendapat/menyelesaikan task: jalankan animasi berjalan menyusuri lorong.
+        // Hindari actor langsung berpindah/loncat ke meja atau area santai saat mendapat/menyelesaikan task: jalankan animasi berjalan menyusuri lorong dengan kecepatan standar.
         if (!reduce && hoFrom !== a && !meeting) {
           if (act !== 'siaga' && a.walkOut) {
             const uOut = smooth(Math.min(1, Math.max(0, (t - a.walkOut.startT) / a.walkOut.dur)));
@@ -1874,7 +2132,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
                 fromDest: a.walkOut.toDest.clone(),
                 fromK: curK,
                 startT: t,
-                dur: Math.max(0.5, Math.min(1.6, a.walkOut.toDest.distanceTo(a.seat) * 0.2 * curK)),
+                dur: Math.max(1.1, Math.min(4.8, a.walkOut.toDest.distanceTo(a.seat) * 0.45 * curK)),
               };
             }
             a.walkOut = null;
@@ -1885,14 +2143,14 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
               fromDest: a.prevDest.clone(),
               fromK: a.prevK,
               startT: t,
-              dur: Math.max(0.55, Math.min(1.6, a.prevDest.distanceTo(a.seat) * 0.2)),
+              dur: Math.max(1.2, Math.min(4.8, a.prevDest.distanceTo(a.seat) * 0.45)),
             };
           } else if (act === 'siaga' && a.prevAct !== 'siaga' && k > 0.12 && a.prevK < 0.04 && !a.walkOut && !a.walkBack) {
             a.walkOut = {
               toDest: dest.clone(),
               toK: k,
               startT: t,
-              dur: Math.max(0.8, Math.min(2.6, dest.distanceTo(a.seat) * 0.28)),
+              dur: Math.max(1.6, Math.min(5.2, dest.distanceTo(a.seat) * 0.45)),
             };
           }
 
@@ -1926,17 +2184,111 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             }
           }
         }
-        a.prevAct = act;
-        a.prevK = k;
-        a.prevDest.copy(dest);
-
-        const standing = k > 0 || origin !== a.seat;
-        if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
-          const u = smooth((idleCycle - 4.3) / 0.9);
-          pos.set(wSlot.x + (mSlot.x - wSlot.x) * u, 0, wSlot.z + (mSlot.z - wSlot.z) * u);
-        } else {
-          pathAt(origin, dest, k, pos, ahead);
+        if (!facingCeo && a.ceoByePos !== null && t >= a.ceoByeUntilT) {
+          // Selesai animasi salam perpisahan: berjalan mulus ke aktivitas jadwal tanpa hilang mendadak
+          pathAt(origin, dest, k, ahead, tmp, a.floor);
+          if (!away && a.ceoByePos.distanceTo(ahead) > 0.14) {
+            a.ceoReturn = {
+              fromPos: a.ceoByePos.clone(),
+              startT: t,
+              dur: Math.max(1.0, Math.min(4.2, a.ceoByePos.distanceTo(ahead) * 0.48)),
+            };
+          }
+          a.ceoByePos = null;
+          a.ceoByeUntilT = -1;
         }
+
+        let inCeoWalkReturn = false;
+        let ceoReturnDirDx = 0;
+        let ceoReturnDirDz = 0;
+        let ceoStandStepU = 1;
+        if (facingCeo) {
+          if (!a.frozenPos) {
+            const arsipSitPre = spot === 'arsip' && ARSIP_SLOTS[slotIdx]!.mode === 'sit';
+            const wasSittingPre =
+              meeting ||
+              (origin === a.seat && k <= 0.02) ||
+              ((spot === 'kopi' || spot === 'sofa' || spot === 'rooftop' || spot === 'lounge' || spot === 'pantry' || spot === 'rapat' || arsipSitPre) &&
+                k >= 0.98 &&
+                !talking);
+            const stepOff = a.prevPos.clone();
+            if (wasSittingPre) {
+              // Bila aktor sedang duduk, geser halus keluar dari kursi/sofa ke titik lantai aman bebas benda
+              if (origin === a.seat && k <= 0.02 && !meeting) {
+                if (a.baseKey === 'pm') stepOff.x = a.seat.x + 0.68;
+                else stepOff.x = a.seat.x - 0.68;
+              } else if (spot === 'kopi') {
+                stepOff.z += 0.58;
+              } else if (spot === 'pantry' || (spot === 'arsip' && arsipSitPre)) {
+                stepOff.z += 0.56;
+              } else if (spot === 'sofa' || spot === 'lounge') {
+                stepOff.x -= Math.sin(sofaRotY) * 0.58;
+                stepOff.z -= Math.cos(sofaRotY) * 0.58;
+              } else {
+                const rYaw = meeting ? mSeat.rotY : sofaRotY;
+                stepOff.x += Math.cos(rYaw) * 0.58;
+                stepOff.z -= Math.sin(rYaw) * 0.58;
+              }
+              if (!isWalkableForFloor(stepOff.x, a.floor, stepOff.z, 0.22)) {
+                for (const [ox, oz] of [
+                  [0, 0.65], [0, -0.65], [0.65, 0], [-0.65, 0],
+                  [0.65, 0.65], [-0.65, 0.65], [0.65, -0.65], [-0.65, -0.65],
+                ] as const) {
+                  const cx = a.prevPos.x + ox;
+                  const cz = a.prevPos.z + oz;
+                  if (isWalkableForFloor(cx, a.floor, cz, 0.22)) {
+                    stepOff.set(cx, 0, cz);
+                    break;
+                  }
+                }
+              }
+              stepOff.x = Math.max(-10.4, Math.min(10.4, stepOff.x));
+              stepOff.z = Math.max(-7.9, Math.min(7.9, stepOff.z));
+            }
+            a.ceoFreezeFrom = a.prevPos.clone();
+            a.ceoFreezeStartT = t;
+            a.frozenPos = stepOff;
+          }
+          a.wasFacingCeo = true;
+          a.ceoByeUntilT = -1;
+          a.ceoReturn = null;
+          a.walkBack = null;
+          a.walkOut = null;
+          ceoStandStepU = a.ceoFreezeFrom ? smooth(Math.min(1, Math.max(0, (t - a.ceoFreezeStartT) / 0.28))) : 1;
+          pos.copy(a.ceoFreezeFrom ?? a.frozenPos).lerp(a.frozenPos, ceoStandStepU);
+          walking = false;
+        } else if (inCeoFarewell && a.ceoByePos) {
+          pos.copy(a.ceoByePos);
+          walking = false;
+        } else if (a.ceoReturn) {
+          const retU = Math.min(1, Math.max(0, (t - a.ceoReturn.startT) / a.ceoReturn.dur));
+          pathAt(origin, dest, k, tmp, ahead, a.floor);
+          if (retU >= 1 || away) {
+            a.ceoReturn = null;
+            pos.copy(tmp);
+          } else {
+            const su = smooth(retU);
+            pathAt(a.ceoReturn.fromPos, tmp, su, pos, ahead, a.floor);
+            pathAt(a.ceoReturn.fromPos, tmp, Math.min(1, su + 0.02), ahead, dest, a.floor);
+            ceoReturnDirDx = ahead.x - pos.x;
+            ceoReturnDirDz = ahead.z - pos.z;
+            walking = true;
+            inCeoWalkReturn = true;
+          }
+        } else {
+          a.frozenPos = null;
+          a.ceoFreezeFrom = null;
+          a.prevAct = act;
+          a.prevK = k;
+          a.prevDest.copy(dest);
+          if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
+            const u = smooth((idleCycle - 9.5) / 2.0);
+            pos.set(wSlot.x + (mSlot.x - wSlot.x) * u, 0, wSlot.z + (mSlot.z - wSlot.z) * u);
+          } else {
+            pathAt(origin, dest, k, pos, ahead, a.floor);
+          }
+        }
+        const standing = inCeoHold || inCeoWalkReturn ? true : k > 0 || origin !== a.seat;
         a.prevPos.copy(pos);
         a.root.position.copy(pos);
 
@@ -2033,21 +2385,115 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         applyScreenState(a.screen);
         applyScreenState(a.sideScreen);
 
-        const nextFaceMap = away
-          ? faceTex.idle
-          : celebrating
-            ? faceTex.happy
-            : struggling
-              ? faceTex.struggle
-              : busy
-                ? a.baseKey === 'pm' || a.baseKey === 'tester' || a.baseKey === 'anomali'
-                  ? Math.sin(t * 0.9 + a.phase) > 0.15
-                    ? faceTex.think
-                    : faceTex.focus
-                  : faceTex.focus
-                : act === 'belajar' || meeting || spot === 'rapat'
-                  ? faceTex.think
-                  : faceTex.idle;
+        // Lantai 1: PS5 Game Lounge (`sofa`) vs Lantai 2: Executive Strategy Lounge (`lounge`) + Kopi/Pantry/Rooftop.
+        const inSofaF1 = a.floor === 1 && spot === 'sofa' && k === 1 && !talking;
+        const inLoungeF2 = a.floor === 2 && spot === 'lounge' && k === 1 && !talking;
+        const playingPs5 = inSofaF1 && (slotIdx === 0 || slotIdx === 2);
+        const loungeClapping = inSofaF1 && hasPs5GamerF1 && (slotIdx === 1 || slotIdx === 3);
+        const loungeJumping = inSofaF1 && hasPs5GamerF1 && slotIdx === 4;
+        const watchingTvCalm = inSofaF1 && !hasPs5GamerF1 && (slotIdx === 1 || slotIdx === 3 || slotIdx === 4);
+        const loungePeers = zonePeers[2].lounge ?? 0;
+        const execLoungeActive = inLoungeF2;
+        const execLoungeLead = inLoungeF2 && (slotIdx === 4 || (loungePeers <= 1 ? true : slotIdx === 0 || slotIdx === 2));
+        const cafeBistro = (spot === 'kopi' || spot === 'pantry' || spot === 'rooftop') && k === 1 && !talking;
+        const cafePeers = cafeBistro ? (zonePeers[a.floor][spot] ?? 1) : 0;
+        const arsipSitting = spot === 'arsip' && ARSIP_SLOTS[slotIdx]!.mode === 'sit';
+        if (playingPs5 || loungeClapping || loungeJumping) ps5ActiveByFloor[1] = true;
+        if (ps5GoalWaveF1) ps5GoalActiveByFloor[1] = true;
+        if (execLoungeActive) ps5ActiveByFloor[2] = true;
+        if (loungeAgreeWaveF2) ps5GoalActiveByFloor[2] = true;
+
+        const ceoNearbyWave =
+          inCeo &&
+          !inCeoHold &&
+          !walking &&
+          !(spot === 'ibadah' && ibadahSub === 'sholat') &&
+          a.floor === ceoFloorAtY(ceoPose.y) &&
+          Math.hypot(ceoPose.x - pos.x, ceoPose.z - pos.z) <= 2.65;
+        const deskStretch = busy && !struggling && !bootingScreen && ((t + a.phase * 4.1) % 26) < 2.2;
+        const gamerGoalPump = playingPs5 && ps5GoalWaveF1;
+        const sipWave = Math.sin(t * 0.85 + a.phase);
+        const cafeSip = cafeBistro && sipWave > 0.35;
+        const cafeTalking = cafeBistro && cafePeers >= 2 && !cafeSip && Math.floor((t + a.index * 2.1) / 3.8) % 2 === 0;
+        const cafeLaugh = cafeBistro && !cafeSip && Math.sin(t * 0.9 + a.phase) > 0.42;
+        const boardAha = spot === 'papan' && k === 1 && Math.sin(t * 0.8 + a.phase) > 0.55;
+        const inspectOk = (spot === 'server' || spot === 'arsip') && k === 1 && Math.sin(t * 0.72 + a.phase) > 0.52;
+        const meetingSpeaker = (meeting || (spot === 'rapat' && k === 1)) && Math.floor(t / 5.5) % 5 === slotIdx;
+
+        // Tentukan reaksi diskrit (untuk label/ikon HUD & sinkronisasi ekspresi) serta tekstur wajah chibi live.
+        let curReaction: ActorLiveReaction | null = null;
+        if (!away) {
+          if (facingCeo) curReaction = ceoTalkBusy ? 'ceo_think' : 'ceo_talk';
+          else if (inCeoFarewell) curReaction = 'ceo_bye';
+          else if (ceoNearbyWave) curReaction = 'ceo_wave';
+          else if (celebrating) curReaction = 'celebrate';
+          else if (deskStretch) curReaction = 'stretch';
+          else if (talking || (talkPhase && hoTo === a)) curReaction = 'handoff_talk';
+          else if (spot === 'ibadah' && ibadahSub === 'wudhu') curReaction = 'wudhu';
+          else if (spot === 'ibadah' && ibadahSub === 'sholat') curReaction = 'sholat';
+          else if (playingPs5) curReaction = gamerGoalPump ? 'ps5_goal' : 'ps5_play';
+          else if (loungeJumping) curReaction = 'ps5_cheer';
+          else if (loungeClapping) curReaction = ps5GoalWaveF1 ? 'ps5_cheer' : 'ps5_clap';
+          else if (watchingTvCalm) curReaction = 'ps5_watch';
+          else if (execLoungeActive) curReaction = loungeAgreeWaveF2 && !execLoungeLead ? 'lounge_agree' : 'lounge_discuss';
+          else if (spot === 'kopi' && k === 1) curReaction = cafePeers >= 2 && !cafeSip ? 'kopi_chat' : 'kopi_sip';
+          else if (spot === 'rooftop' && k === 1) curReaction = cafePeers >= 2 && !cafeSip ? 'rooftop_chat' : 'rooftop_sip';
+          else if (spot === 'pantry' && k === 1) curReaction = cafePeers >= 2 && !cafeSip ? 'pantry_chat' : 'pantry_sip';
+          else if (spot === 'papan' && k === 1) curReaction = boardAha ? 'papan_aha' : 'papan_check';
+          else if (spot === 'server' && k === 1) curReaction = inspectOk ? 'server_ok' : 'server_check';
+          else if (spot === 'arsip' && k === 1) curReaction = inspectOk ? 'arsip_ok' : 'arsip_check';
+          else if (meeting || (spot === 'rapat' && k === 1)) curReaction = meetingSpeaker ? 'rapat_speak' : 'rapat_listen';
+        }
+        reactionSnapshot[a.key] = curReaction;
+
+        const mouthTalkOpen = Math.sin(t * 7.2 + a.phase) > 0;
+        let baseFace = faceTex.idle;
+        if (facingCeo) {
+          baseFace = ceoTalkBusy ? faceTex.think : mouthTalkOpen ? faceTex.talk : faceTex.happy;
+        } else if (inCeoFarewell || celebrating || ceoNearbyWave || deskStretch) {
+          baseFace = faceTex.happy;
+        } else if (gamerGoalPump || (ps5GoalWaveF1 && (loungeJumping || loungeClapping)) || boardAha) {
+          baseFace = faceTex.wow;
+        } else if (loungeJumping || loungeClapping || (execLoungeActive && loungeAgreeWaveF2) || inspectOk || cafeLaugh) {
+          baseFace = faceTex.happy;
+        } else if (spot === 'ibadah' && ibadahSub === 'sholat') {
+          baseFace = faceTex.calm;
+        } else if (cafeSip) {
+          baseFace = faceTex.calm;
+        } else if (talking || (talkPhase && hoTo === a) || meetingSpeaker || (execLoungeActive && execLoungeLead) || cafeTalking) {
+          baseFace = mouthTalkOpen ? faceTex.talk : faceTex.idle;
+        } else if (away) {
+          baseFace = faceTex.idle;
+        } else if (struggling) {
+          baseFace = faceTex.struggle;
+        } else if (busy || playingPs5) {
+          baseFace =
+            a.baseKey === 'pm' || a.baseKey === 'tester' || a.baseKey === 'anomali'
+              ? Math.sin(t * 0.9 + a.phase) > 0.15
+                ? faceTex.think
+                : faceTex.focus
+              : faceTex.focus;
+        } else if (
+          act === 'belajar' ||
+          meeting ||
+          spot === 'rapat' ||
+          spot === 'papan' ||
+          spot === 'server' ||
+          spot === 'arsip' ||
+          execLoungeActive
+        ) {
+          baseFace = act === 'belajar' && Math.sin(t * 0.5 + a.phase) > 0.6 ? faceTex.calm : faceTex.think;
+        }
+
+        const canBlink =
+          !reduce &&
+          !away &&
+          baseFace !== faceTex.struggle &&
+          baseFace !== faceTex.calm &&
+          baseFace !== faceTex.happy &&
+          baseFace !== faceTex.wow;
+        const isBlinking = canBlink && ((t + a.phase * 1.93) % 4.7) < 0.13;
+        const nextFaceMap = isBlinking ? faceTex.blink : baseFace;
         if (a.faceMat.map !== nextFaceMap) {
           a.faceMat.map = nextFaceMap;
           a.faceMat.needsUpdate = true;
@@ -2062,21 +2508,31 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           dm.emissiveIntensity = reduce ? 0.5 : 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(t * 6));
         } else dm.emissiveIntensity = 0;
 
-        const playingPs5 = spot === 'sofa' && k === 1 && !talking;
-        const executiveLounge = (spot === 'lounge' || spot === 'rooftop' || spot === 'pantry') && k === 1 && !talking;
-        const arsipSitting = spot === 'arsip' && ARSIP_SLOTS[slotIdx]!.mode === 'sit';
-        if (playingPs5 || (spot === 'lounge' && k === 1 && !talking)) ps5ActiveByFloor[a.floor] = true;
+        const standingLoungeF2 = inLoungeF2 && slotIdx === 4;
+        const standingWatchTv = watchingTvCalm && slotIdx === 4;
         const sitting =
-          meeting ||
-          !standing ||
-          ((spot === 'kopi' || spot === 'sofa' || spot === 'rooftop' || spot === 'lounge' || spot === 'pantry' || spot === 'rapat' || arsipSitting) &&
-            k === 1 &&
-            !talking);
-        if (!meeting && standing && walking) {
+          !inCeoHold &&
+          !inCeoWalkReturn &&
+          !loungeJumping &&
+          !standingLoungeF2 &&
+          !standingWatchTv &&
+          (meeting ||
+            !standing ||
+            ((spot === 'kopi' || spot === 'sofa' || spot === 'rooftop' || spot === 'lounge' || spot === 'pantry' || spot === 'rapat' || arsipSitting) &&
+              k === 1 &&
+              !talking));
+        a.canYieldFrame = !inCeoHold && !sitting && (walking || inCeoWalkReturn || spot === 'papan');
+        if (facingCeo) a.root.rotation.set(0, Math.atan2(-(ceoPose.x - pos.x), -(ceoPose.z - pos.z)), 0);
+        else if (inCeoFarewell) a.root.rotation.set(0, a.ceoByeRotY, 0);
+        else if (inCeoWalkReturn) {
+          if (ceoReturnDirDx * ceoReturnDirDx + ceoReturnDirDz * ceoReturnDirDz > 1e-8) {
+            a.root.rotation.set(0, Math.atan2(-ceoReturnDirDx, -ceoReturnDirDz), 0);
+          }
+        } else if (!meeting && standing && walking) {
           if (spot === 'ibadah' && ibadahSub === 'to_sajadah') {
             a.root.rotation.set(0, Math.atan2(-(mSlot.x - wSlot.x), -(mSlot.z - wSlot.z)), 0);
           } else {
-            pathAt(origin, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp);
+            pathAt(origin, dest, Math.min(1, Math.max(0, k + (going ? 0.02 : -0.02))), ahead, tmp, a.floor);
             const dx = ahead.x - pos.x;
             const dz = ahead.z - pos.z;
             if (dx * dx + dz * dz > 1e-8) a.root.rotation.set(0, Math.atan2(-dx, -dz), 0);
@@ -2090,11 +2546,37 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         else if (standing) a.root.rotation.set(0, 0, 0);
         else a.root.rotation.set(0, a.homeRotY, 0);
 
-        a.root.position.y = spot === 'kopi' && k === 1 && !talking ? 0.14 : (spot === 'sofa' || spot === 'lounge') && k === 1 && !talking ? -0.1 : 0;
-        a.label.set(pos.x, (standing && !sitting ? 1.95 : (cinematic ? 1.75 : 2.1)) + hk * 2, pos.z);
-        if (reduce) continue;
+        const loungeJumpFreq = ps5GoalWaveF1 ? 7.2 : 5.4;
+        const loungeJumpAmp = ps5GoalWaveF1 ? 0.32 : 0.22;
+        const loungeJumpY = loungeJumping && !reduce ? Math.max(0, Math.sin(t * loungeJumpFreq + a.phase)) * loungeJumpAmp : 0;
+        const onGuestChair =
+          !inCeoHold &&
+          !inCeoWalkReturn &&
+          (meeting ||
+            ((spot === 'rapat' || spot === 'rooftop' || spot === 'pantry' || (spot === 'arsip' && arsipSitting)) && k === 1)) &&
+          !talking;
+        a.root.position.y =
+          inCeoHold || inCeoWalkReturn
+            ? 0
+            : loungeJumping
+              ? loungeJumpY
+              : spot === 'kopi' && k === 1 && !talking
+                ? 0.18
+                : (spot === 'sofa' || (spot === 'lounge' && !standingLoungeF2)) && k === 1 && !talking && !standingWatchTv
+                  ? -0.12
+                  : onGuestChair
+                    ? -0.02
+                    : 0;
+        a.label.set(pos.x, (standing && !sitting ? 1.95 + loungeJumpY : (cinematic ? 1.75 : 2.1)) + hk * 2, pos.z);
+        if (reduce) {
+          a.pad.visible = false;
+          a.cup.visible = false;
+          a.tablet.visible = false;
+          if (facingCeo) a.head.rotation.set(0, 0, 0);
+          continue;
+        }
 
-        // Reset dasar tiap frame sebelum pose spesifik (mencegah sisa offset gerakan rukuk/sujud/ps5).
+        // Reset dasar tiap frame sebelum pose spesifik (mencegah sisa offset gerakan rukuk/sujud/ps5/kopi).
         a.body.position.set(0, 0.92, 0);
         a.body.rotation.set(0, 0, 0);
         a.head.position.set(0, 1.42 + hk, 0);
@@ -2104,19 +2586,21 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         a.legL.position.set(-0.11, 0.62, 0);
         a.legR.position.set(0.11, 0.62, 0);
         a.pad.visible = false;
+        a.cup.visible = false;
+        a.tablet.visible = false;
 
-        const s = Math.sin(t * 9 + a.phase);
-        if (spot === 'ibadah' && ibadahSub === 'wudhu') {
+        const s = Math.sin(t * 5.2 + a.phase);
+        if (spot === 'ibadah' && ibadahSub === 'wudhu' && !facingCeo) {
           const stream = wudhuStreamsByFloor[a.floor]?.[slotIdx];
           if (stream) {
             stream.visible = true;
-            stream.scale.y = 0.8 + 0.25 * Math.sin(t * 24);
+            stream.scale.y = 0.8 + 0.2 * Math.sin(t * 14);
           }
-          const splash = 0.32 * Math.sin(t * 8 + a.phase);
+          const splash = 0.26 * Math.sin(t * 4.2 + a.phase);
           a.body.position.set(0, 0.96, 0);
           a.body.rotation.set(-0.12, 0, 0);
           a.head.position.set(0, 1.45 + hk, -0.06);
-          a.head.rotation.set(-0.34 + 0.08 * Math.sin(t * 6), 0.1 * Math.sin(t * 4), 0);
+          a.head.rotation.set(-0.34 + 0.06 * Math.sin(t * 3.0), 0.08 * Math.sin(t * 2.2), 0);
           a.legL.position.set(-0.11, 0.7, 0);
           a.legR.position.set(0.11, 0.7, 0);
           a.legL.rotation.set(0, 0, 0);
@@ -2126,7 +2610,7 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           a.armL.rotation.set(1.18 + splash, 0, 0.22);
           a.armR.rotation.set(1.18 - splash, 0, -0.22);
         } else if (spot === 'ibadah' && ibadahSub === 'sholat') {
-          const pu = Math.max(0, Math.min(1, (idleCycle - 5.2) / 5.0));
+          const pu = Math.max(0, Math.min(1, (idleCycle - 11.5) / 9.0));
           a.legL.position.set(-0.11, 0.7, 0);
           a.legR.position.set(0.11, 0.7, 0);
           a.legL.rotation.set(0, 0, 0);
@@ -2200,22 +2684,65 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
             }
           }
         } else if (!sitting) {
+          const jumpActive = loungeJumping && !reduce;
+          const jumpWave = jumpActive ? Math.max(0, Math.sin(t * loungeJumpFreq + a.phase)) : 0;
           const bob = walking ? 0.03 * Math.abs(s) : 0;
           a.body.position.y = 0.98 + bob;
           a.head.position.y = 1.48 + hk + bob;
           a.armL.position.y = a.armR.position.y = 1.18 + bob;
           a.legL.position.y = a.legR.position.y = 0.7;
-          a.legL.rotation.set(walking ? 0.6 * s : 0, 0, 0);
-          a.legR.rotation.set(walking ? -0.6 * s : 0, 0, 0);
+          a.legL.rotation.set(jumpActive ? 0.55 * jumpWave : walking ? 0.6 * s : 0, 0, 0);
+          a.legR.rotation.set(jumpActive ? -0.35 * jumpWave : walking ? -0.6 * s : 0, 0, 0);
           if (talking) {
-            a.armL.rotation.set(0.65 + 0.25 * Math.sin(t * 7), 0, 0.14);
-            a.armR.rotation.set(0.75 + 0.25 * Math.cos(t * 7), 0, -0.14);
-            a.head.rotation.set(0.05 * Math.sin(t * 4), 0.1 * Math.sin(t * 3), 0);
+            a.armL.rotation.set(0.65 + 0.2 * Math.sin(t * 4.0), 0, 0.14);
+            a.armR.rotation.set(0.75 + 0.2 * Math.cos(t * 4.0), 0, -0.14);
+            a.head.rotation.set(0.05 * Math.sin(t * 2.2), 0.1 * Math.sin(t * 1.8), 0);
+          } else if (loungeJumping) {
+            // Loncat-loncat bersorak mendukung rekan yang sedang bermain game PS5 di Lantai 1
+            const cheer = (ps5GoalWaveF1 ? 0.36 : 0.24) * Math.sin(t * (ps5GoalWaveF1 ? 8.2 : 6.4) + a.phase);
+            a.armL.rotation.set((ps5GoalWaveF1 ? 2.55 : 2.3) + cheer, 0, 0.36);
+            a.armR.rotation.set((ps5GoalWaveF1 ? 2.55 : 2.3) - cheer, 0, -0.36);
+            a.head.rotation.set(0.1 * Math.sin(t * 5.4 + a.phase), -0.18 + 0.12 * Math.sin(t * 2.2), 0.06 * Math.sin(t * 4.0));
+          } else if (standingLoungeF2) {
+            // Koordinator berdiri di Executive Strategy Lounge Lantai 2 membawa tablet sambil menjelaskan dashboard KPI
+            a.tablet.visible = true;
+            a.armL.rotation.set(1.05, 0, 0.16);
+            a.tablet.rotation.set(-a.armL.rotation.x + 0.55, 0, 0);
+            if (loungeAgreeWaveF2) {
+              a.armR.rotation.set(1.65 + 0.15 * Math.sin(t * 4.2), 0, -0.2);
+              a.head.rotation.set(0.08 * Math.sin(t * 4.5), 0.18 * Math.sin(t * 1.4), 0);
+            } else {
+              a.armR.rotation.set(1.18 + 0.22 * Math.sin(t * 3.2 + a.phase), -0.2, -0.24);
+              a.head.rotation.set(0.04 * Math.sin(t * 2.4), -0.24 + 0.2 * Math.sin(t * 0.9), 0);
+            }
+          } else if (standingWatchTv) {
+            // Menonton santai bila belum ada pemain di sofa PS5
+            a.armL.rotation.set(0.24, 0, 0.1);
+            a.armR.rotation.set(0.24, 0, -0.1);
+            a.head.rotation.set(0.04 * Math.sin(t * 1.8), 0.12 * Math.sin(t * 0.6 + a.phase), 0);
+          } else if (ceoNearbyWave) {
+            // Menoleh ramah, tersenyum, & melambai saat CEO lewat di dekatnya
+            const toCeo = Math.atan2(-(ceoPose.x - pos.x), -(ceoPose.z - pos.z)) - a.root.rotation.y;
+            const normYaw = Math.max(-0.55, Math.min(0.55, Math.atan2(Math.sin(toCeo), Math.cos(toCeo))));
+            a.armL.rotation.set(0.08, 0, 0.08);
+            a.armR.rotation.set(1.85 + 0.24 * Math.sin(t * 6.0), 0, -0.26);
+            a.head.rotation.set(0.06 * Math.sin(t * 3.5), normYaw, 0);
+          } else if (spot === 'papan' && k === 1) {
+            // Membawa tablet, menunjuk catatan di Mission Board, lalu mengangguk "Aha!"
+            a.tablet.visible = true;
+            a.armL.rotation.set(0.95, 0, 0.18);
+            a.tablet.rotation.set(-a.armL.rotation.x + 0.55, 0, 0);
+            a.armR.rotation.set(1.58 + 0.14 * Math.sin(t * 2.2 + a.phase), 0, -0.12);
+            a.head.rotation.set(boardAha ? 0.18 * Math.sin(t * 5.0) : 0.2, 0.18 * Math.sin(t * 0.9 + a.phase), 0);
           } else if ((spot === 'server' || spot === 'arsip') && k === 1) {
-            // Mengecek rak server (Lt.1) atau lemari berkas Compactus di Ruang Arsip (Lt.2).
-            a.armL.rotation.set(0.55 + 0.08 * Math.sin(t * 1.8 + a.phase), 0, 0.1);
-            a.armR.rotation.set(0.95 + 0.18 * Math.sin(t * 2.4 + a.phase), 0, -0.1);
-            a.head.rotation.set(-0.12 + 0.1 * Math.sin(t * 1.5 + a.phase), 0.16 * Math.sin(t * 0.9 + a.phase), 0);
+            // Mengecek rak server (Lt.1) / lemari Compactus (Lt.2) dengan tablet di tangan kiri + anggukan puas "aman!"
+            a.tablet.visible = true;
+            const inspectDip = Math.sin(t * 0.7 + a.phase) > 0.45 ? -0.16 : 0;
+            a.body.rotation.x = inspectDip;
+            a.armL.rotation.set(1.02 + 0.06 * Math.sin(t * 1.8 + a.phase), 0, 0.14);
+            a.tablet.rotation.set(-a.armL.rotation.x + 0.55, 0, 0);
+            a.armR.rotation.set(inspectOk ? 1.55 : 0.95 + 0.22 * Math.sin(t * 2.4 + a.phase), 0, -0.12);
+            a.head.rotation.set(inspectOk ? 0.12 * Math.sin(t * 4.5) : -0.1 + 0.1 * Math.sin(t * 1.5 + a.phase), 0.16 * Math.sin(t * 0.9 + a.phase), 0);
           } else {
             a.armL.rotation.set(walking ? -0.5 * s : 0, 0, 0.08);
             a.armR.rotation.set(walking ? 0.5 * s : 0, 0, -0.08);
@@ -2229,28 +2756,82 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           a.head.position.y = 1.42 + hk;
           a.armL.position.y = a.armR.position.y = 1.12;
           if (talkPhase && hoTo === a) {
-            a.armL.rotation.set(0.65 + 0.15 * Math.sin(t * 6), 0, 0.15);
-            a.armR.rotation.set(0.65 + 0.15 * Math.cos(t * 6), 0, -0.15);
-            a.head.rotation.set(0.06 * Math.sin(t * 4), a.baseKey === 'anomali' ? -0.5 : 0.5, 0);
+            a.armL.rotation.set(0.65 + 0.14 * Math.sin(t * 3.8), 0, 0.15);
+            a.armR.rotation.set(0.65 + 0.14 * Math.cos(t * 3.8), 0, -0.15);
+            a.head.rotation.set(0.05 * Math.sin(t * 2.4), a.baseKey === 'anomali' ? -0.5 : 0.5, 0);
           } else if (playingPs5) {
-            a.pad.visible = true;
-            a.pad.position.set(0, 0.96 + 0.02 * Math.sin(t * 7 + a.phase), -0.35);
-            a.pad.rotation.set(0.22 + 0.1 * Math.cos(t * 9 + a.phase), 0, 0.18 * Math.sin(t * 7 + a.phase));
-            a.armL.rotation.set(1.16 + 0.14 * Math.sin(t * 14 + a.phase), 0, 0.24);
-            a.armR.rotation.set(1.16 + 0.14 * Math.cos(t * 14 + a.phase), 0, -0.24);
-            a.body.position.y = 0.92 + 0.022 * Math.abs(Math.sin(t * 5 + a.phase));
-            a.head.rotation.set(-0.04 + 0.06 * Math.sin(t * 4.5 + a.phase), 0.14 * Math.sin(t * 3.1 + a.phase), 0.05 * Math.sin(t * 6));
-          } else if (executiveLounge) {
-            if (spot === 'rooftop') {
-              a.armL.rotation.set(0.62 + 0.1 * Math.sin(t * 1.8 + a.phase), 0, 0.15);
-              a.armR.rotation.set(0.75 + 0.14 * Math.sin(t * 2.4 + a.phase), 0, -0.15);
-              a.head.rotation.set(0.05 * Math.sin(t * 1.5 + a.phase), 0.25 * Math.sin(t * 0.7 + a.phase), 0);
+            a.pad.visible = !gamerGoalPump;
+            a.pad.position.set(0, 0.96 + 0.015 * Math.sin(t * 4.2 + a.phase), -0.35);
+            a.pad.rotation.set(0.22 + 0.08 * Math.cos(t * 4.5 + a.phase), 0, 0.14 * Math.sin(t * 4.2 + a.phase));
+            if (gamerGoalPump) {
+              // Selebrasi gol/menang tersinkron bersama rekan yang bersorak!
+              a.armL.rotation.set(2.15 + 0.22 * Math.sin(t * 7.0), 0, 0.3);
+              a.armR.rotation.set(2.15 - 0.22 * Math.sin(t * 7.0), 0, -0.3);
+              a.body.position.y = 0.94 + 0.024 * Math.abs(Math.sin(t * 5.6));
+              a.head.rotation.set(0.1, 0.16 * Math.sin(t * 3.8), 0);
             } else {
-              a.armL.rotation.set(0.58 + 0.12 * Math.sin(t * 2.1 + a.phase), 0, 0.14);
-              a.armR.rotation.set(0.58 + 0.12 * Math.cos(t * 1.9 + a.phase), 0, -0.14);
-              a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.6 + a.phase);
-              a.head.rotation.set(0.04 * Math.sin(t * 1.8 + a.phase), 0.38 * Math.sin(t * 0.6 + a.phase), 0);
+              a.armL.rotation.set(1.16 + 0.12 * Math.sin(t * 7.5 + a.phase), 0, 0.24);
+              a.armR.rotation.set(1.16 + 0.12 * Math.cos(t * 7.5 + a.phase), 0, -0.24);
+              a.body.position.y = 0.92 + 0.016 * Math.abs(Math.sin(t * 2.8 + a.phase));
+              a.body.rotation.z = 0.06 * Math.sin(t * 2.6 + a.phase);
+              a.head.rotation.set(-0.04 + 0.05 * Math.sin(t * 2.4 + a.phase), 0.12 * Math.sin(t * 1.8 + a.phase), 0.05 * Math.sin(t * 3));
             }
+          } else if (loungeClapping) {
+            // Rekan duduk di sofa timur ikut bertepuk tangan & condong antusias (makin seru saat gol!)
+            const clapRate = ps5GoalWaveF1 ? 8.0 : 5.5;
+            const clapAmp = ps5GoalWaveF1 ? 0.42 : 0.3;
+            const clap = clapAmp * Math.abs(Math.sin(t * clapRate + a.phase));
+            a.body.rotation.x = ps5GoalWaveF1 ? -0.14 : -0.1;
+            a.armL.rotation.set(1.15 + clap, 0.38, 0.12);
+            a.armR.rotation.set(1.15 + clap, -0.38, -0.12);
+            a.body.position.y = 0.92 + (ps5GoalWaveF1 ? 0.025 : 0.012) * Math.abs(Math.sin(t * 4.0 + a.phase));
+            a.head.rotation.set(0.08 * Math.sin(t * 3.5), 0.22 * Math.sin(t * 0.8 + a.phase), 0.05 * Math.sin(t * 2.2));
+          } else if (watchingTvCalm) {
+            // Duduk santai menonton TV di sofa Lounge bila belum ada rekan bermain PS5
+            a.armL.rotation.set(0.52, 0, 0.12);
+            a.armR.rotation.set(0.52, 0, -0.12);
+            a.head.rotation.set(0.02 * Math.sin(t * 1.5), 0.14 * Math.sin(t * 0.6 + a.phase), 0);
+          } else if (execLoungeActive) {
+            // Lantai 2 Executive Strategy Lounge: diskusi bisnis & dashboard KPI (bukan PS5!)
+            const peerTurn = loungePeers >= 2 ? (slotIdx % 2 === 0 ? -0.24 : 0.24) : 0;
+            a.body.rotation.y = peerTurn;
+            if (execLoungeLead) {
+              a.tablet.visible = true;
+              a.armL.rotation.set(1.06, 0, 0.18);
+              a.tablet.rotation.set(-a.armL.rotation.x + 0.52, 0, 0);
+              a.armR.rotation.set(1.08 + 0.2 * Math.sin(t * 3.4 + a.phase), -0.18, -0.18);
+              a.head.rotation.set(0.05 * Math.sin(t * 2.6), peerTurn * 0.8 + 0.18 * Math.sin(t * 0.8), 0);
+            } else if (loungeAgreeWaveF2) {
+              const clap = 0.22 * Math.abs(Math.sin(t * 4.8 + a.phase));
+              a.body.rotation.x = -0.06;
+              a.armL.rotation.set(0.95 + clap, 0.34, 0.12);
+              a.armR.rotation.set(0.95 + clap, -0.34, -0.12);
+              a.head.rotation.set(0.12 * Math.sin(t * 4.2), peerTurn, 0);
+            } else {
+              a.armL.rotation.set(0.62, 0, 0.12);
+              a.armR.rotation.set(0.75 + 0.08 * Math.sin(t * 2.2 + a.phase), 0, -0.12);
+              a.head.rotation.set(0.05 * Math.sin(t * 1.8 + a.phase), peerTurn + 0.16 * Math.sin(t * 0.7 + a.phase), 0);
+            }
+          } else if (cafeBistro) {
+            // Pegang cangkir kopi nyata, seruput mulus, & hadap/ngobrol ramah jika ada rekan di Cafe / Pantry / Rooftop
+            a.cup.visible = true;
+            const sipEase = cafeSip ? smooth(Math.min(1, (sipWave - 0.35) / 0.35)) : 0;
+            const neighborTurn =
+              cafePeers >= 2 && (spot === 'kopi' || spot === 'pantry')
+                ? (slotIdx % 2 === 0 ? -0.28 : 0.28)
+                : 0;
+            a.body.rotation.y = neighborTurn;
+            const gestureL = cafeTalking ? 0.85 + 0.22 * Math.sin(t * 3.8 + a.phase) : 0.56 + 0.1 * Math.sin(t * 1.6 + a.phase);
+            a.armL.rotation.set(gestureL, cafeTalking ? 0.18 : 0, 0.14);
+            const targetArmR = 0.72 + 0.86 * sipEase + (cafeTalking ? 0.12 * Math.cos(t * 3.4 + a.phase) : 0);
+            a.armR.rotation.set(targetArmR, sipEase > 0.2 ? -0.22 * sipEase : 0, -0.12);
+            a.cup.rotation.set(-a.armR.rotation.x + sipEase * 0.42, 0, 0);
+            a.body.position.y = 0.92 + 0.008 * Math.sin(t * 1.2 + a.phase);
+            a.head.rotation.set(
+              sipEase > 0.2 ? 0.14 * sipEase : 0.05 * Math.sin(t * 2.0 + a.phase),
+              neighborTurn + (spot === 'rooftop' ? 0.14 * Math.sin(t * 0.9 + a.phase) : (slotIdx % 2 ? -0.18 : 0.18) + 0.12 * Math.sin(t * 0.8 + a.phase)),
+              0,
+            );
           } else if (busy) {
             if (bootingScreen && bootProg < 0.7) {
               // Menyalakan komputer saat baru duduk di meja.
@@ -2258,65 +2839,84 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
               a.armR.rotation.set(1.38 * smooth(bootProg / 0.7), 0, -0.16);
               a.body.position.y = 0.92;
               a.head.rotation.set(-0.08, 0, 0);
+            } else if (deskStretch) {
+              // Peregangan ringan saat bekerja agar tampak natural
+              const stretch = Math.sin((((t + a.phase * 4.1) % 26) / 2.2) * Math.PI);
+              a.armL.rotation.set(2.3 * stretch, 0, 0.28 * stretch);
+              a.armR.rotation.set(2.3 * stretch, 0, -0.28 * stretch);
+              a.body.position.y = 0.93;
+              a.head.rotation.set(0.14 * stretch, 0.12 * Math.sin(t * 2), 0);
             } else if (struggling) {
               // Lama / bingung / kesulitan: garuk kepala, geleng bingung, lalu mengetik ragu-ragu.
-              const cycle = (t + a.phase) % 4.5;
-              if (cycle < 2.3) {
+              const cycle = (t + a.phase) % 6.0;
+              if (cycle < 3.0) {
                 a.armL.rotation.set(0.95, 0, 0.14);
-                a.armR.rotation.set(2.42 + 0.14 * Math.sin(t * 11), 0, -0.52);
+                a.armR.rotation.set(2.42 + 0.1 * Math.sin(t * 6.0), 0, -0.52);
                 a.body.position.y = 0.92;
-                a.head.rotation.set(-0.06, 0.22 * Math.sin(t * 2.4), 0.16 * Math.sin(t * 3.6));
+                a.head.rotation.set(-0.06, 0.18 * Math.sin(t * 1.5), 0.12 * Math.sin(t * 2.0));
               } else {
-                a.armL.rotation.set(1.08 + 0.08 * Math.sin(t * 7 + a.phase), 0, 0.12);
-                a.armR.rotation.set(1.08 + 0.08 * Math.cos(t * 6 + a.phase), 0, -0.12);
+                a.armL.rotation.set(1.08 + 0.07 * Math.sin(t * 4.2 + a.phase), 0, 0.12);
+                a.armR.rotation.set(1.08 + 0.07 * Math.cos(t * 3.8 + a.phase), 0, -0.12);
                 a.body.position.y = 0.92;
-                a.head.rotation.set(0.02, 0.34 * Math.sin(t * 3.1), 0.08 * Math.cos(t * 2.7));
+                a.head.rotation.set(0.02, 0.28 * Math.sin(t * 1.8), 0.06 * Math.cos(t * 1.6));
               }
             } else if (a.baseKey === 'pm') {
-              const pmCycle = (t + a.phase) % 5.0;
-              if (pmCycle < 2.2) {
+              const pmCycle = (t + a.phase) % 6.5;
+              if (pmCycle < 2.8) {
                 // PM berpikir/menganalisis task.
                 a.armL.rotation.set(0.75, 0, 0.16);
-                a.armR.rotation.set(1.45 + 0.08 * Math.sin(t * 3), 0, 0.28);
-                a.head.rotation.set(-0.06, 0.18 * Math.sin(t * 1.6), 0.06);
+                a.armR.rotation.set(1.45 + 0.06 * Math.sin(t * 1.8), 0, 0.28);
+                a.head.rotation.set(-0.06, 0.15 * Math.sin(t * 1.0), 0.05);
               } else {
-                a.armL.rotation.set(1.12 + 0.1 * Math.sin(t * 13 + a.phase), 0, 0.1);
-                a.armR.rotation.set(1.12 + 0.1 * Math.cos(t * 13 + a.phase), 0, -0.1);
-                a.body.position.y = 0.92 + 0.01 * Math.abs(s);
-                a.head.rotation.set(-0.06 + 0.04 * Math.sin(t * 3.2), 0.1 * Math.sin(t * 1.4), 0);
+                a.armL.rotation.set(1.12 + 0.08 * Math.sin(t * 6.8 + a.phase), 0, 0.1);
+                a.armR.rotation.set(1.12 + 0.08 * Math.cos(t * 6.8 + a.phase), 0, -0.1);
+                a.body.position.y = 0.92 + 0.008 * Math.abs(s);
+                a.head.rotation.set(-0.06 + 0.03 * Math.sin(t * 2.0), 0.08 * Math.sin(t * 0.9), 0);
               }
             } else if (a.baseKey === 'developer' || a.baseKey === 'anomali') {
-              // Mengetik intens & sesekali melirik ke monitor kedua.
-              a.armL.rotation.set(1.18 + 0.13 * Math.sin(t * 17 + a.phase), 0, 0.1);
-              a.armR.rotation.set(1.18 + 0.13 * Math.cos(t * 17 + a.phase + 2), 0, -0.1);
-              a.body.position.y = 0.92 + 0.014 * Math.abs(s);
-              const dualGlance = Math.sin(t * 1.1 + a.phase) > 0.55 ? -0.34 : 0.08 * Math.sin(t * 1.5);
-              a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3.5 + a.phase), dualGlance, 0);
+              // Mengetik standar & sesekali melirik ke monitor kedua.
+              a.armL.rotation.set(1.18 + 0.1 * Math.sin(t * 7.8 + a.phase), 0, 0.1);
+              a.armR.rotation.set(1.18 + 0.1 * Math.cos(t * 7.8 + a.phase + 2), 0, -0.1);
+              a.body.position.y = 0.92 + 0.01 * Math.abs(s);
+              const dualGlance = Math.sin(t * 0.65 + a.phase) > 0.55 ? -0.34 : 0.06 * Math.sin(t * 0.9);
+              a.head.rotation.set(-0.08 + 0.03 * Math.sin(t * 2.0 + a.phase), dualGlance, 0);
             } else {
-              a.armL.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase), 0, 0.1);
-              a.armR.rotation.set(1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
-              a.body.position.y = 0.92 + 0.012 * Math.abs(s);
-              a.head.rotation.set(-0.08 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
+              a.armL.rotation.set(1.15 + 0.1 * Math.sin(t * 7.4 + a.phase), 0, 0.1);
+              a.armR.rotation.set(1.15 + 0.1 * Math.sin(t * 7.4 + a.phase + 2), 0, -0.1);
+              a.body.position.y = 0.92 + 0.009 * Math.abs(s);
+              a.head.rotation.set(-0.08 + 0.03 * Math.sin(t * 1.8 + a.phase), 0.06 * Math.sin(t * 0.8 + a.phase), 0);
             }
           } else if (celebrating) {
-            const wave = 0.25 * Math.sin(t * 10 + a.phase);
+            const wave = 0.22 * Math.sin(t * 6.0 + a.phase);
             a.armL.rotation.set(2.15 + wave, 0, 0.32);
             a.armR.rotation.set(2.15 - wave, 0, -0.32);
-            a.body.position.y = 0.92 + 0.025 * Math.abs(Math.sin(t * 7));
-            a.head.rotation.set(0.08 * Math.sin(t * 8), 0, 0.06 * Math.sin(t * 5));
+            a.body.position.y = 0.92 + 0.02 * Math.abs(Math.sin(t * 4.5));
+            a.head.rotation.set(0.08 * Math.sin(t * 4.5), 0.1 * Math.sin(t * 2.5), 0.05 * Math.sin(t * 3.0));
           } else if (meeting || (spot === 'rapat' && k === 1)) {
-            a.armL.rotation.set(0.7 + 0.18 * Math.max(0, Math.sin(t * 2.2 + a.phase)), 0, 0.15);
-            a.armR.rotation.set(0.7 + 0.18 * Math.max(0, Math.cos(t * 2.0 + a.phase)), 0, -0.15);
-            a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.8 + a.phase);
-            a.head.rotation.set(0.05 * Math.sin(t * 2 + a.phase), 0.35 * Math.sin(t * 0.9 + a.phase), 0);
+            if (meetingSpeaker) {
+              // Pembicara aktif rapat: pegang tablet catatan & gestur presentasi ramah
+              a.tablet.visible = true;
+              a.armL.rotation.set(0.98 + 0.12 * Math.sin(t * 3.2 + a.phase), 0, 0.2);
+              a.tablet.rotation.set(-a.armL.rotation.x + 0.55, 0, 0);
+              a.armR.rotation.set(1.08 + 0.24 * Math.cos(t * 3.2 + a.phase), 0, -0.22);
+              a.body.position.y = 0.92 + 0.012 * Math.abs(Math.sin(t * 2.0 + a.phase));
+              a.head.rotation.set(0.07 * Math.sin(t * 2.8), 0.32 * Math.sin(t * 0.8), 0);
+            } else {
+              // Peserta rapat lain menyimak, mengangguk, & mencatat
+              a.armL.rotation.set(0.68, 0, 0.14);
+              a.armR.rotation.set(0.84 + 0.12 * Math.sin(t * 2.6 + a.phase), 0, -0.12);
+              a.body.position.y = 0.92;
+              a.head.rotation.set(0.07 * Math.sin(t * 1.8 + a.phase), 0.2 * Math.sin(t * 0.5 + a.phase), 0);
+            }
           } else if (spot === 'arsip' && k === 1) {
-            a.armL.rotation.set(0.92, 0, 0.14);
-            a.armR.rotation.set(0.92 + 0.15 * Math.sin(t * 4 + a.phase), 0, -0.14);
-            a.head.rotation.set(-0.12 + 0.05 * Math.sin(t * 2 + a.phase), 0.12 * Math.sin(t * 1.1 + a.phase), 0);
+            // Duduk membaca & memeriksa berkas arsip di Lantai 2 dengan gerakan membalik halaman + anggukan
+            a.armL.rotation.set(0.94, 0, 0.14);
+            a.armR.rotation.set(0.94 + 0.16 * Math.max(0, Math.sin(t * 1.8 + a.phase)), -0.1, -0.14);
+            a.head.rotation.set(inspectOk ? 0.12 : -0.14 + 0.04 * Math.sin(t * 1.3 + a.phase), 0.12 * Math.sin(t * 0.7 + a.phase), 0);
           } else if (act === 'belajar' && deskReady) {
             a.armL.rotation.set(0.9, 0, 0.2);
-            a.armR.rotation.set(0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
-            a.head.rotation.set(-0.38 + 0.04 * Math.sin(t * 1.2 + a.phase), -0.32, 0);
+            a.armR.rotation.set(0.9 + 0.16 * Math.max(0, Math.sin(t * 0.55 + a.phase)), 0, -0.2);
+            a.head.rotation.set(-0.38 + 0.03 * Math.sin(t * 0.8 + a.phase), -0.32, 0);
           } else if (a.deskPhase === 'settling') {
             const reach = smooth(Math.min(1, bootProg / 0.65));
             a.armL.rotation.set(0.55, 0, 0.1);
@@ -2326,9 +2926,142 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           } else {
             a.armL.rotation.set(0.5, 0, 0.12);
             a.armR.rotation.set(0.5, 0, -0.12);
-            a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.6 + a.phase);
-            a.head.rotation.set(0, 0.5 * Math.sin(t * 0.4 + a.phase), 0);
+            a.body.position.y = 0.92 + 0.008 * Math.sin(t * 1.0 + a.phase);
+            a.head.rotation.set(0, 0.38 * Math.sin(t * 0.28 + a.phase), 0);
           }
+        }
+
+        if (facingCeo) {
+          // Fokus penuh berdiri tegak menghadap CEO (dengan pose berpikir saat memproses jawaban AI, & gestur ramah saat berbicara)
+          const stepSwing = ceoStandStepU < 1 && a.ceoFreezeFrom && a.frozenPos && a.ceoFreezeFrom.distanceTo(a.frozenPos) > 0.05
+            ? 0.35 * Math.sin(ceoStandStepU * Math.PI * 2)
+            : 0;
+          a.pad.visible = false;
+          a.cup.visible = false;
+          a.tablet.visible = false;
+          a.root.position.y = 0;
+          a.legL.position.set(-0.11, 0.7, 0);
+          a.legR.position.set(0.11, 0.7, 0);
+          a.legL.rotation.set(stepSwing, 0, 0);
+          a.legR.rotation.set(-stepSwing, 0, 0);
+          a.body.position.set(0, 0.98, 0);
+          a.body.rotation.set(0, 0, 0);
+          a.head.position.set(0, 1.48 + hk, 0);
+          a.armL.position.set(-0.29, 1.18, 0);
+          a.armR.position.set(0.29, 1.18, 0);
+          if (ceoTalkBusy) {
+            a.head.rotation.set(-0.04, 0.14 * Math.sin(t * 1.2), 0.07);
+            a.armL.rotation.set(0.24, 0, 0.1);
+            a.armR.rotation.set(1.36 + 0.04 * Math.sin(t * 2.2), 0, -0.34);
+          } else {
+            a.head.rotation.set(0.05 * Math.sin(t * 2.6), 0.06 * Math.sin(t * 1.1), 0);
+            a.armL.rotation.set(0.32 + 0.12 * Math.sin(t * 3.0), 0, 0.12);
+            a.armR.rotation.set(0.42 + 0.14 * Math.cos(t * 2.8), 0, -0.12);
+          }
+        } else if (inCeoFarewell) {
+          // Animasi selesai interaksi: angguk hormat lalu lambaian ramah dengan kecepatan santai
+          const byeProg = Math.max(0, Math.min(1, 1 - (a.ceoByeUntilT - t) / 1.5));
+          const nodPitch = byeProg < 0.42 ? -0.18 * Math.sin((byeProg / 0.42) * Math.PI) : 0;
+          const waveArm = byeProg >= 0.35 ? 2.1 + 0.24 * Math.sin(t * 7.5) : 0.06;
+          a.pad.visible = false;
+          a.cup.visible = false;
+          a.tablet.visible = false;
+          a.root.position.y = 0;
+          a.legL.position.set(-0.11, 0.7, 0);
+          a.legR.position.set(0.11, 0.7, 0);
+          a.legL.rotation.set(0, 0, 0);
+          a.legR.rotation.set(0, 0, 0);
+          a.body.position.set(0, 0.98, 0);
+          a.body.rotation.set(nodPitch, 0, 0);
+          a.head.position.set(0, 1.48 + hk, 0);
+          a.head.rotation.set(nodPitch * 0.7, 0, 0);
+          a.armL.position.set(-0.29, 1.18, 0);
+          a.armR.position.set(0.29, 1.18, 0);
+          a.armL.rotation.set(0.08, 0, 0.08);
+          a.armR.rotation.set(waveArm, 0, -0.24);
+        } else if (inCeoWalkReturn) {
+          const sw = Math.sin(t * 5.2 + a.phase);
+          const bob = 0.03 * Math.abs(sw);
+          a.pad.visible = false;
+          a.cup.visible = false;
+          a.tablet.visible = false;
+          a.body.position.set(0, 0.98 + bob, 0);
+          a.head.position.set(0, 1.48 + hk + bob, 0);
+          a.armL.position.set(-0.29, 1.18 + bob, 0);
+          a.armR.position.set(0.29, 1.18 + bob, 0);
+          a.legL.position.set(-0.11, 0.7, 0);
+          a.legR.position.set(0.11, 0.7, 0);
+          a.legL.rotation.set(0.6 * sw, 0, 0);
+          a.legR.rotation.set(-0.6 * sw, 0, 0);
+          a.armL.rotation.set(-0.5 * sw, 0, 0.08);
+          a.armR.rotation.set(0.5 * sw, 0, -0.08);
+        }
+      }
+      // Kolisi lembut antar-aktor serta antara aktor yang berjalan dengan CEO agar tidak saling menembus di kedua lantai
+      const ceoFl = inCeo && !isOnExteriorStairs(ceoPose.x) ? ceoFloorAtY(ceoPose.y) : null;
+      const MIN_ACTOR_GAP = 0.62;
+      const pushClear = (actor: Actor, dx: number, dz: number) => {
+        const tryX = actor.root.position.x + dx;
+        const tryZ = actor.root.position.z + dz;
+        if (isWalkableForFloor(tryX, actor.floor, tryZ, 0.22)) {
+          actor.root.position.x = tryX;
+          actor.root.position.z = tryZ;
+          return true;
+        }
+        // Coba geser tegak lurus koridor bila dorongan lurus terhalang furnitur/dinding
+        const px = -dz;
+        const pz = dx;
+        for (const [ox, oz] of [[px, pz], [-px, -pz]] as const) {
+          const sx = actor.root.position.x + ox;
+          const sz = actor.root.position.z + oz;
+          if (isWalkableForFloor(sx, actor.floor, sz, 0.22)) {
+            actor.root.position.x = sx;
+            actor.root.position.z = sz;
+            return true;
+          }
+        }
+        return false;
+      };
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < actors.length; i++) {
+          const A = actors[i]!;
+          if (!A.root.visible) continue;
+          for (let j = i + 1; j < actors.length; j++) {
+            const B = actors[j]!;
+            if (!B.root.visible || A.floor !== B.floor) continue;
+            if (!A.canYieldFrame && !B.canYieldFrame) continue;
+            const dx = A.root.position.x - B.root.position.x;
+            const dz = A.root.position.z - B.root.position.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist >= MIN_ACTOR_GAP) continue;
+            const ux = dist > 1e-4 ? dx / dist : 1;
+            const uz = dist > 1e-4 ? dz / dist : 0;
+            const need = MIN_ACTOR_GAP - dist;
+            if (A.canYieldFrame && B.canYieldFrame) {
+              pushClear(A, ux * need * 0.5, uz * need * 0.5);
+              pushClear(B, -ux * need * 0.5, -uz * need * 0.5);
+            } else if (A.canYieldFrame) {
+              pushClear(A, ux * need, uz * need);
+            } else {
+              pushClear(B, -ux * need, -uz * need);
+            }
+          }
+          if (ceoFl !== null && A.floor === ceoFl && A.canYieldFrame && ceoTalkKey !== A.key) {
+            const cdx = A.root.position.x - ceoPose.x;
+            const cdz = A.root.position.z - ceoPose.z;
+            const cDist = Math.hypot(cdx, cdz);
+            if (cDist < MIN_ACTOR_GAP) {
+              const ux = cDist > 1e-4 ? cdx / cDist : 1;
+              const uz = cDist > 1e-4 ? cdz / cDist : 0;
+              pushClear(A, ux * (MIN_ACTOR_GAP - cDist), uz * (MIN_ACTOR_GAP - cDist));
+            }
+          }
+        }
+      }
+      for (const a of actors) {
+        if (a.canYieldFrame) {
+          a.label.x = a.root.position.x;
+          a.label.z = a.root.position.z;
         }
       }
       const phaseSig = actors.map((x) => `${x.key}:${phaseSnapshot[x.key] ?? 'idle'}`).join(',');
@@ -2336,34 +3069,329 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
         lastPhaseSig = phaseSig;
         live.current.onActorDeskPhaseChange?.(phaseSnapshot);
       }
+      const reactionSig = actors.map((x) => `${x.key}:${reactionSnapshot[x.key] ?? ''}`).join(',');
+      if (reactionSig !== lastReactionSig) {
+        lastReactionSig = reactionSig;
+        live.current.onActorLiveReactionChange?.(reactionSnapshot);
+      }
       if (!reduce) {
         for (const hud of ps5Huds) {
           const active = ps5ActiveByFloor[hud.floor];
-          hud.a.scale.z = active ? 0.65 + 0.45 * Math.sin(t * 7) : 1;
-          hud.b.position.y = active ? 1.1 + 0.12 * Math.sin(t * 5.2) : 1.1;
-          hud.c.position.z = active ? 6.58 + 0.14 * Math.cos(t * 6.5) : 6.58;
-          (hud.led.material as MeshLambertMaterial).emissiveIntensity = active ? 1.1 + 0.4 * Math.sin(t * 8) : 0.7;
+          const burst = ps5GoalActiveByFloor[hud.floor];
+          const spd = burst ? 12 : active ? 6.8 : 0;
+          hud.a.scale.z = active ? 0.7 + (burst ? 0.55 : 0.4) * Math.sin(t * spd) : 1;
+          hud.b.position.y = active ? 1.1 + (burst ? 0.16 : 0.1) * Math.sin(t * (spd * 0.78)) : 1.1;
+          hud.c.position.z = active ? 6.58 + (burst ? 0.18 : 0.12) * Math.cos(t * (spd * 0.9)) : 6.58;
+          (hud.led.material as MeshLambertMaterial).emissiveIntensity = burst ? 1.65 : active ? 1.1 + 0.35 * Math.sin(t * 8) : 0.7;
         }
       }
     };
 
+    let prevDrawT = 0;
     const draw = (t: number) => {
-      placeCamera(t);
-      applyState(t);
-      renderer.render(scene, camera);
-      const fv = live.current.floorView ?? 1;
-      for (const a of actors) {
-        const node = anchors.current?.get(a.key);
-        if (!node) continue;
-        const showTag = fv === 'all' || a.floor === fv;
-        node.style.display = showTag ? '' : 'none';
-        if (showTag) {
-          const fy = a.floor === 2 ? FLOOR2_Y : 0;
-          place(node, labelAt.set(a.label.x, a.label.y + fy + naik, a.label.z));
+      const dt = Math.min(0.08, Math.max(0, t - prevDrawT));
+      prevDrawT = t;
+      const { ceoMode: inCeo = false, ceoView: curCeoView = 'third', ceoFloorReq: reqFl, ceoSitReq: sitReq, ceoPadRef: padRef } = live.current;
+
+      if (inCeo && !wasCeoMode) {
+        const startFl = (live.current.floorView === 2 ? 2 : 1) as 1 | 2;
+        const initPose = teleportCeoToFloor(startFl);
+        ceoPose.x = initPose.x;
+        ceoPose.y = initPose.y;
+        ceoPose.z = initPose.z;
+        ceoPose.yaw = initPose.yaw;
+        ceoPose.pitch = initPose.pitch;
+        ceoBodyYaw = initPose.yaw;
+        ceoSeatedSeat = null;
+        lastCeoSitReqSeq = sitReq?.seq ?? null;
+        lastTelemetrySig = '';
+      } else if (!inCeo && wasCeoMode) {
+        ceoSeatedSeat = null;
+        keysDown.clear();
+        lastTelemetrySig = '';
+        const fvExit = live.current.floorView ?? 1;
+        const showF2Exit = fvExit !== 1;
+        lastFloorView = fvExit;
+        floor2Group.visible = showF2Exit;
+        stairsGroup.visible = showF2Exit;
+        dunia.lantai2?.(showF2Exit);
+        camLook.set(CX, floorCenterY(fvExit), 0);
+        camZoom = idleZoom * (fvExit === 'all' ? 0.78 : 1) * (dunia.zoomJauh ?? 1);
+        if (document.pointerLockElement === renderer.domElement) {
+          document.exitPointerLock?.();
         }
       }
-      boardAt.set(BOARD.x, (fv === 2 ? FLOOR2_Y : 0) + 2.6 + naik, -2.55);
-      place(boardAnchor.current, boardAt);
+      wasCeoMode = inCeo;
+
+      if (inCeo && reqFl && reqFl.seq !== lastCeoFloorReqSeq) {
+        lastCeoFloorReqSeq = reqFl.seq;
+        ceoSeatedSeat = null;
+        const tp = teleportCeoToFloor(reqFl.floor);
+        ceoPose.x = tp.x;
+        ceoPose.y = tp.y;
+        ceoPose.z = tp.z;
+        ceoPose.yaw = tp.yaw;
+        ceoPose.pitch = tp.pitch;
+        ceoBodyYaw = tp.yaw;
+      }
+
+      const getCeoActorAvoids = (fl: 1 | 2, talkKey: string | null | undefined) =>
+        isOnExteriorStairs(ceoPose.x)
+          ? []
+          : actors
+              .filter((x) => x.root.visible && x.floor === fl && x.key !== talkKey)
+              .map((x) => ({ x: x.root.position.x, z: x.root.position.z, r: 0.28 }));
+
+      const applyCeoSit = (action: 'sit' | 'stand' | 'toggle', candidateSeat: CeoSeatSpot | null) => {
+        if (action === 'stand' || (action === 'toggle' && ceoSeatedSeat)) {
+          if (ceoSeatedSeat) {
+            const exitPose = stepOutOfSeat(ceoSeatedSeat, getCeoActorAvoids(ceoSeatedSeat.floor, live.current.ceoTalkKey));
+            ceoPose.x = exitPose.x;
+            ceoPose.y = exitPose.y;
+            ceoPose.z = exitPose.z;
+          }
+          ceoSeatedSeat = null;
+          return;
+        }
+        if (candidateSeat) {
+          ceoSeatedSeat = candidateSeat;
+          ceoPose.x = candidateSeat.x;
+          ceoPose.z = candidateSeat.z;
+          ceoPose.y = candidateSeat.floor === 2 ? FLOOR2_Y : 0;
+          ceoBodyYaw = candidateSeat.rotY;
+          ceoPose.yaw = candidateSeat.rotY;
+          ceoPose.pitch = -0.1;
+        }
+      };
+
+      if (inCeo) {
+        const activeTalkKey = live.current.ceoTalkKey;
+        const talkActor = activeTalkKey ? actors.find((x) => x.key === activeTalkKey && x.root.visible) ?? null : null;
+        const ceoActorAvoids = getCeoActorAvoids(ceoFloorAtY(ceoPose.y), activeTalkKey);
+        const modalBlocking = Boolean(
+          document.querySelector('.ko-create-overlay, .ko-diff-overlay, .ko-confirm-overlay, .ko-setting-modal, .ko-kanban-modal'),
+        );
+        const talkBlocking = Boolean(talkActor);
+        if ((modalBlocking || talkBlocking) && document.pointerLockElement === renderer.domElement) {
+          document.exitPointerLock?.();
+        }
+        const pad = padRef?.current;
+        const fKey = (keysDown.has('KeyW') || keysDown.has('ArrowUp') ? 1 : 0) - (keysDown.has('KeyS') || keysDown.has('ArrowDown') ? 1 : 0);
+        const sKey = (keysDown.has('KeyD') || keysDown.has('ArrowRight') ? 1 : 0) - (keysDown.has('KeyA') || keysDown.has('ArrowLeft') ? 1 : 0);
+        const tKey = (keysDown.has('KeyQ') ? 1 : 0) - (keysDown.has('KeyE') && live.current.onCeoInteractActor ? 0 : keysDown.has('KeyE') ? 1 : 0);
+        const fwdIn = modalBlocking || talkBlocking ? 0 : fKey || (pad?.forward ?? 0);
+        const strIn = modalBlocking || talkBlocking ? 0 : sKey || (pad?.strafe ?? 0);
+        const turnIn = modalBlocking || talkBlocking ? 0 : tKey || (pad?.turn ?? 0);
+        const isSprint = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight') || Boolean(pad?.run);
+
+        if (turnIn !== 0) {
+          ceoPose.yaw += turnIn * 1.9 * dt;
+        }
+
+        const mag = Math.hypot(fwdIn, strIn);
+        if (mag > 0.05 && ceoSeatedSeat) {
+          const exitPose = stepOutOfSeat(ceoSeatedSeat, ceoActorAvoids);
+          ceoPose.x = exitPose.x;
+          ceoPose.y = exitPose.y;
+          ceoPose.z = exitPose.z;
+          ceoSeatedSeat = null;
+        }
+        ceoMoving = mag > 0.05;
+        if (ceoMoving) {
+          const nf = fwdIn / Math.max(1, mag);
+          const ns = strIn / Math.max(1, mag);
+          const fwdX = -Math.sin(ceoPose.yaw);
+          const fwdZ = -Math.cos(ceoPose.yaw);
+          const rightX = Math.cos(ceoPose.yaw);
+          const rightZ = -Math.sin(ceoPose.yaw);
+          const speed = isSprint ? CEO_RUN_SPEED : CEO_WALK_SPEED;
+          const moveX = (fwdX * nf + rightX * ns) * speed * dt;
+          const moveZ = (fwdZ * nf + rightZ * ns) * speed * dt;
+          const nextP = stepCeoPosition(ceoPose, moveX, moveZ, ceoActorAvoids);
+          ceoPose.x = nextP.x;
+          ceoPose.y = nextP.y;
+          ceoPose.z = nextP.z;
+          if (Math.hypot(moveX, moveZ) > 1e-4) {
+            const targetBodyYaw = Math.atan2(-moveX, -moveZ);
+            let diff = targetBodyYaw - ceoBodyYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            ceoBodyYaw += diff * Math.min(1, 12 * dt);
+          }
+          ceoWalkPhase += (isSprint ? 13.5 : 8.8) * dt;
+        } else if (talkActor && !ceoSeatedSeat) {
+          // Saat berinteraksi ala Harvest Moon, badan CEO ikut berhadapan langsung dengan aktor
+          const tdx = talkActor.root.position.x - ceoPose.x;
+          const tdz = talkActor.root.position.z - ceoPose.z;
+          if (Math.hypot(tdx, tdz) > 0.05) {
+            const targetYaw = Math.atan2(-tdx, -tdz);
+            let diff = targetYaw - ceoBodyYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            ceoBodyYaw += diff * Math.min(1, 12 * dt);
+          }
+        }
+
+        const curFloorTmp = ceoFloorAtY(ceoPose.y);
+        const onStairsTmp = isOnExteriorStairs(ceoPose.x);
+        const candSeatPre = !onStairsTmp && !ceoSeatedSeat ? nearestCeoSeat(ceoSeats, ceoPose.x, curFloorTmp, ceoPose.z) : null;
+        if (sitReq && sitReq.seq !== lastCeoSitReqSeq) {
+          lastCeoSitReqSeq = sitReq.seq;
+          applyCeoSit(sitReq.action, candSeatPre);
+        }
+        seatToggleFnRef.current = () => {
+          if (talkActor) return;
+          const fl = ceoFloorAtY(ceoPose.y);
+          const onSt = isOnExteriorStairs(ceoPose.x);
+          const cand = !onSt && !ceoSeatedSeat ? nearestCeoSeat(ceoSeats, ceoPose.x, fl, ceoPose.z) : null;
+          applyCeoSit('toggle', cand);
+        };
+
+        ceoGroup.visible = curCeoView === 'third';
+        if (ceoSeatedSeat) {
+          ceoGroup.position.set(ceoPose.x, ceoPose.y + ceoSeatedSeat.yOffset, ceoPose.z);
+          ceoGroup.rotation.set(0, ceoSeatedSeat.rotY, 0);
+          ceoLegL.position.set(-0.11, 0.62, 0);
+          ceoLegR.position.set(0.11, 0.62, 0);
+          ceoLegL.rotation.set(1.4, 0, 0);
+          ceoLegR.rotation.set(1.4, 0, 0);
+          ceoBody.position.y = 0.92;
+          ceoHead.position.y = 1.42 + hk;
+          ceoArmL.position.y = ceoArmR.position.y = 1.12;
+          ceoArmL.rotation.set(0.55, 0, 0.12);
+          ceoArmR.rotation.set(0.55, 0, -0.12);
+        } else {
+          ceoGroup.position.set(ceoPose.x, ceoPose.y, ceoPose.z);
+          ceoGroup.rotation.set(0, ceoBodyYaw, 0);
+          ceoLegL.position.set(-0.11, 0.7, 0);
+          ceoLegR.position.set(0.11, 0.7, 0);
+          if (ceoMoving) {
+            const sw = Math.sin(ceoWalkPhase);
+            const bob = 0.03 * Math.abs(sw);
+            ceoBody.position.y = 0.98 + bob;
+            ceoHead.position.y = 1.48 + hk + bob;
+            ceoArmL.position.y = ceoArmR.position.y = 1.18 + bob;
+            ceoLegL.rotation.set(0.62 * sw, 0, 0);
+            ceoLegR.rotation.set(-0.62 * sw, 0, 0);
+            ceoArmL.rotation.set(-0.52 * sw, 0, 0.08);
+            ceoArmR.rotation.set(0.52 * sw, 0, -0.08);
+          } else {
+            ceoBody.position.y = 0.98;
+            ceoHead.position.y = 1.48 + hk;
+            ceoArmL.position.y = ceoArmR.position.y = 1.18;
+            ceoLegL.rotation.set(0, 0, 0);
+            ceoLegR.rotation.set(0, 0, 0);
+            ceoArmL.rotation.set(0, 0, 0.08);
+            ceoArmR.rotation.set(0, 0, -0.08);
+          }
+        }
+
+        const seatLift = ceoSeatedSeat ? ceoSeatedSeat.yOffset : 0;
+        if (talkActor) {
+          const afy = talkActor.floor === 2 ? FLOOR2_Y : 0;
+          const ax = talkActor.root.position.x;
+          const az = talkActor.root.position.z;
+          const ay = afy + talkActor.root.position.y;
+          if (curCeoView === 'first') {
+            const eyeY = ceoSeatedSeat ? 1.32 + seatLift : 1.56;
+            const camEyeY = ceoPose.y + naik + eyeY + hk;
+            const tdx = ax - ceoPose.x;
+            const tdz = az - ceoPose.z;
+            const targetY = ay + naik + 1.42 + hk;
+            const horiz = Math.max(0.25, Math.hypot(tdx, tdz));
+            ceoPose.yaw = Math.atan2(-tdx, -tdz);
+            ceoPose.pitch = Math.max(-0.45, Math.min(0.45, Math.atan2(targetY - camEyeY, horiz)));
+            walkCam.position.set(ceoPose.x, camEyeY, ceoPose.z);
+            walkCam.rotation.set(ceoPose.pitch, ceoPose.yaw, 0);
+          } else {
+            // Sudut 3/4 isometrik ala Harvest Moon: dua karakter berhadapan di separuh atas layar, bawah lapang untuk kotak dialog
+            const mx = (ceoPose.x + ax) * 0.5;
+            const mz = (ceoPose.z + az) * 0.5;
+            const my = (ceoPose.y + ay) * 0.5;
+            const camX = Math.max(X0 + 0.35, Math.min(X1 + 2.8, mx + 2.55));
+            const camZ = Math.max(Z0 + 0.35, Math.min(Z1 + 2.2, mz + 2.75));
+            const camY = my + naik + 2.65;
+            walkCam.position.set(camX, camY, camZ);
+            walkCam.lookAt(mx, my + naik + 0.58, mz);
+          }
+        } else if (curCeoView === 'first') {
+          const eyeY = ceoSeatedSeat ? 1.32 + seatLift : 1.56;
+          walkCam.position.set(ceoPose.x, ceoPose.y + naik + eyeY + hk, ceoPose.z);
+          walkCam.rotation.set(ceoPose.pitch, ceoPose.yaw, 0);
+        } else {
+          const dist = 3.75;
+          const backX = Math.sin(ceoPose.yaw);
+          const backZ = Math.cos(ceoPose.yaw);
+          const camX = Math.max(X0 + 0.35, Math.min(X1 + 2.8, ceoPose.x + backX * dist));
+          const camZ = Math.max(Z0 + 0.35, Math.min(Z1 + 2.2, ceoPose.z + backZ * dist));
+          const camY = Math.max(ceoPose.y + seatLift + naik + 0.95, ceoPose.y + seatLift + naik + 2.1 - Math.sin(ceoPose.pitch) * 1.45);
+          walkCam.position.set(camX, camY, camZ);
+          walkCam.lookAt(ceoPose.x, ceoPose.y + seatLift + naik + 1.32 + Math.sin(ceoPose.pitch) * 0.7, ceoPose.z);
+        }
+      } else {
+        seatToggleFnRef.current = null;
+        ceoGroup.visible = false;
+        placeCamera(t);
+      }
+
+      applyState(t);
+      const activeCam = inCeo ? walkCam : camera;
+      renderer.render(scene, activeCam);
+      const fv = live.current.floorView ?? 1;
+      const ceoCurFloor = ceoFloorAtY(ceoPose.y);
+      const onStairs = isOnExteriorStairs(ceoPose.x);
+
+      let nearestKey: string | null = null;
+      let nearestDist = 999;
+      for (const a of actors) {
+        const node = anchors.current?.get(a.key);
+        const fy = a.floor === 2 ? FLOOR2_Y : 0;
+        if (inCeo && a.root.visible && (a.floor === ceoCurFloor || onStairs)) {
+          const d3 = Math.hypot(a.root.position.x - ceoPose.x, fy - ceoPose.y, a.root.position.z - ceoPose.z);
+          if (d3 < nearestDist) {
+            nearestDist = d3;
+            nearestKey = a.key;
+          }
+        }
+        if (!node) continue;
+        const showTag = inCeo
+          ? a.root.visible && live.current.ceoTalkKey !== a.key && (onStairs || a.floor === ceoCurFloor) && Math.hypot(a.label.x - ceoPose.x, a.label.z - ceoPose.z) <= 18
+          : fv === 'all' || a.floor === fv;
+        if (!showTag) {
+          node.style.display = 'none';
+        } else {
+          place(node, labelAt.set(a.label.x, a.label.y + fy + naik, a.label.z), activeCam);
+        }
+      }
+      const nearBoard = inCeo && !onStairs && Math.hypot(BOARD.x - ceoPose.x, (ceoCurFloor === 2 ? FLOOR2_Y : 0) - ceoPose.y, -2.1 - ceoPose.z) <= 2.7;
+      boardAt.set(BOARD.x, (inCeo ? (ceoCurFloor === 2 ? FLOOR2_Y : 0) : fv === 2 ? FLOOR2_Y : 0) + 2.6 + naik, -2.55);
+      place(boardAnchor.current, boardAt, activeCam);
+
+      if (inCeo) {
+        const nearActorKey = nearestDist <= 2.35 ? nearestKey : null;
+        const nearSeat = !onStairs && !ceoSeatedSeat ? nearestCeoSeat(ceoSeats, ceoPose.x, ceoCurFloor, ceoPose.z) : null;
+        const room = ceoRoomNameAt(ceoPose.x, ceoPose.y, ceoPose.z);
+        const sig = `${ceoCurFloor}|${room}|${onStairs ? 1 : 0}|${nearActorKey || ''}|${nearBoard ? 1 : 0}|${nearSeat?.id || ''}|${ceoSeatedSeat?.id || ''}`;
+        if (sig !== lastTelemetrySig) {
+          lastTelemetrySig = sig;
+          live.current.onCeoTelemetry?.({
+            floor: ceoCurFloor,
+            room,
+            onStairs,
+            nearActorKey,
+            nearActorDist: nearestDist,
+            nearBoard,
+            nearSeat,
+            seatedSeat: ceoSeatedSeat,
+          });
+        }
+        interactFnRef.current = () => {
+          if (nearActorKey) live.current.onCeoInteractActor?.(nearActorKey);
+          else if (nearBoard) live.current.onOpenKanban?.();
+        };
+      } else {
+        interactFnRef.current = null;
+      }
       live.current.dirty = false;
     };
     let lastT = 0;
@@ -2396,34 +3424,117 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     io.observe(el);
     const raycaster = new Raycaster();
     const pointerNdc = new Vector2();
-    const isHitVisibleBoard = (ev: PointerEvent | MouseEvent) => {
-      if (!live.current.onOpenKanban) return false;
+    const activeRayCam = () => (live.current.ceoMode ? walkCam : camera);
+    const isHitVisibleObject = (ev: PointerEvent | MouseEvent, targets: Mesh[]) => {
       const rect = renderer.domElement.getBoundingClientRect();
-      if (!rect.width || !rect.height) return false;
+      if (!rect.width || !rect.height) return null;
       pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointerNdc, camera);
-      const hits = raycaster.intersectObjects(boardHitTargets, false);
-      return hits.some((h) => {
-        if (!h.object.visible) return false;
+      raycaster.setFromCamera(pointerNdc, activeRayCam());
+      const hits = raycaster.intersectObjects(targets, false);
+      for (const h of hits) {
+        if (!h.object.visible) continue;
         let cur = h.object.parent;
+        let vis = true;
         while (cur) {
-          if (!cur.visible) return false;
+          if (!cur.visible) {
+            vis = false;
+            break;
+          }
           cur = cur.parent;
         }
-        return true;
-      });
+        if (vis) return h.object as Mesh;
+      }
+      return null;
+    };
+
+    let draggingLook = false;
+    let dragDist = 0;
+    let prevPtrX = 0;
+    let prevPtrY = 0;
+    const onCanvasPointerDown = (ev: PointerEvent) => {
+      if (!live.current.ceoMode) return;
+      draggingLook = true;
+      dragDist = 0;
+      prevPtrX = ev.clientX;
+      prevPtrY = ev.clientY;
+    };
+    const onWindowPointerUp = () => {
+      draggingLook = false;
     };
     const onCanvasPointerMove = (ev: PointerEvent) => {
-      renderer.domElement.style.cursor = isHitVisibleBoard(ev) ? 'pointer' : '';
+      if (live.current.ceoMode) {
+        if (document.pointerLockElement === renderer.domElement) {
+          ceoPose.yaw -= ev.movementX * 0.0026;
+          ceoPose.pitch = Math.max(-1.05, Math.min(0.95, ceoPose.pitch - ev.movementY * 0.0022));
+          renderer.domElement.style.cursor = 'crosshair';
+          return;
+        }
+        if (draggingLook && !live.current.ceoTalkKey && (ev.buttons & 1) === 1) {
+          const dx = ev.clientX - prevPtrX;
+          const dy = ev.clientY - prevPtrY;
+          dragDist += Math.hypot(dx, dy);
+          prevPtrX = ev.clientX;
+          prevPtrY = ev.clientY;
+          ceoPose.yaw -= dx * 0.0052;
+          ceoPose.pitch = Math.max(-1.05, Math.min(0.95, ceoPose.pitch - dy * 0.004));
+          renderer.domElement.style.cursor = 'grabbing';
+          return;
+        }
+      }
+      const hitBoard = live.current.onOpenKanban ? isHitVisibleObject(ev, boardHitTargets) : null;
+      const hitActor = live.current.ceoMode && live.current.onCeoInteractActor ? isHitVisibleObject(ev, actorHitTargets) : null;
+      renderer.domElement.style.cursor = hitBoard || hitActor ? 'pointer' : live.current.ceoMode ? 'grab' : '';
     };
     const onCanvasClick = (ev: MouseEvent) => {
-      if (isHitVisibleBoard(ev)) {
-        live.current.onOpenKanban?.();
+      if (dragDist > 7) return;
+      if (live.current.ceoMode && live.current.onCeoInteractActor) {
+        const hitActor = isHitVisibleObject(ev, actorHitTargets);
+        const actorKey = hitActor?.userData?.actorKey as string | undefined;
+        if (actorKey) {
+          live.current.onCeoInteractActor(actorKey);
+          return;
+        }
+      }
+      if (live.current.onOpenKanban && isHitVisibleObject(ev, boardHitTargets)) {
+        live.current.onOpenKanban();
       }
     };
+    const onCanvasDblClick = () => {
+      if (!live.current.ceoMode || live.current.ceoTalkKey) return;
+      const modalOpen = Boolean(document.querySelector('.ko-create-overlay, .ko-diff-overlay, .ko-confirm-overlay, .ko-setting-modal, .ko-kanban-modal'));
+      if (!modalOpen && document.pointerLockElement !== renderer.domElement) {
+        renderer.domElement.requestPointerLock?.();
+      }
+    };
+    const onWindowKeyDown = (ev: KeyboardEvent) => {
+      if (!live.current.ceoMode) return;
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target as HTMLElement | null)?.isContentEditable) return;
+      if (document.querySelector('.ko-create-overlay, .ko-diff-overlay, .ko-confirm-overlay, .ko-setting-modal, .ko-kanban-modal')) return;
+      if (live.current.ceoTalkKey) return;
+      keysDown.add(ev.code);
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(ev.code)) ev.preventDefault();
+      if (ev.code === 'KeyV' && !ev.repeat) live.current.onToggleCeoView?.();
+      if (ev.code === 'KeyF' && !ev.repeat) seatToggleFnRef.current?.();
+      if ((ev.code === 'KeyE' || ev.code === 'Enter') && !ev.repeat) interactFnRef.current?.();
+      if (ev.code === 'Escape' && !ev.repeat) {
+        if (document.pointerLockElement === renderer.domElement) document.exitPointerLock?.();
+        else live.current.onExitCeoMode?.();
+      }
+    };
+    const onWindowKeyUp = (ev: KeyboardEvent) => {
+      keysDown.delete(ev.code);
+    };
+    const onWindowBlur = () => keysDown.clear();
+    renderer.domElement.addEventListener('pointerdown', onCanvasPointerDown);
+    window.addEventListener('pointerup', onWindowPointerUp);
     renderer.domElement.addEventListener('pointermove', onCanvasPointerMove);
     renderer.domElement.addEventListener('click', onCanvasClick);
+    renderer.domElement.addEventListener('dblclick', onCanvasDblClick);
+    window.addEventListener('keydown', onWindowKeyDown);
+    window.addEventListener('keyup', onWindowKeyUp);
+    window.addEventListener('blur', onWindowBlur);
 
     const onVis = () => !document.hidden && kick();
     document.addEventListener('visibilitychange', onVis);
@@ -2443,8 +3554,15 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
       io.disconnect();
       ro.disconnect();
       document.removeEventListener('visibilitychange', onVis);
+      renderer.domElement.removeEventListener('pointerdown', onCanvasPointerDown);
+      window.removeEventListener('pointerup', onWindowPointerUp);
       renderer.domElement.removeEventListener('pointermove', onCanvasPointerMove);
       renderer.domElement.removeEventListener('click', onCanvasClick);
+      renderer.domElement.removeEventListener('dblclick', onCanvasDblClick);
+      window.removeEventListener('keydown', onWindowKeyDown);
+      window.removeEventListener('keyup', onWindowKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+      if (document.pointerLockElement === renderer.domElement) document.exitPointerLock?.();
       for (const d of disposables) d.dispose();
       K.dispose();
       renderer.dispose();

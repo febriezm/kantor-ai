@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppIcon, IconLabel } from './Icons';
+import type { SetupRequirementsSummary } from './setupChecklist';
 import { useToast } from './ToastContext';
 import {
   getAmoraAlertKey,
@@ -41,6 +42,9 @@ export function AmoraBellControl({
   unreadCount,
   soundEnabled,
   desktopEnabled,
+  setupSummary = null,
+  onOpenKoneksiSetting,
+  menuOpenReq = null,
   onToggleSound,
   onToggleDesktop,
   onMarkOneRead,
@@ -48,9 +52,26 @@ export function AmoraBellControl({
   onClearAlerts,
   onSelectTask,
   onOpenKanban,
-}: Omit<Props, 'toasts' | 'onDismissToast'>) {
+}: Omit<Props, 'toasts' | 'onDismissToast'> & {
+  setupSummary?: SetupRequirementsSummary | null;
+  onOpenKoneksiSetting?: (targetFloor?: 1 | 2) => void;
+  menuOpenReq?: { open: boolean; seq: number } | null;
+}) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const lastMenuReqRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (menuOpenReq && lastMenuReqRef.current !== menuOpenReq.seq) {
+      lastMenuReqRef.current = menuOpenReq.seq;
+      setMenuOpen(menuOpenReq.open);
+    }
+  }, [menuOpenReq]);
   const [perm, setPerm] = useState<DesktopPermissionState>(getDesktopPermissionState);
+  const setupIncomplete = Boolean(setupSummary && !setupSummary.allReady);
+  const singleIncompleteFloor =
+    setupIncomplete && setupSummary?.incompleteFloors.length === 1
+      ? setupSummary.incompleteFloors[0]!
+      : null;
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -93,10 +114,14 @@ export function AmoraBellControl({
     <div className="ko-notif-wrap">
       <button
         type="button"
-        className={`ko-sim-toggle ko-notif-bell${unreadCount > 0 ? ' has-unread' : ''}${menuOpen ? ' is-open' : ''}`}
+        className={`ko-sim-toggle ko-notif-bell${unreadCount > 0 || setupIncomplete ? ' has-unread' : ''}${menuOpen ? ' is-open' : ''}`}
         aria-expanded={menuOpen}
         aria-label="Notifikasi task baru Amora"
-        title="Notifikasi task baru Amora, suara ping & notifikasi browser"
+        title={
+          setupIncomplete
+            ? `Setup awal wajib (${setupSummary?.doneCount ?? 0}/${setupSummary?.totalCount ?? 4}) & notifikasi task Amora`
+            : 'Notifikasi task baru Amora, suara ping & notifikasi browser'
+        }
         onClick={() => {
           const next = !menuOpen;
           setMenuOpen(next);
@@ -112,9 +137,13 @@ export function AmoraBellControl({
         <span className="ko-pill-meta">
           {unreadCount > 0
             ? `${unreadCount} baru`
-            : recentAlerts.length > 0
-              ? `${recentAlerts.length} task`
-              : '0 baru'}
+            : setupIncomplete
+              ? singleIncompleteFloor
+                ? `Setup ${singleIncompleteFloor.shortLabel}`
+                : 'Setup Wajib'
+              : recentAlerts.length > 0
+                ? `${recentAlerts.length} task`
+                : '0 baru'}
         </span>
       </button>
 
@@ -129,6 +158,48 @@ export function AmoraBellControl({
               <AppIcon name="close" size={14} />
             </button>
           </div>
+
+          {setupIncomplete && setupSummary && (
+            <div className="ko-notif-setup-box">
+              <div className="ko-notif-setup-head">
+                <IconLabel icon="alert" size={14}>Setup Awal Wajib</IconLabel>
+                <span className="ko-notif-setup-badge">
+                  {singleIncompleteFloor
+                    ? `${singleIncompleteFloor.shortLabel} · ${singleIncompleteFloor.doneCount}/${singleIncompleteFloor.totalCount}`
+                    : `${setupSummary.doneCount}/${setupSummary.totalCount}`}
+                </span>
+              </div>
+              <div className="ko-notif-setup-floors">
+                {setupSummary.incompleteFloors.map((fl) => (
+                  <div key={fl.floor} className="ko-notif-setup-floor-row">
+                    <span className="ko-notif-setup-fl-tag">{fl.shortLabel}</span>
+                    <small>
+                      Belum lengkap:{' '}
+                      <b>{fl.missingItems.map((m) => m.title.replace(/\s+Lt\.\s*[12]$/, '')).join(', ')}</b>
+                    </small>
+                  </div>
+                ))}
+              </div>
+              {onOpenKoneksiSetting && (
+                <button
+                  type="button"
+                  className="ko-notif-setup-btn"
+                  title={
+                    singleIncompleteFloor
+                      ? `Lengkapi konfigurasi ${singleIncompleteFloor.label} di Setting → Koneksi`
+                      : 'Lengkapi konfigurasi wajib di Setting → Koneksi'
+                  }
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenKoneksiSetting(singleIncompleteFloor?.floor ?? setupSummary.incompleteFloors[0]?.floor);
+                  }}
+                >
+                  <AppIcon name="plug" size={14} />
+                  <span>Lengkapi</span>
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="ko-notif-prefs">
             <label className="ko-notif-chk">
