@@ -54,6 +54,16 @@ import {
   verifySmtpConnection,
 } from './mailer.mjs';
 import {
+  createTelegramBotManager,
+  getTelegramStatus,
+  notifyTelegramAnomalyAudit,
+  notifyTelegramNewTasks,
+  notifyTelegramPmClarify,
+  notifyTelegramTaskDone,
+  saveTelegramConfig,
+  sendTelegramTest,
+} from './telegram.mjs';
+import {
   SECURITY_HEADERS,
   SESSION_COOKIE_NAME,
   authorizeApiRequest,
@@ -101,11 +111,50 @@ const defaultStore = createWorkflowStore(rootDir, { db: defaultDb });
 const defaultAiStore = createAiSettingsStore(rootDir, { db: defaultDb });
 const defaultProviderMonitor = createProviderMonitor(defaultAiStore, { db: defaultDb });
 const defaultSkillsStore = createSkillsStore(rootDir);
+let onTelegramClarifyMessageHook = () => {};
 const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore, {
   skillsStore: defaultSkillsStore,
   internalToken: internalApiToken,
   db: defaultDb,
+  onTelegramClarifyMessage: (chatId, msgId, tid) => onTelegramClarifyMessageHook(chatId, msgId, tid),
 });
+const defaultTelegramManager = createTelegramBotManager({
+  env: process.env,
+  db: defaultDb,
+  store: defaultStore,
+  aiStore: defaultAiStore,
+  executor: defaultExecutor,
+  getBaseUrl: () => `http://127.0.0.1:${PORT}`,
+  runAuditFn: (appKey) => executeAudit(defaultStore, appKey),
+  runRustrakSyncFn: (fl) =>
+    syncRustrakIssuesForFloor(defaultStore, fl, process.env, {
+      db: defaultDb,
+      amoraNotifier: defaultAmoraNotifier,
+      origin: 'telegram_cmd',
+    }),
+  resolveRustrakFn: async (tk) => {
+    const flNum = floorOfApp(tk.appKey);
+    const cfg = resolveRustrakFloorConfig(flNum, process.env, { db: defaultDb });
+    const list =
+      Array.isArray(tk?.observability?.correlatedIssues) && tk.observability.correlatedIssues.length > 0
+        ? tk.observability.correlatedIssues
+        : tk?.observability?.projectId && tk?.observability?.issueId
+          ? [{ projectId: Number(tk.observability.projectId), issueId: String(tk.observability.issueId) }]
+          : [];
+    if (list.length === 0) return { ok: false, error: 'Issue Rustrak tidak tersedia pada tiket.' };
+    let okCount = 0;
+    let lastErr = '';
+    for (const pair of list) {
+      const r = await resolveRustrakIssue(cfg, pair.projectId, pair.issueId);
+      if (r.ok) okCount++;
+      else lastErr = r.error || 'gagal';
+    }
+    if (okCount > 0) defaultStore.markRustrakResolved(tk.id);
+    return { ok: okCount > 0 && !lastErr, error: lastErr || undefined };
+  },
+});
+onTelegramClarifyMessageHook = (chatId, msgId, tid) =>
+  defaultTelegramManager.rememberClarifyMessage(chatId, msgId, tid);
 defaultAiStore
   .getAccountStatus?.(false)
   .then((acct) => {
@@ -323,6 +372,7 @@ export function createApiHandler(opts = {}) {
     opts.providerMonitor ?? (aiStore === defaultAiStore ? defaultProviderMonitor : createProviderMonitor(aiStore, { db }));
   const skillsStore = opts.skillsStore ?? defaultSkillsStore;
   const executor = opts.executor ?? defaultExecutor;
+  const telegramManager = opts.telegramManager ?? (db === defaultDb ? defaultTelegramManager : null);
   const coordinator = opts.coordinator ?? createDeskCoordinator();
   const amoraNotifier =
     opts.amoraNotifier ?? (opts.stateFile || opts.dbPath || opts.db ? createAmoraTaskNotifier() : defaultAmoraNotifier);
@@ -663,6 +713,7 @@ export function createApiHandler(opts = {}) {
           mcp: getMcpConfigStatus(process.env),
           git: getGitCredentialsStatus(process.env, { db }),
           email: getEmailStatus(process.env, { db }),
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
           rustrak: getRustrakStatus(process.env, { db }),
           skills: skillsStore.getSummary(),
           knowledgeCount: readKnowledgeDocs(rootDir).length,
@@ -703,6 +754,7 @@ export function createApiHandler(opts = {}) {
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
             email: getEmailStatus(process.env, { db }),
+            telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
             rustrak: getRustrakStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
@@ -1152,6 +1204,7 @@ export function createApiHandler(opts = {}) {
               transportFactory: opts.emailTransportFactory,
             }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
           }
+          notifyTelegramTaskDone({ env: process.env, db, ticket: movedTk }).catch(() => undefined);
         }
         return json(res, 200, {
           ok: true,
@@ -1222,6 +1275,15 @@ export function createApiHandler(opts = {}) {
               transportFactory: opts.emailTransportFactory,
             }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
           }
+          notifyTelegramTaskDone({ env: process.env, db, ticket: tk }).catch(() => undefined);
+        }
+        if (tk?.stage === 'pm_clarify' && prevStage !== 'pm_clarify' && !managedByExecutorDone) {
+          notifyTelegramPmClarify({
+            env: process.env,
+            db,
+            ticket: tk,
+            onMessageSent: (cid, mid, tid) => telegramManager?.rememberClarifyMessage?.(cid, mid, tid),
+          }).catch(() => undefined);
         }
         let qaResult = null;
         if (body.autoQa && tk) {
@@ -1525,6 +1587,7 @@ export function createApiHandler(opts = {}) {
           nextWebhookState?.tickets?.[0] ??
           norm;
         amoraNotifier.recordNewTasks([createdWebhookTk], 'webhook');
+        notifyTelegramNewTasks({ env: process.env, db, tickets: [createdWebhookTk], origin: 'amora_webhook' }).catch(() => undefined);
         return json(res, 201, { ok: true, state: nextWebhookState });
       }
 
@@ -1712,10 +1775,77 @@ export function createApiHandler(opts = {}) {
           timeLabel: clock.hm,
           transportFactory: opts.emailTransportFactory,
         });
+        notifyTelegramAnomalyAudit({
+          env: process.env,
+          db,
+          floorReports,
+          dateLabel: clock.indoDate,
+          timeLabel: clock.hm,
+        }).catch(() => undefined);
         return json(res, sendOut.ok || sendOut.partialOk ? 200 : 400, {
           ...sendOut,
           state: store.get(),
           email: getEmailStatus(process.env, { db }),
+        });
+      }
+
+      // ─── Notifikasi & Bot Telegram 2-Arah (`/api/telegram/*`) ───────────────
+      if (req.method === 'GET' && p === '/api/telegram/status') {
+        reloadMcpEnv(rootDir);
+        return json(res, 200, {
+          ok: true,
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/telegram/config') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const touchesF1 = ['botToken1', 'clearToken1', 'chatFloor1'].some((k) => k in body);
+        const touchesF2 = ['botToken2', 'clearToken2', 'chatFloor2'].some((k) => k in body);
+        const touchesGlobal = ['botTokenGlobal', 'clearTokenGlobal', 'chatGlobal', 'enabled', 'interactiveEnabled', 'events'].some(
+          (k) => k in body,
+        );
+        if (touchesF1 && !checkFloorAccess(req, res, auth, 1).ok) return;
+        if (touchesF2 && !checkFloorAccess(req, res, auth, 2).ok) return;
+        if ((touchesGlobal || (!touchesF1 && !touchesF2)) && !touchesF1 && !touchesF2) {
+          if (!checkProviderAccess(req, res, auth).ok) return;
+        }
+        if (!db) {
+          return json(res, 500, { ok: false, error: 'Penyimpanan terenkripsi tidak tersedia pada mode ini.' });
+        }
+        const out = await saveTelegramConfig(db, body, process.env, {
+          verify: body.verify !== false,
+          ...(opts.telegramFetchFn ? { fetchFn: opts.telegramFetchFn } : {}),
+        });
+        telegramManager?.syncPollers?.();
+        return json(res, 200, {
+          ...out,
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/telegram/test') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const scope = body.scope === 'floor1' || body.scope === 'floor2' ? body.scope : 'global';
+        if (scope === 'floor1') {
+          if (!checkFloorAccess(req, res, auth, 1).ok) return;
+        } else if (scope === 'floor2') {
+          if (!checkFloorAccess(req, res, auth, 2).ok) return;
+        } else {
+          if (!checkProviderAccess(req, res, auth).ok) return;
+        }
+        const out = await sendTelegramTest({
+          env: process.env,
+          db,
+          scope,
+          ...(opts.telegramFetchFn ? { fetchFn: opts.telegramFetchFn } : {}),
+        });
+        telegramManager?.syncPollers?.();
+        return json(res, out.ok ? 200 : 400, {
+          ...out,
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
         });
       }
 
@@ -1807,6 +1937,9 @@ export function createApiHandler(opts = {}) {
         }
         const body = await readBody(req).catch(() => ({}));
         const out = await ingestRustrakWebhookEvent(store, body, url.searchParams, process.env, { db, amoraNotifier });
+        if (out?.action === 'created' && out.ticket) {
+          notifyTelegramNewTasks({ env: process.env, db, tickets: [out.ticket], origin: 'rustrak_webhook' }).catch(() => undefined);
+        }
         return json(res, out?.action === 'created' ? 201 : 200, { ...out, state: store.get() });
       }
 
@@ -1846,9 +1979,15 @@ export function createApiHandler(opts = {}) {
             await coordinator.waitForReady(anomKey, 4500);
           }
           const out = await syncRustrakIssuesForFloor(store, floorNum, process.env, { db, amoraNotifier, origin: 'rustrak_manual' });
+          if (out?.newTickets?.length > 0) {
+            notifyTelegramNewTasks({ env: process.env, db, tickets: out.newTickets, origin: 'rustrak_sync' }).catch(() => undefined);
+          }
           return json(res, 200, { ...out, state: store.get(), rustrak: getRustrakStatus(process.env, { db }) });
         }
         const out = await syncAllRustrakIssues(store, process.env, { db, amoraNotifier, origin: 'rustrak_manual' });
+        if (out?.newTickets?.length > 0) {
+          notifyTelegramNewTasks({ env: process.env, db, tickets: out.newTickets, origin: 'rustrak_sync' }).catch(() => undefined);
+        }
         return json(res, 200, { ...out, state: store.get(), rustrak: getRustrakStatus(process.env, { db }) });
       }
 
@@ -1970,6 +2109,7 @@ export function createApiHandler(opts = {}) {
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
             email: getEmailStatus(process.env, { db }),
+            telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
             rustrak: getRustrakStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
@@ -2245,15 +2385,22 @@ export function createAuditSchedulerRunner(targetStore = defaultStore, coord = d
         let emailResult = null;
         try {
           reloadMcpEnv(rootDir);
+          const floorReports = buildAnomalyEmailFloorReports({
+            invResult: invRes,
+            akResult: akRes,
+            storeState: targetStore.get?.(),
+            mcpStatus,
+            clock,
+          });
+          notifyTelegramAnomalyAudit({
+            env: opts.env || process.env,
+            db,
+            floorReports,
+            dateLabel: clock.indoDate,
+            timeLabel: clock.hm,
+          }).catch(() => undefined);
           const emailCfg = resolveEmailConfig(opts.env || process.env, { db });
           if (opts.sendEmailFn || emailCfg.configured) {
-            const floorReports = buildAnomalyEmailFloorReports({
-              invResult: invRes,
-              akResult: akRes,
-              storeState: targetStore.get?.(),
-              mcpStatus,
-              clock,
-            });
             emailResult = await sendEmailFn({
               env: opts.env || process.env,
               db,
@@ -2453,6 +2600,7 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
   if (newTickets.length > 0) {
     const notifier = opts.amoraNotifier === undefined ? (targetStore === defaultStore ? defaultAmoraNotifier : null) : opts.amoraNotifier;
     notifier?.recordNewTasks?.(newTickets, sync.querySource || 'amora_sync');
+    notifyTelegramNewTasks({ env, db: syncCtx.db, tickets: newTickets, origin: 'amora_sync' }).catch(() => undefined);
   }
   return {
     ok: true,
@@ -2543,6 +2691,9 @@ export function createRustrakSyncRunner(targetStore = defaultStore, opts = {}) {
       if (res.imported > 0 || res.merged > 0) {
         console.log(`[Rustrak Auto-Sync] Anomali melaporkan ${res.imported} isu baru (+${res.merged} korelasi) ke PM`);
       }
+      if (res.newTickets?.length > 0) {
+        notifyTelegramNewTasks({ env, db: runDb, tickets: res.newTickets, origin: 'rustrak_poll' }).catch(() => undefined);
+      }
       return { ran: true, ...res };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -2575,6 +2726,7 @@ if (isMain) {
   });
   defaultExecutor.startOrphanSweep?.();
   defaultProviderMonitor.start?.();
+  defaultTelegramManager.start?.();
   startAuditScheduler(defaultStore, defaultCoordinator);
   startAmoraSyncScheduler(defaultStore);
   startRustrakSyncScheduler(defaultStore);

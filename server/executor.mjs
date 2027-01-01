@@ -6,6 +6,7 @@ import { findApp, getClockPartsInZone } from '../src/workflow.ts';
 import { syncTicketProgressToAmora } from './amora.mjs';
 import { prepareTaskAttachmentsContext } from './attachments.mjs';
 import { resolveEmailConfig, sendTaskCompletedEmails } from './mailer.mjs';
+import { notifyTelegramPmClarify, notifyTelegramTaskDone } from './telegram.mjs';
 import {
   commitTicketBranch,
   discoverCandidateModuleFiles,
@@ -1417,6 +1418,14 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         currentAction: `✅ ${msg}`,
         lastMessage: msg,
       };
+      if (curTicket?.stage === 'pm_clarify') {
+        notifyTelegramPmClarify({
+          env: process.env,
+          db: opts.db,
+          ticket: curTicket,
+          onMessageSent: opts.onTelegramClarifyMessage,
+        }).catch(() => undefined);
+      }
       if (curTicket?.externalId && curTicket.source !== 'rustrak' && curTicket.stage === 'done') {
         syncTicketProgressToAmora(process.env, curTicket, {
           db: opts.db,
@@ -1497,6 +1506,14 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
                 appendRunLog(`⚠ Email task selesai gagal: ${mailOut.error || 'tidak diketahui'}`);
               }
             }
+            notifyTelegramTaskDone({
+              env: process.env,
+              db: opts.db,
+              ticket: finalTicket,
+              durationSec: durSec,
+              featureBranch,
+              branchPushed: pushedOk,
+            }).catch(() => undefined);
           }
         })();
       }

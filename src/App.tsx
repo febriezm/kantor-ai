@@ -2610,6 +2610,9 @@ function AppContent() {
               return { ok: false, message: msg };
             }
           }}
+          onTelegramUpdated={(nextTg) => {
+            setIntegrations((prev) => (prev ? { ...prev, telegram: nextTg } : prev));
+          }}
           skills={skills}
           skillsBusy={skillsBusy}
           skillsNotice={skillsNotice}

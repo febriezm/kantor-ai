@@ -95,6 +95,9 @@ export function redactSecrets(input, env = process.env) {
     'RUSTRAK_API_TOKEN_1',
     'RUSTRAK_API_TOKEN_2',
     'RUSTRAK_WEBHOOK_SECRET',
+    'TELEGRAM_BOT_TOKEN',
+    'TELEGRAM_BOT_TOKEN_1',
+    'TELEGRAM_BOT_TOKEN_2',
     'SMTP_PASS',
     'GIT_TOKEN',
     'GIT_TOKEN_1',
@@ -122,7 +125,8 @@ export function redactSecrets(input, env = process.env) {
     .replace(/\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?):\/\/[^:\s/@]+:[^@\s/@]+@/gi, '$1://[REDACTED]@')
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{12,}/gi, '$1[REDACTED]')
     .replace(/\b((?:api[_-]?key|token|secret|password|passwd|pwd)\s*[=:]\s*)([^\s,;'"&}]{6,})/gi, '$1[REDACTED]')
-    .replace(/\b((?:sk-ant-|sk-or-|sk-|tip_|or-|gsk_|xai-)[A-Za-z0-9._-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]');
+    .replace(/\b((?:sk-ant-|sk-or-|sk-|tip_|or-|gsk_|xai-)[A-Za-z0-9._-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
+    .replace(/(\bbot)?\d{8,12}:[A-Za-z0-9_-]{28,}\b/g, (_, p) => `${p || ''}[REDACTED]`);
 }
 
 /** Cek apakah `Origin` request diizinkan oleh aturan CORS localhost / `ALLOWED_ORIGINS`. */

@@ -203,6 +203,52 @@ export interface EmailIntegrationStatus {
   } | null;
 }
 
+export interface TelegramFloorStatus {
+  floor: number;
+  configured: boolean;
+  hasOwnToken: boolean;
+  tokenMask: string | null;
+  tokenSource: string;
+  usingGlobalFallback: boolean;
+  botUsername: string | null;
+  chatText: string;
+  chatCount: number;
+}
+
+export interface TelegramIntegrationStatus {
+  enabled: boolean;
+  interactiveEnabled: boolean;
+  configured: boolean;
+  events: {
+    newAmoraTask: boolean;
+    rustrakBug: boolean;
+    pmClarify: boolean;
+    taskDone: boolean;
+    anomalyAudit: boolean;
+  };
+  global: {
+    hasToken: boolean;
+    tokenMask: string | null;
+    tokenSource: string;
+    botUsername: string | null;
+    chatText: string;
+    chatCount: number;
+  };
+  floors: Record<string, TelegramFloorStatus>;
+  poller?: {
+    activeBots: number;
+    running: boolean;
+    lastError: string | null;
+  } | null;
+  updatedAt?: string | null;
+  lastStatus?: {
+    at: string;
+    ok: boolean;
+    scope: string;
+    message: string;
+  } | null;
+}
+
 export interface IntegrationStatus {
   amora: {
     configured: boolean;
@@ -232,6 +278,7 @@ export interface IntegrationStatus {
     floors: Record<string, GitFloorCredentialsStatus>;
   };
   email?: EmailIntegrationStatus;
+  telegram?: TelegramIntegrationStatus;
   rustrak?: RustrakIntegrationStatus;
   skills?: SkillsSummary;
 }

@@ -4,8 +4,9 @@ import { useConfirm } from './ConfirmDialog';
 import { AppIcon, IconLabel, stripLeadingStatusEmoji, type AppIconName } from './Icons';
 import { evaluateInitialSetup } from './setupChecklist';
 import ProvidersTab from './ProvidersTab';
-import type { ConnectionTestResult, FloorAccessState, IntegrationStatus, KnowledgeDoc } from './SimPanel';
+import type { ConnectionTestResult, FloorAccessState, IntegrationStatus, KnowledgeDoc, TelegramIntegrationStatus } from './SimPanel';
 import SkillsTab, { type CustomSkillItem, type SkillFormPayload } from './SkillsTab';
+import TelegramSettingCard from './TelegramSettingCard';
 import { APP_CATALOG, formatIndoDateInput, formatJakartaDateTime, formatJakartaTime } from './workflow';
 
 export interface AiModelOption {
@@ -230,6 +231,7 @@ interface Props {
     clearPass?: boolean;
   }) => Promise<{ ok: boolean; verified?: boolean; verifyError?: string; message?: string }>;
   onSendAnomalyEmailNow?: () => Promise<{ ok: boolean; message?: string }>;
+  onTelegramUpdated?: (next: TelegramIntegrationStatus) => void;
   skills?: CustomSkillItem[];
   skillsBusy?: boolean;
   skillsNotice?: string | null;
@@ -340,6 +342,7 @@ export default function AiSettingCard({
   onSaveGitCredentials,
   onSaveEmailConfig,
   onSendAnomalyEmailNow,
+  onTelegramUpdated,
   skills = [],
   skillsBusy = false,
   onRefreshSkills,
@@ -2511,6 +2514,15 @@ export default function AiSettingCard({
               </div>
             );
           })()}
+
+          <TelegramSettingCard
+            telegram={integrations?.telegram}
+            workerOnline={workerOnline}
+            activeFloor={activeFloor}
+            floorAccess={floorAccess}
+            onTelegramUpdated={onTelegramUpdated}
+            onNotify={onNotify}
+          />
         </div>
         );
       })()}

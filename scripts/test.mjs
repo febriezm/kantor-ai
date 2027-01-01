@@ -4380,4 +4380,249 @@ await (async () => { // Hardening & Regression Suite (Audit 9 Bugs: Claude strea
   }
   n++;
 })();
+
+// Uji Telegram Bot 2-Arah: parser target, enkripsi token per lantai & global, redaksi, notifikasi keluar,
+// perintah 2-arah (/status, /tasks, callback exec, reply-to-clarify, whitelist), dan guard Key Lantai
+await (async () => {
+  const os = await import('node:os');
+  const fsMod = await import('node:fs');
+  const httpMod = await import('node:http');
+  const TG = await import(pathToFileURL(path.join(root, 'server/telegram.mjs')).href);
+  const SEC = await import(pathToFileURL(path.join(root, 'server/security.mjs')).href);
+  const DB = await import(pathToFileURL(path.join(root, 'server/storage.mjs')).href);
+  const W = await import(pathToFileURL(path.join(root, 'src/workflow.ts')).href);
+  const { createApiHandler } = await import(pathToFileURL(path.join(root, 'server/index.mjs')).href);
+
+  // 1. parseTelegramTargets (personal, group, forum topic, dedup)
+  const parsedTargets = TG.parseTelegramTargets('123456789, -1001234567890:42, -1001234567890/42, invalid_abc, -99887766');
+  assert.equal(parsedTargets.length, 3);
+  assert.equal(parsedTargets[0].chatId, '123456789');
+  assert.equal(parsedTargets[0].threadId, null);
+  assert.equal(parsedTargets[1].chatId, '-1001234567890');
+  assert.equal(parsedTargets[1].threadId, 42);
+  assert.equal(parsedTargets[2].chatId, '-99887766');
+
+  // 2. redactSecrets men-sensor Telegram Bot Token
+  const fakeTok1 = '7123456789:AAHdemoTokenFloor1SecretValue_123456';
+  const fakeTok2 = '8234567890:BBIdemoTokenFloor2SecretValue_654321';
+  const maskedLog = SEC.redactSecrets(`curl https://api.telegram.org/bot${fakeTok1}/sendMessage`);
+  assert.ok(!maskedLog.includes(fakeTok1), 'Telegram bot token wajib tersensor di log');
+  assert.ok(maskedLog.includes('[REDACTED]'));
+
+  const tmpTgDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-tg-'));
+  const tgDb = DB.createAppDatabase(tmpTgDir, { dbPath: path.join(tmpTgDir, 'tg.sqlite') });
+  try {
+    const sentCalls = [];
+    let nextMsgId = 500;
+    const mockFetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      if (urlStr.includes('/getMe')) {
+        const isF2 = urlStr.includes(encodeURIComponent(fakeTok2));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: { id: isF2 ? 222 : 111, username: isF2 ? 'akuntansi_bot' : 'inventori_bot', first_name: isF2 ? 'Bot Lt2' : 'Bot Lt1' } }),
+        };
+      }
+      if (urlStr.includes('/sendMessage') || urlStr.includes('/answerCallbackQuery')) {
+        sentCalls.push({ url: urlStr, body });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: { message_id: ++nextMsgId } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+    };
+
+    // 3. saveTelegramConfig (AES-256-GCM per lantai) & zero plaintext leak
+    const saved = await TG.saveTelegramConfig(
+      tgDb,
+      {
+        enabled: true,
+        interactiveEnabled: true,
+        botToken1: fakeTok1,
+        chatFloor1: '111000111',
+        botToken2: fakeTok2,
+        chatFloor2: '222000222, -100777888:9',
+      },
+      {},
+      { fetchFn: mockFetch },
+    );
+    assert.equal(saved.ok, true);
+    assert.equal(saved.telegram.floors['1'].botUsername, '@inventori_bot');
+    assert.equal(saved.telegram.floors['2'].botUsername, '@akuntansi_bot');
+    const serializedStatus = JSON.stringify(saved.telegram);
+    assert.ok(!serializedStatus.includes(fakeTok1), 'Status publik dilarang membocorkan token Lt.1');
+    assert.ok(!serializedStatus.includes(fakeTok2), 'Status publik dilarang membocorkan token Lt.2');
+    assert.equal(tgDb.getSecret('telegram_bot_token_2'), fakeTok2);
+
+    // 4. Outgoing Notifiers: Rustrak Bug + PM Clarify (reply track) + Task Done (Resolve button)
+    const rstTicket = {
+      id: 'RST-901',
+      appKey: 'akuntansi',
+      source: 'rustrak',
+      title: 'SQLSTATE 42S22 pada Jurnal Umum',
+      stage: 'intake_pm',
+      reporter: 'Anomali (Rustrak)',
+      observability: {
+        provider: 'rustrak',
+        projectId: 2,
+        issueId: '901',
+        replayUrl: 'https://replay.aurora-ai-rnd.web.id/player?id=req_901',
+        rustrakUrl: 'https://rustrak.aurora-ai-rnd.web.id/projects/2/issues/901',
+      },
+    };
+    const outNew = await TG.notifyTelegramNewTasks({ env: {}, db: tgDb, tickets: [rstTicket], origin: 'rustrak', fetchFn: mockFetch });
+    assert.equal(outNew.sent, 2, 'Harus mengirim ke kedua target Chat ID Lt.2 (personal + group:topic)');
+    const rstMsg = sentCalls.find((c) => c.body?.text?.includes('RST-901'));
+    assert.ok(rstMsg.body.text.includes('replay.aurora-ai-rnd.web.id/player?id=req_901'));
+    assert.equal(rstMsg.body.reply_markup.inline_keyboard[0][0].callback_data, 'exec:RST-901');
+
+    // 5. 2-Way Interactive Bot Manager: unauthorized block, /status, callback exec, direct Reply-to-Clarify
+    let simState = W.createInitialSimState();
+    simState = W.createTicket(simState, {
+      source: 'amora',
+      pdam: 'PDAM Tirta Sukapura',
+      appKey: 'akuntansi',
+      kind: 'bug',
+      title: 'Fix Neraca Saldo',
+    });
+    const t2Id = simState.tickets[0].id;
+    let clarifiedPayload = null;
+    const execCalls = [];
+    const fakeStore = {
+      get: () => simState,
+      selectTicket: () => {},
+      clarify: (p) => { clarifiedPayload = p; },
+    };
+    const fakeAiStore = {
+      get: () => ({ floorReadiness: { '1': { ready: true, label: 'Antigravity' }, '2': { ready: true, label: 'DeepSeek' } } }),
+    };
+    const fakeExec = {
+      getStatus: () => ({ status: 'idle', runningTicketId: null }),
+      startExecution: async (tk) => { execCalls.push(tk.id); return { ok: true }; },
+      stopExecution: () => ({ status: 'idle' }),
+    };
+    const mgr = TG.createTelegramBotManager({
+      env: {},
+      db: tgDb,
+      store: fakeStore,
+      aiStore: fakeAiStore,
+      executor: fakeExec,
+      fetchFn: mockFetch,
+    });
+
+    // Notify PM Clarify -> catat messageId untuk Direct Reply
+    const clTicket = { ...simState.tickets[0], stage: 'pm_clarify', pmNotes: ['Kolom mana yang dijumlahkan?'] };
+    let trackedMid = null;
+    await TG.notifyTelegramPmClarify({
+      env: {},
+      db: tgDb,
+      ticket: clTicket,
+      onMessageSent: (cid, mid, tid) => {
+        if (cid === '222000222') trackedMid = mid;
+        mgr.rememberClarifyMessage(cid, mid, tid);
+      },
+      fetchFn: mockFetch,
+    });
+    assert.ok(trackedMid, 'Message ID klarifikasi harus tercatat');
+
+    const allowedChats = new Map([['222000222', new Set([2])]]);
+    // Unauthorized chat ditolak
+    const unauthOut = await mgr.handleIncomingUpdate(
+      { message: { chat: { id: 999999999 }, text: '/status' } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(unauthOut.unauthorized, true);
+
+    // /status dari chat sah -> balas status Lt.2
+    const statusOut = await mgr.handleIncomingUpdate(
+      { message: { chat: { id: 222000222 }, text: '/status' } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(statusOut.handled, true);
+    assert.equal(statusOut.action, 'status');
+
+    // Inline callback exec -> jalankan executor
+    const cbOut = await mgr.handleIncomingUpdate(
+      { callback_query: { id: 'cq1', data: `exec:${t2Id}`, message: { chat: { id: 222000222 } } } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(cbOut.action, 'exec');
+    assert.equal(execCalls.includes(t2Id), true);
+
+    // Direct Reply pada pesan PM Clarify -> submit klarifikasi + auto-resume eksekusi!
+    const replyOut = await mgr.handleIncomingUpdate(
+      { message: { chat: { id: 222000222 }, text: 'Jumlahkan kolom debet saja', reply_to_message: { message_id: trackedMid } } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(replyOut.action, 'reply_clarify');
+    assert.equal(clarifiedPayload?.ticketId, t2Id);
+    assert.equal(clarifiedPayload?.clarification, 'Jumlahkan kolom debet saja');
+
+    // Task Done Rustrak menyertakan tombol Resolve Issue di Rustrak
+    sentCalls.length = 0;
+    await TG.notifyTelegramTaskDone({ env: {}, db: tgDb, ticket: { ...rstTicket, stage: 'done', devBranch: 'fix/rst-901' }, durationSec: 45, branchPushed: true, fetchFn: mockFetch });
+    const doneCall = sentCalls.find((c) => c.body?.text?.includes('Task Selesai'));
+    assert.ok(doneCall);
+    assert.equal(doneCall.body.reply_markup.inline_keyboard[0][0].callback_data, 'resolve_rst:RST-901');
+
+    // 6. Guard Key Lantai pada /api/telegram/config (Lt.1 tidak bisa ubah bot Lt.2, Lt.2 bisa)
+    const prevAuthT = process.env.AUTH_ENABLED;
+    const prevFk1T = process.env.FLOOR_KEY_1;
+    const prevFk2T = process.env.FLOOR_KEY_2;
+    process.env.AUTH_ENABLED = 'false';
+    process.env.FLOOR_KEY_1 = 'tg-kunci-lt1';
+    process.env.FLOOR_KEY_2 = 'tg-kunci-lt2';
+    const tgSrv = httpMod.createServer(
+      createApiHandler({
+        db: tgDb,
+        stateFile: path.join(tmpTgDir, 'tg-state.json'),
+        telegramFetchFn: mockFetch,
+      }),
+    );
+    await new Promise((r) => tgSrv.listen(0, '127.0.0.1', r));
+    const tgBase = `http://127.0.0.1:${tgSrv.address().port}`;
+    try {
+      const rNoCookie = await fetch(`${tgBase}/api/telegram/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ botToken2: fakeTok2, chatFloor2: '222000222' }),
+      });
+      assert.equal(rNoCookie.status, 403);
+
+      const u1 = await fetch(`${tgBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 1, key: 'tg-kunci-lt1' }) });
+      const c1 = (u1.headers.get('set-cookie') || '').split(';')[0];
+      const rCrossTg = await fetch(`${tgBase}/api/telegram/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: c1 },
+        body: JSON.stringify({ botToken2: fakeTok2 }),
+      });
+      assert.equal(rCrossTg.status, 403, 'Operator Lt.1 dilarang mengubah Bot Token Lt.2');
+
+      const u2 = await fetch(`${tgBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 2, key: 'tg-kunci-lt2' }) });
+      const c2 = (u2.headers.get('set-cookie') || '').split(';')[0];
+      const rOwnTg = await fetch(`${tgBase}/api/telegram/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: c2 },
+        body: JSON.stringify({ botToken2: fakeTok2, chatFloor2: '222000222' }),
+      });
+      assert.equal(rOwnTg.status, 200);
+      const rOwnJson = await rOwnTg.json();
+      assert.equal(rOwnJson.ok, true);
+      assert.ok(!JSON.stringify(rOwnJson).includes(fakeTok2), 'Respons /api/telegram/config dilarang membocorkan token');
+    } finally {
+      if (prevAuthT === undefined) delete process.env.AUTH_ENABLED; else process.env.AUTH_ENABLED = prevAuthT;
+      if (prevFk1T === undefined) delete process.env.FLOOR_KEY_1; else process.env.FLOOR_KEY_1 = prevFk1T;
+      if (prevFk2T === undefined) delete process.env.FLOOR_KEY_2; else process.env.FLOOR_KEY_2 = prevFk2T;
+      await new Promise((r) => tgSrv.close(r));
+    }
+  } finally {
+    tgDb.close?.();
+    fsMod.rmSync(tmpTgDir, { recursive: true, force: true });
+  }
+  n++;
+})();
 console.log(`${n} tes lulus`);
