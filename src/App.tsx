@@ -180,6 +180,7 @@ function AppContent() {
     // Timer & hover-pause dikelola global oleh ToastProvider
   }, []);
   const [auditBusy, setAuditBusy] = useState(false);
+  const [rustrakBusy, setRustrakBusy] = useState(false);
   const [anomAlertPop, setAnomAlertPop] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
   const [floorView, setFloorView] = useState<1 | 2 | 'all'>(1);
@@ -503,6 +504,52 @@ function AppContent() {
         releasePreparingActor(anomActor);
         setAuditBusy(false);
       });
+  };
+
+  const handleSyncRustrak = async (floorOverride?: 1 | 2) => {
+    if (rustrakBusy) return;
+    const targetFl: 1 | 2 = floorOverride ?? (floorView === 1 ? 1 : 2);
+    const appKey = targetFl === 2 ? 'akuntansi' : 'inventori';
+    const flAuth = floorAccess?.floors?.[String(targetFl)];
+    if (workerOnline && flAuth?.required && !flAuth.unlocked) {
+      setSimOpen(true);
+      setSyncNotice(`Akses Lantai ${targetFl} terkunci. Masukkan Key Lantai ${targetFl} dulu.`);
+      return;
+    }
+    if (!workerOnline) {
+      setSyncNotice('Worker backend belum aktif.');
+      return;
+    }
+    const anomActor = roleKeyForApp('anomali', appKey);
+    const anomLabel = OWNER_LABEL[anomActor] ?? 'Anomali';
+    setRustrakBusy(true);
+    setSyncNotice(`${anomLabel} memeriksa isu baru dari Rustrak & meringkas replay...`);
+    try {
+      await waitForActorDeskReady(anomActor);
+      const res = await callWorker('/api/rustrak/sync', { floor: targetFl });
+      if (res?.state) setSim(res.state);
+      if (res?.rustrak) setIntegrations((prev) => (prev ? { ...prev, rustrak: res.rustrak } : prev));
+      setSyncNotice(res?.message || `Sinkronisasi Rustrak Lt.${targetFl} selesai.`);
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Gagal menarik isu Rustrak.');
+    } finally {
+      releasePreparingActor(anomActor);
+      setRustrakBusy(false);
+    }
+  };
+
+  const handleResolveRustrakIssue = async (ticketId: string) => {
+    if (!workerOnline) {
+      setSyncNotice('Worker backend belum aktif.');
+      return;
+    }
+    try {
+      const res = await callWorker('/api/rustrak/resolve', { ticketId });
+      if (res?.state) setSim(res.state);
+      setSyncNotice(res?.ok ? `Issue Rustrak untuk ${ticketId} ditandai Resolved.` : (res?.error || 'Gagal resolve issue di Rustrak.'));
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Gagal resolve issue di Rustrak.');
+    }
   };
 
   const handleClearAnomali = async () => {
@@ -1642,6 +1689,7 @@ function AppContent() {
                             <div className="ko-anomali-batch-top">
                               <b>
                                 {an.id} · {findApp(an.appKey).nama}
+                                {an.source === 'rustrak' && <span className="ko-rustrak-pill inline">Rustrak → PM</span>}
                               </b>
                               {route ? (
                                 <span className={`ko-anomali-route-pill${isFocused ? ' is-on' : ''}`}>
@@ -1656,9 +1704,31 @@ function AppContent() {
                               )}
                             </div>
                             <span>
-                              Audit {formatAnomalyDateTime(an)} · Dilaporkan ke PM ·{' '}
-                              {an.count === 0 ? 'Semua 15 cek normal' : `${an.count} temuan perlu dicek`}
+                              {an.source === 'rustrak' ? 'Laporan Bug' : 'Audit'} {formatAnomalyDateTime(an)} · Dilaporkan ke PM ·{' '}
+                              {an.count === 0 ? 'Semua 15 cek normal' : an.source === 'rustrak' ? `Tiket ${an.ticketId || ''} siap review PM` : `${an.count} temuan perlu dicek`}
                             </span>
+                            {an.source === 'rustrak' && (an.ticketId || an.replayUrl) && (
+                              <div className="ko-anomali-rustrak-acts" onClick={(e) => e.stopPropagation()}>
+                                {an.ticketId && (
+                                  <button
+                                    type="button"
+                                    className="ko-rustrak-btn primary"
+                                    onClick={() => {
+                                      const fl = findApp(an.appKey).floor;
+                                      selectTicketDirect(an.ticketId!, fl);
+                                      setSimOpen(true);
+                                    }}
+                                  >
+                                    <IconLabel icon="arrow-right" size={11} gap={4}>{`Buka ${an.ticketId}`}</IconLabel>
+                                  </button>
+                                )}
+                                {an.replayUrl && (
+                                  <a href={an.replayUrl} target="_blank" rel="noreferrer" className="ko-rustrak-btn">
+                                    <IconLabel icon="play" size={11} gap={4}>Tonton Replay</IconLabel>
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <ul>
                             {an.details.map((d, i) => (
@@ -1689,9 +1759,21 @@ function AppContent() {
                         ) : auditBusy ? (
                           <IconLabel icon="loader" size={13}>Memeriksa...</IconLabel>
                         ) : (
-                          <IconLabel icon="refresh" size={13}>Audit Ulang Sekarang</IconLabel>
+                          <IconLabel icon="refresh" size={13}>Audit DB Sekarang</IconLabel>
                         )}
                       </button>
+                      {integrations?.rustrak?.configured && (
+                        <button
+                          type="button"
+                          className="ko-anomali-audit rustrak"
+                          disabled={rustrakBusy || !workerOnline}
+                          onClick={() => handleSyncRustrak(floorView === 1 ? 1 : 2)}
+                        >
+                          <IconLabel icon={rustrakBusy ? 'loader' : 'alert'} size={13}>
+                            {rustrakBusy ? 'Cek Rustrak...' : 'Tarik Bug Rustrak'}
+                          </IconLabel>
+                        </button>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -1710,17 +1792,31 @@ function AppContent() {
                       </p>
                     )}
                     <AutoNotice as="p" className="ko-anomali-note" durationMs={5000} message={syncNotice} onDone={() => setSyncNotice(null)} />
-                    <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
-                      {aiLockedNow ? (
-                        <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
-                      ) : floorKeyLockedForView ? (
-                        <IconLabel icon="key" size={13}>Buka Key Lantai Dulu</IconLabel>
-                      ) : auditBusy ? (
-                        <IconLabel icon="loader" size={13}>Memeriksa database...</IconLabel>
-                      ) : (
-                        <IconLabel icon="search" size={13}>Cek Anomali Sekarang</IconLabel>
+                    <div className="ko-anomali-footer">
+                      <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
+                        {aiLockedNow ? (
+                          <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                        ) : floorKeyLockedForView ? (
+                          <IconLabel icon="key" size={13}>Buka Key Lantai Dulu</IconLabel>
+                        ) : auditBusy ? (
+                          <IconLabel icon="loader" size={13}>Memeriksa database...</IconLabel>
+                        ) : (
+                          <IconLabel icon="search" size={13}>Cek Anomali DB</IconLabel>
+                        )}
+                      </button>
+                      {integrations?.rustrak?.configured && (
+                        <button
+                          type="button"
+                          className="ko-anomali-audit rustrak"
+                          disabled={rustrakBusy || !workerOnline}
+                          onClick={() => handleSyncRustrak(floorView === 1 ? 1 : 2)}
+                        >
+                          <IconLabel icon={rustrakBusy ? 'loader' : 'alert'} size={13}>
+                            {rustrakBusy ? 'Cek Rustrak...' : 'Tarik Bug Rustrak'}
+                          </IconLabel>
+                        </button>
                       )}
-                    </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2085,6 +2181,7 @@ function AppContent() {
                 }
               }}
               onTriggerAnomali={handleAuditAnomali}
+              onResolveRustrakIssue={handleResolveRustrakIssue}
               activeFloor={floorView}
               onReset={async () => {
                 const ok = await confirm({
@@ -2338,6 +2435,25 @@ function AppContent() {
           connectionTest={connectionTest}
           connectionTestBusy={connectionTestBusy}
           onTestConnections={handleTestConnections}
+          onSyncRustrak={handleSyncRustrak}
+          onSaveRustrakConfig={async (floor: 1 | 2, payload: { baseUrl?: string; publicUrl?: string; rrwebPublicUrl?: string; projectIds?: string; apiToken?: string; autoSync?: boolean }) => {
+            if (!workerOnline) {
+              setSyncNotice('Worker backend belum aktif.');
+              return { ok: false, message: 'Worker backend belum aktif.' };
+            }
+            try {
+              const res = await callWorker('/api/rustrak/config', { floor, ...payload });
+              if (res?.rustrak) setIntegrations((prev) => (prev ? { ...prev, rustrak: res.rustrak } : prev));
+              const flConn = res?.connection?.floors?.[String(floor)];
+              const msg = flConn?.message ? `Rustrak Lt.${floor} disimpan (${flConn.message}).` : `Pengaturan Rustrak Lt.${floor} berhasil disimpan.`;
+              setSyncNotice(msg);
+              return { ok: Boolean(res?.ok), message: msg };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal menyimpan pengaturan Rustrak.';
+              setSyncNotice(msg);
+              return { ok: false, message: msg };
+            }
+          }}
           onSaveAmoraToken={async (floor: 1 | 2, token: string) => {
             if (!workerOnline) {
               setSyncNotice('Worker backend belum aktif.');

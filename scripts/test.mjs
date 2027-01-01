@@ -3769,4 +3769,104 @@ try {
   assert.ok(f2Edge.x <= 10.75);
   n++;
 }
+await (async () => { // Rustrak Observability test
+  const R = await import(pathToFileURL(path.join(root, 'server/rustrak.mjs')).href);
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+
+  // 1. Replay summarizer: non-password visible, password masked, MouseMove/CSS dibuang, <= 60 baris
+  const fakeEvents = [
+    { type: 4, timestamp: 1000, data: { href: 'https://sukapura.erpsystempdam.com/akuntansi/panel/dhhd', width: 1440, height: 900 } },
+    {
+      type: 2,
+      timestamp: 1010,
+      data: {
+        node: {
+          id: 1, tagName: 'div', attributes: {}, childNodes: [
+            { id: 10, tagName: 'input', attributes: { name: 'kode_voucher', id: 'kode_voucher', type: 'text' } },
+            { id: 11, tagName: 'input', attributes: { name: 'user_password', id: 'pwd', type: 'password' } },
+            { id: 12, tagName: 'button', attributes: { id: 'btn-simpan', class: 'btn btn-primary' }, childNodes: [{ id: 13, type: 3, textContent: 'Simpan DHHD' }] },
+            { id: 14, tagName: 'div', attributes: { class: 'notyf__message' }, childNodes: [{ id: 15, type: 3, textContent: 'Terjadi kesalahan sistem: SQLSTATE[42000] parameter SP tidak cocok' }] },
+          ],
+        },
+      },
+    },
+    { type: 3, timestamp: 1500, data: { source: 1, positions: [{ x: 10, y: 20 }] } },
+    { type: 3, timestamp: 1600, data: { source: 15, adds: [] } },
+    { type: 3, timestamp: 2000, data: { source: 5, id: 10, text: 'DHHD-2026-001' } },
+    { type: 3, timestamp: 2500, data: { source: 5, id: 11, text: 'Rahasia123!' } },
+    { type: 3, timestamp: 3000, data: { source: 2, id: 12 } },
+    { type: 3, timestamp: 3400, data: { source: 2, id: 12 } },
+  ];
+  const summary = R.summarizeRrwebEvents(fakeEvents, 'rep_20270102_abc');
+  assert.ok(summary.includes('REPLAY rep_20270102_abc'));
+  assert.ok(summary.includes('DHHD-2026-001'), 'Input non-password harus terlihat jelas');
+  assert.ok(!summary.includes('Rahasia123!'), 'Password wajib disensor');
+  assert.ok(summary.includes('[disensor]'));
+  assert.ok(summary.includes('x2'), 'Klik berulang harus digabung');
+  assert.ok(summary.includes('SQLSTATE[42000]'));
+  assert.ok(summary.split('\n').length <= 60, 'Ringkasan replay maksimal 60 baris');
+
+  // 2. Anomali membaca isu Rustrak -> lapor ke PM (handoff 3D anomali_ak -> pm_ak) & korelasi request_id
+  let s = W.createInitialSimState();
+  const r1 = W.reportRustrakBugToPm(s, {
+    externalId: 'RST-1-42',
+    appKey: 'akuntansi',
+    title: '[Lapor User] TransJurnal/Dhhd: Simpan DHHD error 500',
+    observability: {
+      provider: 'rustrak',
+      projectId: 1,
+      issueId: '42',
+      requestId: 'rep_20270102_abc',
+      reportType: 'user_report',
+      operator: 'budi_akuntansi',
+      userReport: 'Pas klik simpan DHHD muncul error 500',
+      replayUrl: 'https://replay.aurora-ai-rnd.web.id/player?id=rep_20270102_abc',
+      replayAvailable: true,
+      replaySummary: summary,
+      rustrakUrl: 'https://rustrak.aurora-ai-rnd.web.id/projects/1/issues/42',
+    },
+    time: '09:15',
+  });
+  assert.equal(r1.action, 'created');
+  assert.equal(r1.ticket.source, 'rustrak');
+  assert.equal(r1.ticket.stage, 'intake_pm');
+  assert.equal(r1.state.handoff?.from, 'anomali_ak');
+  assert.equal(r1.state.handoff?.to, 'pm_ak');
+  assert.equal(r1.state.anomalies[0].source, 'rustrak');
+  assert.equal(r1.state.anomalies[0].ticketId, r1.ticket.id);
+
+  // Korelasi Backend /2 dengan request_id identik -> digabung ke tiket yang sama (bukan duplikat)
+  const r2 = W.reportRustrakBugToPm(r1.state, {
+    externalId: 'RST-2-99',
+    appKey: 'akuntansi',
+    title: '[PHP 500] TransJurnal/Dhhd :: saveDataOrUpdate: DatabaseSPException',
+    observability: {
+      provider: 'rustrak',
+      projectId: 2,
+      issueId: '99',
+      requestId: 'rep_20270102_abc',
+      reportType: 'php_error',
+      moduleAction: 'TransJurnal/Dhhd :: saveDataOrUpdate',
+      stacktrace: 'DatabaseSPException at app/Modules/Defaults/TransJurnal/Dhhd/Controller.php:142',
+      rustrakUrl: 'https://rustrak.aurora-ai-rnd.web.id/projects/2/issues/99',
+    },
+    time: '09:15',
+  });
+  assert.equal(r2.action, 'merged');
+  assert.equal(r2.state.tickets.length, 1, 'Frontend /1 + Backend /2 dengan request_id sama wajib jadi 1 tiket');
+  assert.equal(r2.ticket.id, r1.ticket.id);
+  assert.deepEqual(r2.ticket.observability.correlatedProjectIds.sort(), [1, 2]);
+  assert.ok(r2.ticket.observability.replaySummary.includes('DHHD-2026-001'));
+  assert.ok(r2.ticket.observability.stacktrace.includes('Dhhd/Controller.php:142'));
+
+  // 3. Executor prompt menyuntikkan ringkasan replay & guardrail, branch fix/rustrak-..., dan bisa dihapus lokal
+  const prompt = E.buildExecutionPrompt(r2.ticket, 'http://127.0.0.1:3001', root);
+  assert.ok(prompt.includes('LAPORAN BUG OBSERVABILITY'));
+  assert.ok(prompt.includes('fix/rustrak-'));
+  assert.ok(prompt.includes('DHHD-2026-001'));
+  assert.ok(prompt.includes('SentryBootstrap::captureException'));
+  const delOut = W.deleteManualTicket(r2.state, r2.ticket.id, '09:20');
+  assert.equal(delOut.deleted, true, 'Tiket Rustrak harus bisa dihapus/diabaikan secara lokal');
+  n++;
+})();
 console.log(`${n} tes lulus`);

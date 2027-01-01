@@ -143,6 +143,11 @@ interface Props {
   connectionTest?: ConnectionTestResult | null;
   connectionTestBusy?: boolean;
   onTestConnections?: () => void;
+  onSyncRustrak?: (floor?: 1 | 2) => Promise<void> | void;
+  onSaveRustrakConfig?: (
+    floor: 1 | 2,
+    payload: { baseUrl?: string; publicUrl?: string; rrwebPublicUrl?: string; projectIds?: string; apiToken?: string; autoSync?: boolean },
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
   onSaveAmoraToken?: (floor: 1 | 2, token: string) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
   onSaveGitCredentials?: (
     floor: 1 | 2,
@@ -250,6 +255,8 @@ export default function AiSettingCard({
   connectionTest = null,
   connectionTestBusy = false,
   onTestConnections,
+  onSyncRustrak,
+  onSaveRustrakConfig,
   onSaveAmoraToken,
   onSaveGitCredentials,
   onSaveEmailConfig,
@@ -284,6 +291,9 @@ export default function AiSettingCard({
   const [accPrefModel, setAccPrefModel] = useState('');
   const [amoraTokenDrafts, setAmoraTokenDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [amoraTokenBusyFloor, setAmoraTokenBusyFloor] = useState<1 | 2 | null>(null);
+  const [rustrakProjectsDraft, setRustrakProjectsDraft] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [rustrakTokenDraft, setRustrakTokenDraft] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [rustrakBusyFloor, setRustrakBusyFloor] = useState<1 | 2 | null>(null);
   const [gitUserDrafts, setGitUserDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [gitTokenDrafts, setGitTokenDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [gitBusyFloor, setGitBusyFloor] = useState<1 | 2 | null>(null);
@@ -1646,6 +1656,90 @@ export default function AiSettingCard({
                         </small>
                       </div>
                     )}
+
+                    {(() => {
+                      const rst = integrations?.rustrak?.floors?.[String(fl)];
+                      const rstTest = connectionTest?.rustrak?.floors?.[String(fl)];
+                      const projDraft = rustrakProjectsDraft[fl];
+                      const tokDraft = rustrakTokenDraft[fl];
+                      const rstBusy = rustrakBusyFloor === fl;
+                      return (
+                        <div className="ko-rustrak-cfg-wrap">
+                          <div className="ko-know-kv-row">
+                            <span className="ko-know-kv-k">Rustrak + Replay</span>
+                            <span className="ko-know-kv-v">
+                              {rst?.configured ? (
+                                <>
+                                  <IconLabel icon="check-circle" size={13} gap={5}>
+                                    {`Aktif · Project ${rst.projectIds.join(', ')}${rst.autoSync ? ' · Poll 2m' : ''}`}
+                                  </IconLabel>
+                                  {rstTest?.message && <em className="ko-know-src-pill">{rstTest.ok ? 'OK' : 'Cek'}</em>}
+                                </>
+                              ) : (
+                                <span className="ko-know-muted">Belum aktif · isi Project ID &amp; API Token Rustrak</span>
+                              )}
+                            </span>
+                          </div>
+                          {onSaveRustrakConfig && (
+                            <form
+                              className="ko-rustrak-cfg-form"
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (rustrakBusyFloor !== null || floorKeyLocked) return;
+                                const pStr = (projDraft || (rst?.projectIds?.join(',') ?? '')).trim();
+                                const tStr = tokDraft.trim();
+                                if (!pStr && !tStr) return;
+                                setRustrakBusyFloor(fl);
+                                try {
+                                  const out = await onSaveRustrakConfig(fl, {
+                                    ...(pStr ? { projectIds: pStr } : {}),
+                                    ...(tStr ? { apiToken: tStr } : {}),
+                                    autoSync: true,
+                                  });
+                                  if (out.ok) setRustrakTokenDraft((prev) => ({ ...prev, [fl]: '' }));
+                                } finally {
+                                  setRustrakBusyFloor(null);
+                                }
+                              }}
+                            >
+                              <input
+                                type="text"
+                                value={projDraft}
+                                onChange={(e) => setRustrakProjectsDraft((prev) => ({ ...prev, [fl]: e.target.value }))}
+                                placeholder={rst?.projectIds?.length ? `Project IDs (${rst.projectIds.join(',')})` : `Project IDs (mis. 1,2)`}
+                                disabled={!workerOnline || rstBusy || floorKeyLocked}
+                                autoComplete="off"
+                              />
+                              <input
+                                type="password"
+                                value={tokDraft}
+                                onChange={(e) => setRustrakTokenDraft((prev) => ({ ...prev, [fl]: e.target.value }))}
+                                placeholder={rst?.tokenConfigured ? 'Token Rustrak baru (opsional)' : `API Token Rustrak Lt.${fl}`}
+                                disabled={!workerOnline || rstBusy || floorKeyLocked}
+                                autoComplete="new-password"
+                              />
+                              <button
+                                type="submit"
+                                className="ko-sim-primary"
+                                disabled={!workerOnline || rustrakBusyFloor !== null || floorKeyLocked || (!projDraft.trim() && !tokDraft.trim())}
+                              >
+                                {rstBusy ? <AppIcon name="loader" size={14} /> : 'Simpan'}
+                              </button>
+                              {onSyncRustrak && rst?.configured && (
+                                <button
+                                  type="button"
+                                  disabled={!workerOnline || rustrakBusyFloor !== null || floorKeyLocked}
+                                  onClick={() => onSyncRustrak(fl)}
+                                  title="Minta agen Anomali cek isu Rustrak & lapor ke PM sekarang"
+                                >
+                                  Tarik Isu
+                                </button>
+                              )}
+                            </form>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -1654,7 +1748,7 @@ export default function AiSettingCard({
             {onTestConnections && (
               <button type="button" className="ko-sim-primary ko-know-test-btn" disabled={!workerOnline || connectionTestBusy} onClick={onTestConnections}>
                 <IconLabel icon={connectionTestBusy ? 'loader' : 'plug'} size={14}>
-                  {connectionTestBusy ? 'Menguji Koneksi...' : 'Test Koneksi MCP, Amora & Skills'}
+                  {connectionTestBusy ? 'Menguji Koneksi...' : 'Test Koneksi MCP, Amora, Rustrak & Skills'}
                 </IconLabel>
               </button>
             )}
