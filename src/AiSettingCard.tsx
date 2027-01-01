@@ -66,13 +66,28 @@ export interface AiLoginSession {
   updatedAt: string | null;
 }
 
+export type AiAccountKind = 'antigravity_oauth' | 'claude_cli' | 'openai_compat' | 'anthropic_api' | 'custom_cli';
+
+export interface AiProviderPreset {
+  key: string;
+  label: string;
+  kind: AiAccountKind;
+  baseUrl: string;
+  customBin?: string;
+  defaultModel: string;
+  hint: string;
+}
+
 export interface AiPoolAccount {
   id: string;
   label: string;
-  kind: 'antigravity_oauth' | 'custom_cli';
+  kind: AiAccountKind;
   email: string | null;
   preferredModel?: string;
   customBin?: string;
+  baseUrl?: string;
+  presetKey?: string;
+  cachedModels?: string[];
   priority: number;
   enabled: boolean;
   status: 'ready' | 'cooldown' | 'exhausted' | 'needs_login';
@@ -82,6 +97,19 @@ export interface AiPoolAccount {
   lastUsedAt: string | null;
   hasSecret?: boolean;
   secretMask?: string;
+}
+
+export interface AiFloorOverride {
+  accountId: string;
+  model: string;
+}
+
+export interface AiFloorReadiness {
+  ready: boolean;
+  kind: string;
+  accountId: string | null;
+  label: string;
+  model: string;
 }
 
 export interface AiAutoSwapConfig {
@@ -106,6 +134,9 @@ export interface AiSettingsState {
   account?: AiAccountStatus;
   accounts?: AiPoolAccount[];
   activeAccountId?: string | null;
+  floorOverrides?: Record<'1' | '2', AiFloorOverride>;
+  floorReadiness?: Record<'1' | '2', AiFloorReadiness>;
+  providerPresets?: AiProviderPreset[];
   autoSwap?: AiAutoSwapConfig;
   loginSession?: AiLoginSession;
   quota: AiQuotaRow[];
@@ -184,13 +215,27 @@ interface Props {
   onLogoutAccount: () => void;
   onSaveAccount?: (payload: {
     label: string;
-    kind: 'antigravity_oauth' | 'custom_cli';
+    kind: AiAccountKind;
     email?: string;
     customBin?: string;
+    baseUrl?: string;
+    presetKey?: string;
     apiKey?: string;
     preferredModel?: string;
+    cachedModels?: string[];
     priority?: number;
   }) => void;
+  onTestAccount?: (payload: {
+    id?: string;
+    kind?: AiAccountKind;
+    baseUrl?: string;
+    customBin?: string;
+    apiKey?: string;
+  }) => Promise<{ ok: boolean; models?: string[]; message?: string; error?: string }>;
+  onSaveFloorOverride?: (
+    floor: 1 | 2,
+    payload: { accountId: string; model: string },
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
   onActivateAccount?: (id: string, mode?: 'browser' | 'no-browser') => void;
   onDeleteAccount?: (id: string) => void;
   onUpdateAutoSwap?: (patch: Partial<AiAutoSwapConfig>) => void;
@@ -273,6 +318,8 @@ export default function AiSettingCard({
   onCancelLogin,
   onLogoutAccount,
   onSaveAccount,
+  onTestAccount,
+  onSaveFloorOverride,
   onActivateAccount,
   onDeleteAccount,
   onUpdateAutoSwap,
@@ -284,11 +331,31 @@ export default function AiSettingCard({
   const [authCodeDraft, setAuthCodeDraft] = useState('');
   const [poolFormOpen, setPoolFormOpen] = useState(false);
   const [accLabel, setAccLabel] = useState('');
-  const [accKind, setAccKind] = useState<'antigravity_oauth' | 'custom_cli'>('antigravity_oauth');
+  const [accKind, setAccKind] = useState<AiAccountKind>('openai_compat');
   const [accEmail, setAccEmail] = useState('');
   const [accCustomBin, setAccCustomBin] = useState('');
+  const [accBaseUrl, setAccBaseUrl] = useState('');
+  const [accPresetKey, setAccPresetKey] = useState('');
   const [accApiKey, setAccApiKey] = useState('');
   const [accPrefModel, setAccPrefModel] = useState('');
+  const [accFetchedModels, setAccFetchedModels] = useState<string[]>([]);
+  const [accTestBusy, setAccTestBusy] = useState(false);
+  const [accTestMsg, setAccTestMsg] = useState<string | null>(null);
+  const [floorAccDraft, setFloorAccDraft] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [floorModelDraft, setFloorModelDraft] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
+  const [floorOverrideBusy, setFloorOverrideBusy] = useState<1 | 2 | null>(null);
+
+  useEffect(() => {
+    if (!ai?.floorOverrides) return;
+    setFloorAccDraft({
+      1: ai.floorOverrides['1']?.accountId || '',
+      2: ai.floorOverrides['2']?.accountId || '',
+    });
+    setFloorModelDraft({
+      1: ai.floorOverrides['1']?.model || '',
+      2: ai.floorOverrides['2']?.model || '',
+    });
+  }, [ai?.floorOverrides?.['1']?.accountId, ai?.floorOverrides?.['1']?.model, ai?.floorOverrides?.['2']?.accountId, ai?.floorOverrides?.['2']?.model]);
   const [amoraTokenDrafts, setAmoraTokenDrafts] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [amoraTokenBusyFloor, setAmoraTokenBusyFloor] = useState<1 | 2 | null>(null);
   const [rustrakProjectsDraft, setRustrakProjectsDraft] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
@@ -850,26 +917,59 @@ export default function AiSettingCard({
                   label: accLabel.trim(),
                   kind: accKind,
                   email: accKind === 'antigravity_oauth' ? accEmail.trim() : undefined,
-                  customBin: accKind === 'custom_cli' ? accCustomBin.trim() : undefined,
-                  apiKey: accKind === 'custom_cli' && accApiKey.trim() ? accApiKey.trim() : undefined,
+                  customBin: accKind === 'custom_cli' || accKind === 'claude_cli' ? (accCustomBin.trim() || (accKind === 'claude_cli' ? 'claude' : undefined)) : undefined,
+                  baseUrl: accKind === 'openai_compat' || accKind === 'anthropic_api' || accKind === 'claude_cli' ? (accBaseUrl.trim() || undefined) : undefined,
+                  presetKey: accPresetKey || undefined,
+                  apiKey: accKind !== 'antigravity_oauth' && accApiKey.trim() ? accApiKey.trim() : undefined,
                   preferredModel: accPrefModel.trim() || undefined,
+                  cachedModels: accFetchedModels.length ? accFetchedModels : undefined,
                 });
                 setAccLabel('');
                 setAccEmail('');
                 setAccCustomBin('');
+                setAccBaseUrl('');
+                setAccPresetKey('');
                 setAccApiKey('');
                 setAccPrefModel('');
+                setAccFetchedModels([]);
+                setAccTestMsg(null);
                 setPoolFormOpen(false);
               }}
             >
+              {(ai?.providerPresets?.length ?? 0) > 0 && (
+                <div className="ko-ai-presets">
+                  {ai!.providerPresets!.map((pr) => (
+                    <button
+                      key={pr.key}
+                      type="button"
+                      className={accPresetKey === pr.key ? 'is-on' : undefined}
+                      title={pr.hint}
+                      onClick={() => {
+                        setAccPresetKey(pr.key);
+                        setAccLabel(pr.label);
+                        setAccKind(pr.kind);
+                        setAccBaseUrl(pr.baseUrl || '');
+                        setAccCustomBin(pr.customBin || '');
+                        setAccPrefModel(pr.defaultModel || '');
+                        setAccTestMsg(null);
+                      }}
+                    >
+                      {pr.label.split(' (')[0]}
+                    </button>
+                  ))}
+                </div>
+              )}
               <input
                 type="text"
-                placeholder="Label profil (mis. Akun Cadangan 2)"
+                placeholder="Label profil (mis. CipRouter Hermes / Claude Sonnet)"
                 value={accLabel}
                 onChange={(e) => setAccLabel(e.target.value)}
                 required
               />
-              <select value={accKind} onChange={(e) => setAccKind(e.target.value as 'antigravity_oauth' | 'custom_cli')}>
+              <select value={accKind} onChange={(e) => setAccKind(e.target.value as AiAccountKind)}>
+                <option value="openai_compat">OpenAI-Compatible / Hermes API (CipRouter · DeepSeek · OpenRouter)</option>
+                <option value="claude_cli">Claude Code CLI (claude — API Key / Proxy / OAuth)</option>
+                <option value="anthropic_api">Anthropic Claude API (HTTP Tool-Calling Langsung)</option>
                 <option value="antigravity_oauth">Akun OAuth Antigravity (Google)</option>
                 <option value="custom_cli">CLI Cadangan Custom (Wrapper / Biner Lain)</option>
               </select>
@@ -881,6 +981,45 @@ export default function AiSettingCard({
                   onChange={(e) => setAccEmail(e.target.value)}
                   required
                 />
+              ) : accKind === 'openai_compat' || accKind === 'anthropic_api' ? (
+                <>
+                  <input
+                    type="url"
+                    placeholder={accKind === 'anthropic_api' ? 'Base URL (default https://api.anthropic.com)' : 'Base URL (mis. https://ciprouter.com/v1)'}
+                    value={accBaseUrl}
+                    onChange={(e) => setAccBaseUrl(e.target.value)}
+                    required={accKind === 'openai_compat'}
+                  />
+                  <input
+                    type="password"
+                    placeholder="API Key (dienkripsi AES-256-GCM; kosongkan untuk Ollama lokal)"
+                    value={accApiKey}
+                    onChange={(e) => setAccApiKey(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                </>
+              ) : accKind === 'claude_cli' ? (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Command CLI (default: claude)"
+                    value={accCustomBin}
+                    onChange={(e) => setAccCustomBin(e.target.value)}
+                  />
+                  <input
+                    type="url"
+                    placeholder="ANTHROPIC_BASE_URL opsional (kosongkan untuk Anthropic resmi)"
+                    value={accBaseUrl}
+                    onChange={(e) => setAccBaseUrl(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    placeholder="ANTHROPIC_API_KEY / Token opsional (dienkripsi AES-256-GCM)"
+                    value={accApiKey}
+                    onChange={(e) => setAccApiKey(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                </>
               ) : (
                 <>
                   <input
@@ -900,13 +1039,46 @@ export default function AiSettingCard({
               )}
               <input
                 type="text"
-                placeholder="Model preferensi opsional (mis. claude-sonnet-5-5-medium)"
+                list="ko-acc-models-list"
+                placeholder="Model utama (mis. deepseek-v4.1-flash-1017-uncen / claude-sonnet-4-5)"
                 value={accPrefModel}
                 onChange={(e) => setAccPrefModel(e.target.value)}
               />
-              <button type="submit" className="ko-sim-primary" disabled={busy || !accLabel.trim()}>
-                <IconLabel icon="check" size={14}>Simpan Profil Cadangan</IconLabel>
-              </button>
+              <datalist id="ko-acc-models-list">
+                {accFetchedModels.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              {accTestMsg && <small className="ko-know-muted">{accTestMsg}</small>}
+              <div className="ko-ai-pool-btns">
+                {onTestAccount && accKind !== 'antigravity_oauth' && accKind !== 'custom_cli' && (
+                  <button
+                    type="button"
+                    disabled={busy || accTestBusy}
+                    onClick={async () => {
+                      setAccTestBusy(true);
+                      setAccTestMsg('Menguji koneksi & mengambil daftar model...');
+                      try {
+                        const r = await onTestAccount({ kind: accKind, baseUrl: accBaseUrl.trim(), customBin: accCustomBin.trim(), apiKey: accApiKey.trim() });
+                        if (r.ok) {
+                          setAccFetchedModels(r.models || []);
+                          if (!accPrefModel.trim() && r.models?.[0]) setAccPrefModel(r.models[0]);
+                          setAccTestMsg(`✅ ${r.message || 'Terhubung'}`);
+                        } else {
+                          setAccTestMsg(`⚠ ${r.error || 'Tes koneksi gagal'}`);
+                        }
+                      } finally {
+                        setAccTestBusy(false);
+                      }
+                    }}
+                  >
+                    <IconLabel icon={accTestBusy ? 'loader' : 'plug'} size={13}>Tes &amp; Ambil Model</IconLabel>
+                  </button>
+                )}
+                <button type="submit" className="ko-sim-primary" disabled={busy || !accLabel.trim()}>
+                  <IconLabel icon="check" size={14}>Simpan Profil</IconLabel>
+                </button>
+              </div>
             </form>
           )}
 
@@ -927,7 +1099,16 @@ export default function AiSettingCard({
                       <div>
                         <b>{item.label}</b>
                         <small>
-                          {item.kind === 'custom_cli' ? `CLI · ${item.customBin}` : `OAuth · ${item.email || '-'}`}
+                          {item.kind === 'openai_compat'
+                            ? `OpenAI-Compat · ${item.baseUrl || '-'}`
+                            : item.kind === 'anthropic_api'
+                              ? `Anthropic API · ${item.baseUrl || 'api.anthropic.com'}`
+                              : item.kind === 'claude_cli'
+                                ? `Claude CLI · ${item.customBin || 'claude'}${item.baseUrl ? ` (${item.baseUrl})` : ''}`
+                                : item.kind === 'custom_cli'
+                                  ? `CLI · ${item.customBin}`
+                                  : `OAuth · ${item.email || '-'}`}
+                          {item.preferredModel ? ` · ${item.preferredModel}` : ''}
                           {item.secretMask ? ` · Key ${item.secretMask}` : ''}
                         </small>
                       </div>
@@ -963,6 +1144,16 @@ export default function AiSettingCard({
                           )}
                         </button>
                       )}
+                      {onTestAccount && item.kind !== 'antigravity_oauth' && item.kind !== 'custom_cli' && (
+                        <button
+                          type="button"
+                          disabled={busy || accTestBusy}
+                          onClick={() => onTestAccount({ id: item.id })}
+                          title="Tes koneksi & refresh daftar model"
+                        >
+                          <IconLabel icon="plug" size={12}>Tes</IconLabel>
+                        </button>
+                      )}
                       {onDeleteAccount && accounts.length > 1 && (
                         <button
                           type="button"
@@ -988,6 +1179,88 @@ export default function AiSettingCard({
                 );
               })}
             </ul>
+          )}
+
+          {onSaveFloorOverride && (
+            <div className="ko-ai-floor-box">
+              <div className="ko-ai-floor-head">
+                <b>Engine AI per Lantai (Lt. 1 Inventori vs Lt. 2 Akuntansi)</b>
+                <small>Lantai 1 &amp; Lantai 2 bisa memakai engine berbeda (Antigravity / Claude / OpenAI-Compatible CipRouter)</small>
+              </div>
+              <div className="ko-ai-floor-grid">
+                {([1, 2] as const).map((fl) => {
+                  const flKey = String(fl) as '1' | '2';
+                  const flAuth = floorAccess?.floors?.[flKey];
+                  const flLocked = Boolean(workerOnline && flAuth?.required && !flAuth.unlocked);
+                  const readInfo = ai?.floorReadiness?.[flKey];
+                  const chosenAcc = accounts.find((a) => a.id === floorAccDraft[fl]);
+                  const modelSuggestions = chosenAcc?.cachedModels?.length
+                    ? chosenAcc.cachedModels
+                    : chosenAcc?.preferredModel
+                      ? [chosenAcc.preferredModel]
+                      : models.map((m) => m.id);
+                  return (
+                    <div key={fl} className="ko-ai-floor-row">
+                      <div className="ko-ai-floor-top">
+                        <b>{fl === 1 ? 'Lantai 1 · Inventori' : 'Lantai 2 · Akuntansi'}</b>
+                        <span className={`ko-sim-badge ${readInfo?.ready ? 'ok' : 'warn'}`}>
+                          {readInfo?.ready ? `Siap · ${readInfo.label}` : 'Perlu Login / Pilih Engine'}
+                        </span>
+                      </div>
+                      <div className="ko-ai-floor-ctrl">
+                        <select
+                          value={floorAccDraft[fl]}
+                          disabled={!workerOnline || flLocked || floorOverrideBusy === fl}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setFloorAccDraft((prev) => ({ ...prev, [fl]: nextId }));
+                            const hit = accounts.find((a) => a.id === nextId);
+                            if (hit?.preferredModel) {
+                              setFloorModelDraft((prev) => ({ ...prev, [fl]: hit.preferredModel || '' }));
+                            }
+                          }}
+                        >
+                          <option value="">Default Global (Antigravity / Pool Aktif)</option>
+                          {accounts.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {`${a.label} (${a.kind === 'openai_compat' ? 'OpenAI-Compat' : a.kind === 'claude_cli' ? 'Claude CLI' : a.kind === 'anthropic_api' ? 'Anthropic API' : a.kind === 'custom_cli' ? 'CLI' : 'Antigravity'})`}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          list={`ko-floor-models-${fl}`}
+                          value={floorModelDraft[fl]}
+                          disabled={!workerOnline || flLocked || floorOverrideBusy === fl}
+                          placeholder={flLocked ? `Buka Key Lt.${fl} dulu` : 'Model opsional (default profil)'}
+                          onChange={(e) => setFloorModelDraft((prev) => ({ ...prev, [fl]: e.target.value }))}
+                        />
+                        <datalist id={`ko-floor-models-${fl}`}>
+                          {modelSuggestions.slice(0, 60).map((m) => (
+                            <option key={m} value={m} />
+                          ))}
+                        </datalist>
+                        <button
+                          type="button"
+                          className="ko-sim-primary"
+                          disabled={!workerOnline || flLocked || floorOverrideBusy === fl}
+                          onClick={async () => {
+                            setFloorOverrideBusy(fl);
+                            try {
+                              await onSaveFloorOverride(fl, { accountId: floorAccDraft[fl], model: floorModelDraft[fl].trim() });
+                            } finally {
+                              setFloorOverrideBusy(null);
+                            }
+                          }}
+                        >
+                          {floorOverrideBusy === fl ? <AppIcon name="loader" size={13} /> : `Terapkan Lt.${fl}`}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
       )}

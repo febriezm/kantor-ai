@@ -7,6 +7,70 @@ export const DEFAULT_AUTO_SWAP = {
   allowCrossGroupModelSwap: true,
 };
 
+export const VALID_ACCOUNT_KINDS = new Set([
+  'antigravity_oauth',
+  'claude_cli',
+  'openai_compat',
+  'anthropic_api',
+  'custom_cli',
+]);
+
+export function isNonOAuthAccountKind(kind) {
+  return kind === 'claude_cli' || kind === 'openai_compat' || kind === 'anthropic_api' || kind === 'custom_cli';
+}
+
+export const AI_PROVIDER_PRESETS = [
+  {
+    key: 'ciprouter',
+    label: 'CipRouter (Hermes VPS)',
+    kind: 'openai_compat',
+    baseUrl: 'https://ciprouter.com/v1',
+    defaultModel: 'deepseek-v4.1-flash-1017-uncen',
+    hint: 'Router Hermes VPS (OpenAI-Compatible · DeepSeek / multi-model)',
+  },
+  {
+    key: 'claude_cli',
+    label: 'Claude Code CLI (claude)',
+    kind: 'claude_cli',
+    baseUrl: '',
+    customBin: 'claude',
+    defaultModel: 'claude-sonnet-4-5',
+    hint: 'CLI resmi Claude Code — mendukung ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, atau login Claude',
+  },
+  {
+    key: 'anthropic_api',
+    label: 'Anthropic Claude API (HTTP Tool-Calling)',
+    kind: 'anthropic_api',
+    baseUrl: 'https://api.anthropic.com',
+    defaultModel: 'claude-sonnet-4-5',
+    hint: 'Panggilan langsung Messages API + coding tools native (tanpa install CLI)',
+  },
+  {
+    key: 'deepseek',
+    label: 'DeepSeek Official API',
+    kind: 'openai_compat',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    hint: 'API resmi DeepSeek (deepseek-chat / deepseek-reasoner)',
+  },
+  {
+    key: 'openrouter',
+    label: 'OpenRouter (Claude / GPT / DeepSeek)',
+    kind: 'openai_compat',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'anthropic/claude-sonnet-4.5',
+    hint: '1 API Key untuk ratusan model Claude, DeepSeek, & OpenAI',
+  },
+  {
+    key: 'ollama',
+    label: 'Ollama / Lokal OpenAI-Compatible',
+    kind: 'openai_compat',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5-coder:14b',
+    hint: 'Server LLM lokal (API key boleh dikosongkan)',
+  },
+];
+
 /** Tentukan grup kuota Antigravity berdasarkan ID model (`gemini` vs `claude`). */
 export function getModelQuotaGroup(modelId) {
   const raw = String(modelId || '').toLowerCase();
@@ -104,7 +168,7 @@ export function normalizeAutoSwapConfig(raw) {
 
 export function normalizeAccountRecord(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
-  const kind = r.kind === 'custom_cli' ? 'custom_cli' : 'antigravity_oauth';
+  const kind = VALID_ACCOUNT_KINDS.has(r.kind) ? r.kind : 'antigravity_oauth';
   const status =
     r.status === 'cooldown' || r.status === 'exhausted' || r.status === 'needs_login' ? r.status : 'ready';
   const id = slugifyAccountId(r.id || r.email || r.label);
@@ -122,7 +186,17 @@ export function normalizeAccountRecord(raw) {
     kind,
     email: r.email ? String(r.email).trim() : null,
     preferredModel: typeof r.preferredModel === 'string' ? r.preferredModel.trim() : '',
-    customBin: typeof r.customBin === 'string' ? r.customBin.trim() : '',
+    customBin:
+      typeof r.customBin === 'string' && r.customBin.trim()
+        ? r.customBin.trim()
+        : kind === 'claude_cli'
+          ? 'claude'
+          : '',
+    baseUrl: typeof r.baseUrl === 'string' ? r.baseUrl.trim().replace(/\/+$/, '') : '',
+    presetKey: typeof r.presetKey === 'string' ? r.presetKey.trim().slice(0, 40) : '',
+    cachedModels: Array.isArray(r.cachedModels)
+      ? r.cachedModels.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 100)
+      : [],
     priority: Number.isFinite(Number(r.priority)) ? Math.round(Number(r.priority)) : 100,
     enabled: r.enabled !== false,
     status,
@@ -237,13 +311,57 @@ export function selectBestExecutionCandidate({
   profile = 'full',
   failedAttempts = [],
   readSecret = () => '',
+  floorOverride = null,
   nowMs = Date.now(),
 }) {
   const swapCfg = normalizeAutoSwapConfig(autoSwap);
   const failedSet = new Set(Array.isArray(failedAttempts) ? failedAttempts : []);
   const { accounts: healthyAccounts } = recoverExpiredCooldowns(accounts, nowMs);
-  const reqGroup = getModelQuotaGroup(requestedModel);
+  const overrideModel = typeof floorOverride?.model === 'string' ? floorOverride.model.trim() : '';
+  const overrideAccountId = typeof floorOverride?.accountId === 'string' ? floorOverride.accountId.trim() : '';
+  const effectiveRequestedModel = overrideModel || requestedModel;
+  const reqGroup = getModelQuotaGroup(effectiveRequestedModel);
   const altGroup = reqGroup === 'gemini' ? 'claude' : 'gemini';
+
+  const isNonOAuthReady = (acc) => {
+    if (!acc || !acc.enabled || !isNonOAuthAccountKind(acc.kind)) return false;
+    if (acc.status === 'cooldown' && acc.cooldownUntil && new Date(acc.cooldownUntil).getTime() > nowMs) return false;
+    if (acc.kind === 'custom_cli' && !acc.customBin) return false;
+    if (acc.kind === 'openai_compat' && !acc.baseUrl) return false;
+    const grp = acc.preferredModel ? getModelQuotaGroup(acc.preferredModel) : reqGroup;
+    if (failedSet.has(`${acc.id}:${grp}`) || failedSet.has(`${acc.id}:*`)) return false;
+    return true;
+  };
+
+  const toNonOAuthTarget = (acc, swappedReason = null) => {
+    const model = overrideModel || acc.preferredModel || effectiveRequestedModel || (acc.kind === 'claude_cli' || acc.kind === 'anthropic_api' ? 'claude-sonnet-4-5' : '');
+    return {
+      kind: acc.kind,
+      accountId: acc.id,
+      accountLabel: acc.label,
+      email: acc.email,
+      model,
+      group: getModelQuotaGroup(model),
+      customBin: acc.customBin || (acc.kind === 'claude_cli' ? 'claude' : ''),
+      baseUrl: acc.baseUrl || (acc.kind === 'anthropic_api' ? 'https://api.anthropic.com' : ''),
+      apiFormat: acc.kind === 'anthropic_api' ? 'anthropic' : 'openai',
+      apiKey: acc.hasSecret ? readSecret(acc.id) : '',
+      swappedReason,
+    };
+  };
+
+  // 0. Prioritas Per-Lantai Override (jika lantai memilih profil non-OAuth spt Claude CLI / CipRouter / DeepSeek / Anthropic API)
+  if (overrideAccountId) {
+    const ovAcc = healthyAccounts.find((a) => a.id === overrideAccountId);
+    if (ovAcc && isNonOAuthAccountKind(ovAcc.kind) && isNonOAuthReady(ovAcc)) {
+      return { ok: true, target: toNonOAuthTarget(ovAcc, null) };
+    }
+  } else if (activeAccountId) {
+    const actNonOAuth = healthyAccounts.find((a) => a.id === activeAccountId && isNonOAuthAccountKind(a.kind));
+    if (actNonOAuth && isNonOAuthReady(actNonOAuth)) {
+      return { ok: true, target: toNonOAuthTarget(actNonOAuth, null) };
+    }
+  }
 
   const activeOAuth =
     healthyAccounts.find((a) => a.id === activeAccountId && a.kind === 'antigravity_oauth') ||
@@ -288,9 +406,10 @@ export function selectBestExecutionCandidate({
         accountId: primaryId,
         accountLabel: activeOAuth?.label || cachedAccount?.email || 'Akun Antigravity',
         email: cachedAccount?.email || activeOAuth?.email || null,
-        model: requestedModel,
+        model: effectiveRequestedModel,
         group: reqGroup,
         customBin: '',
+        baseUrl: '',
         swappedReason: null,
       },
     };
@@ -317,29 +436,16 @@ export function selectBestExecutionCandidate({
     }
   }
 
-  // 3. Auto-Swap Lapis 2: Profil cadangan CLI independen dalam pool (priority tertinggi)
+  // 3. Auto-Swap Lapis 2: Profil cadangan independen (Claude CLI / OpenAI-Compat / Anthropic API / Custom CLI)
   if (swapCfg.enabled) {
     const backups = healthyAccounts
-      .filter((a) => a.enabled && a.id !== activeOAuth?.id && a.kind === 'custom_cli' && a.customBin)
+      .filter((a) => a.id !== activeOAuth?.id && isNonOAuthReady(a))
       .sort((a, b) => b.priority - a.priority);
 
     for (const bk of backups) {
-      if (bk.status === 'cooldown' && bk.cooldownUntil && new Date(bk.cooldownUntil).getTime() > nowMs) continue;
-      const grp = bk.preferredModel ? getModelQuotaGroup(bk.preferredModel) : reqGroup;
-      if (failedSet.has(`${bk.id}:${grp}`) || failedSet.has(`${bk.id}:*`)) continue;
       return {
         ok: true,
-        target: {
-          kind: bk.kind,
-          accountId: bk.id,
-          accountLabel: bk.label,
-          email: bk.email,
-          model: bk.preferredModel || requestedModel,
-          group: grp,
-          customBin: bk.customBin,
-          apiKey: bk.hasSecret ? readSecret(bk.id) : '',
-          swappedReason: `Auto-Swap ke profil cadangan "${bk.label}" (${primaryCheck.reason})`,
-        },
+        target: toNonOAuthTarget(bk, `Auto-Swap ke profil cadangan "${bk.label}" (${primaryCheck.reason})`),
       };
     }
   }

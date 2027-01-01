@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
+  AI_PROVIDER_PRESETS,
   DEFAULT_AUTO_SWAP,
   decryptAccountSecret,
   encryptAccountSecret,
   findGroupResetAt,
   getModelQuotaGroup,
+  isNonOAuthAccountKind,
   maskSecretValue,
   normalizeAccountRecord,
   normalizeAutoSwapConfig,
@@ -16,6 +18,7 @@ import {
   selectBestExecutionCandidate,
   slugifyAccountId,
 } from './accounts.mjs';
+import { fetchProviderModels, normalizeProviderBaseUrl } from './openai-agent.mjs';
 import { resolveMasterKey } from './security.mjs';
 import { getClockPartsInZone } from '../src/workflow.ts';
 
@@ -183,6 +186,11 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     const accounts = Array.isArray(parsed.accounts) ? parsed.accounts.map(normalizeAccountRecord) : [];
     const encryptedSecrets =
       parsed.encryptedSecrets && typeof parsed.encryptedSecrets === 'object' ? { ...parsed.encryptedSecrets } : {};
+    const rawFo = parsed.floorOverrides && typeof parsed.floorOverrides === 'object' ? parsed.floorOverrides : {};
+    const normFo = (k) => ({
+      accountId: typeof rawFo[k]?.accountId === 'string' ? rawFo[k].accountId.trim() : '',
+      model: typeof rawFo[k]?.model === 'string' ? rawFo[k].model.trim() : '',
+    });
 
     return {
       model: typeof parsed.model === 'string' ? parsed.model : '',
@@ -192,6 +200,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       autoSwap: normalizeAutoSwapConfig(parsed.autoSwap),
       activeAccountId: typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : accounts[0]?.id || null,
       accounts,
+      floorOverrides: { '1': normFo('1'), '2': normFo('2') },
       encryptedSecrets,
       dailyByDate,
       tasksByDate,
@@ -208,6 +217,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       autoSwap: { ...DEFAULT_AUTO_SWAP },
       activeAccountId: null,
       accounts: [],
+      floorOverrides: { '1': { accountId: '', model: '' }, '2': { accountId: '', model: '' } },
       encryptedSecrets: {},
       dailyByDate: { [today]: emptyDaily(today) },
       tasksByDate: { [today]: {} },
@@ -295,6 +305,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
         autoSwap: data.autoSwap || DEFAULT_AUTO_SWAP,
         activeAccountId: data.activeAccountId || null,
         accounts: Array.isArray(data.accounts) ? data.accounts : [],
+        floorOverrides: data.floorOverrides || { '1': { accountId: '', model: '' }, '2': { accountId: '', model: '' } },
         encryptedSecrets: data.encryptedSecrets || {},
         daily: data.dailyByDate[today] || emptyDaily(today),
         byTask: legacyByTask,
@@ -348,6 +359,37 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       account: { ...cachedAccount },
       accounts: (data.accounts || []).map((a) => ({ ...a })),
       activeAccountId: data.activeAccountId || null,
+      floorOverrides: {
+        '1': { accountId: data.floorOverrides?.['1']?.accountId || '', model: data.floorOverrides?.['1']?.model || '' },
+        '2': { accountId: data.floorOverrides?.['2']?.accountId || '', model: data.floorOverrides?.['2']?.model || '' },
+      },
+      floorReadiness: (() => {
+        const out = {};
+        const accs = data.accounts || [];
+        for (const fl of ['1', '2']) {
+          const ov = data.floorOverrides?.[fl];
+          const chosen = (ov?.accountId ? accs.find((a) => a.id === ov.accountId) : null) || accs.find((a) => a.id === data.activeAccountId);
+          if (chosen && isNonOAuthAccountKind(chosen.kind) && chosen.enabled) {
+            out[fl] = {
+              ready: true,
+              kind: chosen.kind,
+              accountId: chosen.id,
+              label: chosen.label,
+              model: ov?.model || chosen.preferredModel || data.model || '',
+            };
+          } else {
+            out[fl] = {
+              ready: Boolean(cachedAccount.signedIn && !loginSession.active),
+              kind: 'antigravity_oauth',
+              accountId: chosen?.id || data.activeAccountId || null,
+              label: chosen?.label || cachedAccount.email || 'Antigravity (agy)',
+              model: ov?.model || data.model || '',
+            };
+          }
+        }
+        return out;
+      })(),
+      providerPresets: AI_PROVIDER_PRESETS,
       autoSwap: { ...(data.autoSwap || DEFAULT_AUTO_SWAP) },
       loginSession: { ...loginSession },
       quota: cachedQuota,
@@ -844,6 +886,12 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     if (record.kind === 'custom_cli' && !record.customBin) {
       return { ok: false, error: 'Path/perintah CLI custom wajib diisi untuk profil CLI cadangan.', ai: get() };
     }
+    if (record.kind === 'openai_compat' && !record.baseUrl) {
+      return { ok: false, error: 'Base URL (mis. https://ciprouter.com/v1) wajib diisi untuk profil OpenAI-Compatible.', ai: get() };
+    }
+    if (record.kind === 'anthropic_api' && !record.baseUrl) {
+      record.baseUrl = 'https://api.anthropic.com';
+    }
     if (record.kind === 'antigravity_oauth' && !record.email) {
       return { ok: false, error: 'Alamat email Google wajib diisi untuk profil Akun OAuth Antigravity.', ai: get() };
     }
@@ -873,6 +921,51 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
   const updateAutoSwap = (patch = {}) => {
     const merged = normalizeAutoSwapConfig({ ...(data.autoSwap || DEFAULT_AUTO_SWAP), ...patch });
     return save({ ...data, autoSwap: merged });
+  };
+
+  const setFloorOverride = (floor, patch = {}) => {
+    const key = String(floor) === '2' || String(floor).toLowerCase() === 'akuntansi' ? '2' : '1';
+    const accountId = typeof patch.accountId === 'string' ? patch.accountId.trim() : '';
+    const model = typeof patch.model === 'string' ? patch.model.trim() : '';
+    const nextFo = {
+      '1': data.floorOverrides?.['1'] || { accountId: '', model: '' },
+      '2': data.floorOverrides?.['2'] || { accountId: '', model: '' },
+      [key]: { accountId, model },
+    };
+    const nextAi = save({ ...data, floorOverrides: nextFo });
+    db?.logSecurityEvent?.('ai-accounts', 'floor_override', `Lt.${key} -> ${accountId || 'global'} (${model || 'default'})`);
+    return { ok: true, floor: Number(key), ai: nextAi };
+  };
+
+  const testAccountConnection = async (payload = {}) => {
+    const existing = payload.id ? (data.accounts || []).find((a) => a.id === slugifyAccountId(payload.id)) : null;
+    const kind = payload.kind || existing?.kind || 'openai_compat';
+    if (kind === 'claude_cli') {
+      const bin = String(payload.customBin || existing?.customBin || 'claude').trim() || 'claude';
+      try {
+        const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 8000, windowsHide: true });
+        const ver = String(stdout || '').trim() || 'Claude Code CLI aktif';
+        const models = ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5'];
+        if (existing) {
+          const updated = (data.accounts || []).map((a) => (a.id === existing.id ? { ...a, cachedModels: models, status: 'ready', lastError: null } : a));
+          save({ ...data, accounts: updated });
+        }
+        return { ok: true, kind, models, message: `CLI aktif: ${ver}`, ai: get() };
+      } catch (err) {
+        return { ok: false, kind, models: [], error: err instanceof Error ? err.message : `CLI '${bin}' tidak ditemukan`, ai: get() };
+      }
+    }
+    const apiFormat = kind === 'anthropic_api' ? 'anthropic' : 'openai';
+    const baseUrl = normalizeProviderBaseUrl(payload.baseUrl || existing?.baseUrl || '', apiFormat);
+    const apiKey = String(payload.apiKey || '').trim() || (existing?.hasSecret ? readAccountSecret(existing.id) : '');
+    const res = await fetchProviderModels({ apiFormat, baseUrl, apiKey });
+    if (res.ok && existing && res.models.length > 0) {
+      const updated = (data.accounts || []).map((a) =>
+        a.id === existing.id ? { ...a, cachedModels: res.models, status: 'ready', lastError: null } : a,
+      );
+      save({ ...data, accounts: updated });
+    }
+    return { ...res, kind, baseUrl, ai: get() };
   };
 
   const activateAccount = async (id, optsActivate = {}) => {
@@ -940,10 +1033,12 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     save({ ...data, accounts: nextAccounts });
   };
 
-  const selectExecutionCandidate = ({ requestedModel = '', profile = 'full', failedAttempts = [], cachedAccountOverride = null, cachedQuotaOverride = null } = {}) => {
+  const selectExecutionCandidate = ({ requestedModel = '', profile = 'full', failedAttempts = [], floor = null, cachedAccountOverride = null, cachedQuotaOverride = null } = {}) => {
     const curAi = get();
     const pool = cachedModels.length > 0 ? cachedModels : DEFAULT_AGY_MODELS;
     const effModel = requestedModel || resolveModelForProfile(profile);
+    const flKey = floor === 2 || String(floor) === '2' || String(floor).toLowerCase() === 'akuntansi' ? '2' : floor === 1 || String(floor) === '1' || String(floor).toLowerCase() === 'inventori' ? '1' : null;
+    const floorOverride = flKey ? data.floorOverrides?.[flKey] || null : null;
     return selectBestExecutionCandidate({
       accounts: curAi.accounts || [],
       activeAccountId: curAi.activeAccountId,
@@ -955,6 +1050,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       profile,
       failedAttempts,
       readSecret: readAccountSecret,
+      floorOverride,
     });
   };
 
@@ -973,6 +1069,8 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     upsertAccount,
     deleteAccount,
     activateAccount,
+    setFloorOverride,
+    testAccountConnection,
     updateAutoSwap,
     selectExecutionCandidate,
     markExecutionLimit,

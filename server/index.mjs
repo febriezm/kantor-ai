@@ -727,6 +727,20 @@ export function createApiHandler(opts = {}) {
         return json(res, out.ok ? 200 : 400, { ...out, models });
       }
 
+      if (req.method === 'POST' && p === '/api/ai/accounts/test') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = await (aiStore.testAccountConnection?.(body) ?? Promise.resolve({ ok: false, error: 'Tes provider belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/floor-override') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const out = aiStore.setFloorOverride?.(floorNum, { accountId: body.accountId || '', model: body.model || '' }) ?? { ok: false, error: 'Override lantai belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
       if (req.method === 'POST' && p === '/api/ai/accounts/auto-swap') {
         const body = await readBody(req);
         const ai = aiStore.updateAutoSwap?.(body) ?? aiStore.get();
@@ -1085,18 +1099,21 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/execute') {
         const body = await readBody(req);
+        const curState = store.get();
+        const targetId = String(body.ticketId || curState.activeTicketId || '');
+        const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
+        const targetFloorKey = ticket ? String(floorOfApp(ticket.appKey)) : '1';
         const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
-        if (!acct?.signedIn || aiStore.get().loginSession?.active) {
+        const aiSnap = aiStore.get();
+        const floorReady = Boolean(aiSnap?.floorReadiness?.[targetFloorKey]?.ready);
+        if (!floorReady && (!acct?.signedIn || aiSnap?.loginSession?.active)) {
           return json(res, 400, {
             ok: false,
-            error: 'Akun Antigravity belum login atau sedang ganti akun. Login terlebih dahulu di Setting AI.',
+            error: 'Engine AI belum siap (login Antigravity atau pilih profil Claude / OpenAI-Compatible di Setting AI).',
             execution: executor.getStatus(),
             state: store.get(),
           });
         }
-        const curState = store.get();
-        const targetId = String(body.ticketId || curState.activeTicketId || '');
-        const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
         if (ticket) {
           const fc = checkFloorAccess(req, res, auth, floorOfApp(ticket.appKey));
           if (!fc.ok) return;

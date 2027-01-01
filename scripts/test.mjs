@@ -3869,4 +3869,56 @@ await (async () => { // Rustrak Observability test
   assert.equal(delOut.deleted, true, 'Tiket Rustrak harus bisa dihapus/diabaikan secara lokal');
   n++;
 })();
+await (async () => { // Multi-Engine AI (Claude CLI, OpenAI-Compat / CipRouter, & Per-Floor Override) test
+  const A = await import(pathToFileURL(path.join(root, 'server/accounts.mjs')).href);
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+  const OA = await import(pathToFileURL(path.join(root, 'server/openai-agent.mjs')).href);
+  const fsMod = await import('node:fs');
+
+  // 1. Per-floor override: Lt.2 memilih OpenAI-Compat CipRouter walau agy belum login; Lt.1 tetap Antigravity
+  const pool = [
+    A.normalizeAccountRecord({ id: 'agy-1', label: 'Google Febri', kind: 'antigravity_oauth', email: 'febri@pdam.test' }),
+    A.normalizeAccountRecord({ id: 'ciprouter', label: 'CipRouter (Hermes VPS)', kind: 'openai_compat', baseUrl: 'https://ciprouter.com/v1', preferredModel: 'deepseek-v4.1-flash-1017-uncen', hasSecret: true }),
+    A.normalizeAccountRecord({ id: 'claude-1', label: 'Claude Code CLI', kind: 'claude_cli', preferredModel: 'claude-sonnet-4-5', hasSecret: true }),
+  ];
+  const selLt2 = A.selectBestExecutionCandidate({
+    accounts: pool,
+    activeAccountId: 'agy-1',
+    cachedAccount: { signedIn: false },
+    floorOverride: { accountId: 'ciprouter', model: '' },
+    readSecret: (id) => (id === 'ciprouter' ? 'sk-cip-test' : ''),
+  });
+  assert.equal(selLt2.ok, true);
+  assert.equal(selLt2.target.kind, 'openai_compat');
+  assert.equal(selLt2.target.baseUrl, 'https://ciprouter.com/v1');
+  assert.equal(selLt2.target.model, 'deepseek-v4.1-flash-1017-uncen');
+  assert.equal(selLt2.target.apiKey, 'sk-cip-test');
+
+  // 2. Claude Code CLI spawn args
+  const claudeCfg = E.buildClaudeSpawnConfig({ prompt: 'Fix bug #1', app: W.findApp('akuntansi'), model: 'claude-sonnet-4-5' });
+  assert.ok(claudeCfg.args.includes('-p'));
+  assert.ok(claudeCfg.args.includes('stream-json'));
+  assert.ok(claudeCfg.args.includes('--dangerously-skip-permissions'));
+  assert.ok(claudeCfg.args.includes('claude-sonnet-4-5'));
+
+  // 3. Sandboxed coding tools (read_file, edit_file, path-jail, .env guard, git push guard)
+  const tmpWs = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-oa-'));
+  try {
+    fsMod.writeFileSync(path.join(tmpWs, 'demo.php'), '<?php\necho "halo";\n');
+    fsMod.writeFileSync(path.join(tmpWs, '.env'), 'SECRET=123\n');
+    const rOk = await OA.executeAgentTool('read_file', { path: 'demo.php' }, { cwd: tmpWs });
+    assert.equal(rOk.ok, true);
+    assert.ok(rOk.content.includes('echo "halo"'));
+    const rEnv = await OA.executeAgentTool('read_file', { path: '.env' }, { cwd: tmpWs });
+    assert.equal(rEnv.ok, false, '.env wajib diblokir');
+    const eOk = await OA.executeAgentTool('edit_file', { path: 'demo.php', old_string: 'echo "halo";', new_string: 'echo "fixed";' }, { cwd: tmpWs });
+    assert.equal(eOk.ok, true);
+    assert.ok(fsMod.readFileSync(path.join(tmpWs, 'demo.php'), 'utf8').includes('echo "fixed";'));
+    const badCmd = await OA.executeAgentTool('run_shell', { command: 'git push origin main' }, { cwd: tmpWs });
+    assert.equal(badCmd.ok, false, 'git push wajib diblokir guardrail');
+  } finally {
+    fsMod.rmSync(tmpWs, { recursive: true, force: true });
+  }
+  n++;
+})();
 console.log(`${n} tes lulus`);

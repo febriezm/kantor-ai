@@ -9563,3 +9563,89 @@ a.ko-sim-att-pill:hover {
   border: 1px solid rgba(15, 23, 42, 0.18);
   font-size: 12px;
 }
+
+
+/* === Multi-Engine AI (Claude CLI & OpenAI-Compatible / Hermes) === */
+.ko-ai-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ko-ai-presets button {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: rgba(255, 255, 255, 0.85);
+  color: #1e293b;
+  cursor: pointer;
+}
+.ko-ai-presets button.is-on,
+.ko-ai-presets button:hover {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  color: #1d4ed8;
+}
+.ko-ai-floor-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ko-ai-floor-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ko-ai-floor-head b {
+  font-size: 12.5px;
+}
+.ko-ai-floor-head small {
+  font-size: 11px;
+  color: #64748b;
+}
+.ko-ai-floor-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ko-ai-floor-row {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.03);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ko-ai-floor-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.ko-ai-floor-ctrl {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.ko-ai-floor-ctrl select,
+.ko-ai-floor-ctrl input {
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  font-size: 12px;
+  background: #ffffff;
+}
+.ko-kanban-reporter-pill {
+  background: rgba(239, 68, 68, 0.1) !important;
+  color: #b91c1c !important;
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  font-weight: 600;
+}

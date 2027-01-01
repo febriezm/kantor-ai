@@ -16,6 +16,7 @@ import {
   resolveTicketWorkDir,
 } from './repo-tools.mjs';
 import { createSkillsStore } from './skills.mjs';
+import { runApiCodingAgent } from './openai-agent.mjs';
 import { redactSecrets } from './security.mjs';
 import {
   buildCleanCliEnv,
@@ -277,6 +278,15 @@ export function classifyExecutionProfile(ticket, executionSpeed = 'auto') {
   return 'full';
 }
 
+/** Bangun argumen CLI `claude` (Claude Code headless stream-json). */
+export function buildClaudeSpawnConfig({ prompt, app, cwdOverride = '', model = '' }) {
+  const baseRepoPath = resolveAppRepoPath(app);
+  const cwd = cwdOverride && fs.existsSync(cwdOverride) ? cwdOverride : baseRepoPath && fs.existsSync(baseRepoPath) ? baseRepoPath : process.cwd();
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'];
+  if (model && String(model).trim()) args.push('--model', String(model).trim());
+  return { cwd, args };
+}
+
 /** Bangun argumen & working directory CLI `agy` agar ringan di mode cepat maupun akurat di mode standar. */
 export function buildAgySpawnConfig({ prompt, app, cwdOverride = '', profile = 'full', model = '', skillsDir = null }) {
   const baseRepoPath = resolveAppRepoPath(app);
@@ -514,6 +524,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
   const deduper = createOutputDeduper(opts.dedupWindowMs ?? readNonNegInt(process.env.CLI_OUTPUT_DEDUP_WINDOW_MS, 1500));
 
   let child = null;
+  let activeAbortController = null;
   let activeExecMeta = null;
   let usageCommittedForRun = false;
   let activeLogOps = null;
@@ -934,6 +945,14 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         /* abaikan */
       }
     }
+    if (activeAbortController) {
+      try {
+        activeAbortController.abort();
+      } catch {
+        /* abaikan */
+      }
+      activeAbortController = null;
+    }
     child = null;
     const prevId = status.runningTicketId;
     if (prevId) {
@@ -1032,6 +1051,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       requestedModel,
       profile: execProfile,
       failedAttempts,
+      floor: app.floor,
     });
     if (initialSel && !initialSel.ok && initialSel.needsOAuthSwitchAccount) {
       return {
@@ -1114,22 +1134,155 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
 
     const maxSwapAttempts = 2;
     const launchAttempt = (target, attemptIdx) => {
-      const attemptBin = (target?.customBin || '').trim() || agyBin;
+      const targetKind = target?.kind || 'antigravity_oauth';
+      const isApiAgent = targetKind === 'openai_compat' || targetKind === 'anthropic_api';
+      const isClaudeCli = targetKind === 'claude_cli';
+      const attemptBin = isClaudeCli ? ((target?.customBin || '').trim() || 'claude') : ((target?.customBin || '').trim() || agyBin);
       const attemptModel = target?.model ?? selectedModel;
-      const { cwd, args } = buildAgySpawnConfig({
-        prompt: cliPrompt,
-        app,
-        cwdOverride: workDir,
-        profile: execProfile,
-        model: attemptModel,
-        skillsDir: execProfile === 'full' && skillsStore.getSummary().activeCount > 0 ? skillsStore.skillsDir : null,
-      });
+      const { cwd, args } = isClaudeCli
+        ? buildClaudeSpawnConfig({ prompt: cliPrompt, app, cwdOverride: workDir, model: attemptModel })
+        : buildAgySpawnConfig({
+            prompt: cliPrompt,
+            app,
+            cwdOverride: workDir,
+            profile: execProfile,
+            model: attemptModel,
+            skillsDir: execProfile === 'full' && skillsStore.getSummary().activeCount > 0 ? skillsStore.skillsDir : null,
+          });
 
       runFinished = false;
       const childEnv = buildCleanCliEnv(
         internalToken ? { ...process.env, AURORA_INTERNAL_TOKEN: internalToken } : process.env,
       );
-      if (target?.apiKey) childEnv.GEMINI_API_KEY = target.apiKey;
+      if (isClaudeCli) {
+        if (target?.apiKey) {
+          childEnv.ANTHROPIC_API_KEY = target.apiKey;
+          if (target?.baseUrl) childEnv.ANTHROPIC_AUTH_TOKEN = target.apiKey;
+        }
+        if (target?.baseUrl) childEnv.ANTHROPIC_BASE_URL = target.baseUrl;
+      } else if (target?.apiKey) {
+        childEnv.GEMINI_API_KEY = target.apiKey;
+      }
+
+      if (isApiAgent) {
+        const abortCtrl = new AbortController();
+        activeAbortController = abortCtrl;
+        child = null;
+        activeExecMeta = {
+          ticketId: ticket.id,
+          title: ticket.title,
+          model: attemptModel || '',
+          accountId: target?.accountId || null,
+          commitMessage: runCommitMessage,
+          hasFocusedChecklist,
+        };
+        usageCommittedForRun = false;
+        status = { ...status, pid: null };
+        pushFeed('🤖', `Engine API (${target?.accountLabel || targetKind})`, `Menjalankan model ${attemptModel || '-'} via ${target?.baseUrl || 'API'}`, 'info');
+        const apiTimeout = (kind) => {
+          if (runFinished) return;
+          runFinished = true;
+          clearRunTimers();
+          try { abortCtrl.abort(); } catch { /* abaikan */ }
+          if (activeAbortController === abortCtrl) activeAbortController = null;
+          const limitSec = Math.max(1, Math.round((kind === 'idle' ? idleTimeoutMs : hardTimeoutMs) / 1000));
+          const reason = kind === 'idle' ? `tidak ada respon API selama ${limitSec} detik (idle timeout)` : `melebihi batas waktu ${limitSec} detik`;
+          appendRunLog(`[Aurora API Agent] RUN TIMEOUT (${reason})`);
+          pushFeed('⏱️', `Timeout Eksekusi ${ticket.id}`, reason, 'warn');
+          activeExecMeta = null;
+          deduper.clear(ticket.id);
+          closeActiveLog();
+          cleanupPromptFile(promptPath);
+          clearActiveRunMarker();
+          status = { ...status, status: 'error', runningTicketId: null, pid: null, finishedAt: Date.now(), liveUsage: null, currentAction: `⏱️ Eksekusi ${ticket.id} timeout`, lastMessage: `Eksekusi ${ticket.id} dihentikan karena ${reason}.` };
+        };
+        const touchApiIdle = () => {
+          if (runFinished || idleTimeoutMs <= 0) return;
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => apiTimeout('idle'), idleTimeoutMs);
+          idleTimer.unref?.();
+        };
+        touchApiIdle();
+        if (hardTimeoutMs > 0) {
+          clearTimeout(hardTimer);
+          hardTimer = setTimeout(() => apiTimeout('hard'), hardTimeoutMs);
+          hardTimer.unref?.();
+        }
+        runApiCodingAgent({
+          apiFormat: target?.apiFormat || (targetKind === 'anthropic_api' ? 'anthropic' : 'openai'),
+          baseUrl: target?.baseUrl || '',
+          apiKey: target?.apiKey || '',
+          model: attemptModel,
+          prompt: cliPrompt,
+          cwd,
+          env: childEnv,
+          signal: abortCtrl.signal,
+          onLog: (line) => { touchApiIdle(); appendRunLog(line); },
+          onEvent: (ev) => {
+            if (runFinished) return;
+            touchApiIdle();
+            if (ev.usage) status = { ...status, liveUsage: ev.usage };
+            if (ev.title) {
+              pushFeed(ev.icon || '🛠️', ev.title, ev.detail || '', ev.kind || 'tool');
+              status = { ...status, lastMessage: `${ev.icon || '🛠️'} ${ev.title}: ${ev.detail || ''}` };
+            }
+          },
+        })
+          .then((res) => {
+            if (runFinished) return;
+            runFinished = true;
+            clearRunTimers();
+            if (activeAbortController === abortCtrl) activeAbortController = null;
+            activeExecMeta = null;
+            refreshRepo(ticket.appKey, ticket.id).catch(() => undefined);
+            if (res?.usage && !usageCommittedForRun) {
+              usageCommittedForRun = true;
+              aiStore?.recordUsage({ ticketId: ticket.id, title: ticket.title, model: attemptModel || targetKind, usage: res.usage });
+            }
+            aiStore?.markExecutionSuccess?.(target?.accountId);
+            const curTicket = store?.get().tickets.find((t) => t.id === ticket.id);
+            const durSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+            const msg = curTicket?.stage === 'done'
+              ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${target?.accountLabel || targetKind} · ${attemptModel}).`
+              : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
+            appendRunLog(`✅ SELESAI (${durSec} dtk): ${msg}`);
+            status = { ...status, status: 'done', runningTicketId: null, pid: null, liveUsage: null, finishedAt: Date.now(), currentAction: `✅ ${msg}`, lastMessage: msg };
+            if (curTicket?.externalId && curTicket.source !== 'rustrak' && curTicket.stage === 'done') {
+              syncTicketProgressToAmora(process.env, curTicket, { db: opts.db, rootDir, appKey: curTicket.appKey }).catch(() => undefined);
+            }
+            deduper.clear(ticket.id);
+            closeActiveLog();
+            cleanupPromptFile(promptPath);
+            clearActiveRunMarker();
+          })
+          .catch((err) => {
+            if (runFinished) return;
+            runFinished = true;
+            clearRunTimers();
+            if (activeAbortController === abortCtrl) activeAbortController = null;
+            activeExecMeta = null;
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (isRateLimitError(errMsg) && attemptIdx < maxSwapAttempts && aiStore?.selectExecutionCandidate) {
+              const usedGroup = target?.group || 'gemini';
+              failedAttempts.push(`${target?.accountId}:${usedGroup}`);
+              aiStore.markExecutionLimit?.({ accountId: target?.accountId, group: usedGroup, reason: errMsg });
+              const nextSel = aiStore.selectExecutionCandidate({ requestedModel, profile: execProfile, failedAttempts, floor: app.floor });
+              if (nextSel?.ok && nextSel.target) {
+                pushFeed('🔄', `Auto-Swap Akun/Model (${ticket.id})`, nextSel.target.swappedReason || nextSel.target.accountLabel, 'info');
+                return launchAttempt(nextSel.target, attemptIdx + 1);
+              }
+            }
+            appendRunLog(`⚠ GAGAL API Agent: ${errMsg}`);
+            pushFeed('⚠', `Gagal Eksekusi (${ticket.id})`, errMsg.slice(0, 220), 'warn');
+            status = { ...status, status: 'error', runningTicketId: null, pid: null, liveUsage: null, finishedAt: Date.now(), currentAction: `⚠ Gagal mengeksekusi ${ticket.id}`, lastMessage: `Eksekusi ${ticket.id} gagal: ${errMsg.slice(0, 220)}` };
+            deduper.clear(ticket.id);
+            closeActiveLog();
+            cleanupPromptFile(promptPath);
+            clearActiveRunMarker();
+          });
+        return;
+      }
+
       const spawned = spawnFn(attemptBin, args, {
         cwd,
         env: childEnv,
@@ -1352,6 +1505,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
             requestedModel,
             profile: execProfile,
             failedAttempts,
+            floor: app.floor,
           });
           if (nextSel?.ok && nextSel.target) {
             const swapMsg = nextSel.target.swappedReason || `Beralih ke ${nextSel.target.accountLabel} · ${nextSel.target.model}`;

@@ -447,11 +447,11 @@ function AppContent() {
     }
   }, [p.lapse, p.rec, authSession.checked, authSession.authRequired, authSession.authenticated, workerOnline, setupScopeKey, setupDismissKey, setupSummary, aiOpen, toastCtx]);
 
-  const aiLockedNow = Boolean(
-    workerOnline && aiSettings && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
-  );
-
   const currentFloorNum = floorView === 2 ? 2 : 1;
+  const floorEngineReady = Boolean(aiSettings?.floorReadiness?.[String(currentFloorNum) as '1' | '2']?.ready);
+  const aiLockedNow = Boolean(
+    workerOnline && aiSettings && !floorEngineReady && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
+  );
   const floorKeyLockedForView = Boolean(
     workerOnline &&
       (floorView === 'all'
@@ -2347,11 +2347,14 @@ function AppContent() {
 
         const savePoolAccount = (payload: {
           label: string;
-          kind: 'antigravity_oauth' | 'custom_cli';
+          kind: 'antigravity_oauth' | 'claude_cli' | 'openai_compat' | 'anthropic_api' | 'custom_cli';
           email?: string;
           customBin?: string;
+          baseUrl?: string;
+          presetKey?: string;
           apiKey?: string;
           preferredModel?: string;
+          cachedModels?: string[];
           priority?: number;
         }) => {
           if (aiBusy) return;
@@ -2359,10 +2362,43 @@ function AppContent() {
           callWorker('/api/ai/accounts', payload)
             .then((d) => {
               if (d?.ai) setAiSettings(d.ai);
-              setAiNotice(`Profil cadangan "${payload.label}" disimpan ke SQLite.`);
+              setAiNotice(`Profil AI "${payload.label}" disimpan terenkripsi ke SQLite.`);
             })
-            .catch(() => setAiNotice('Gagal menyimpan profil cadangan.'))
+            .catch((err) => setAiNotice(err instanceof Error ? err.message : 'Gagal menyimpan profil AI.'))
             .finally(() => setAiBusy(false));
+        };
+
+        const testPoolAccount = async (payload: {
+          id?: string;
+          kind?: 'antigravity_oauth' | 'claude_cli' | 'openai_compat' | 'anthropic_api' | 'custom_cli';
+          baseUrl?: string;
+          customBin?: string;
+          apiKey?: string;
+        }) => {
+          try {
+            const d = await callWorker('/api/ai/accounts/test', payload);
+            if (d?.ai) setAiSettings(d.ai);
+            if (d?.ok) setAiNotice(`✅ ${d.message || 'Koneksi provider AI berhasil.'}`);
+            return { ok: Boolean(d?.ok), models: d?.models || [], message: d?.message, error: d?.error };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Tes koneksi provider gagal.';
+            setAiNotice(`⚠ ${msg}`);
+            return { ok: false, error: msg };
+          }
+        };
+
+        const saveFloorAiOverride = async (floor: 1 | 2, payload: { accountId: string; model: string }) => {
+          try {
+            const d = await callWorker('/api/ai/floor-override', { floor, ...payload });
+            if (d?.ai) setAiSettings(d.ai);
+            const msg = `Engine AI Lantai ${floor} diperbarui (${d?.ai?.floorReadiness?.[String(floor)]?.label || 'Default Global'}).`;
+            setAiNotice(msg);
+            return { ok: Boolean(d?.ok), message: msg };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : `Gagal mengubah engine AI Lantai ${floor}.`;
+            setAiNotice(msg);
+            return { ok: false, message: msg };
+          }
         };
 
         const activatePoolAccount = (id: string, mode?: 'browser' | 'no-browser') => {
@@ -2634,6 +2670,8 @@ function AppContent() {
           onCancelLogin={cancelLogin}
           onLogoutAccount={logoutAccount}
           onSaveAccount={savePoolAccount}
+          onTestAccount={testPoolAccount}
+          onSaveFloorOverride={saveFloorAiOverride}
           onActivateAccount={activatePoolAccount}
           onDeleteAccount={deletePoolAccount}
           onUpdateAutoSwap={updateAutoSwapPolicy}

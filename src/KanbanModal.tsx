@@ -689,6 +689,11 @@ export default function KanbanModal({
                             <span>
                               Lt.{app.floor} · {app.nama}
                             </span>
+                            {tk.source === 'rustrak' && (
+                              <span className="ko-kanban-reporter-pill">
+                                {`Pelapor: ${tk.observability?.triagedBy || 'Anomali'}`}
+                              </span>
+                            )}
                             <span>{tk.pdam}</span>
                             {tk.categories?.slice(0, 3).map((cat) => (
                               <span key={cat} className="cat">
