@@ -3921,4 +3921,149 @@ await (async () => { // Multi-Engine AI (Claude CLI, OpenAI-Compat / CipRouter, 
   }
   n++;
 })();
+await (async () => { // Hermes-Parity Providers Manager (Paste Import, Key Pool 429 Rotation, Fallback Chain, Duplicate, Export/Import) test
+  const P = await import(pathToFileURL(path.join(root, 'server/providers.mjs')).href);
+  const A = await import(pathToFileURL(path.join(root, 'server/accounts.mjs')).href);
+  const AS = await import(pathToFileURL(path.join(root, 'server/ai-settings.mjs')).href);
+  const OA = await import(pathToFileURL(path.join(root, 'server/openai-agent.mjs')).href);
+  const httpMod = await import('node:http');
+  const fsMod = await import('node:fs');
+
+  // 1. Paste Import (curl + Bearer + custom header + model)
+  const parsed = await P.parsePastedImport(
+    `curl https://api.deepseek.com/v1/chat/completions -H "Authorization: Bearer sk-demo-1234567890" -H "X-Title: Kantor AI" -d '{"model":"deepseek-chat"}'`,
+    { probe: false },
+  );
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.endpoint.baseUrl, 'https://api.deepseek.com/v1');
+  assert.equal(parsed.endpoint.apiKey, 'sk-demo-1234567890');
+  assert.equal(parsed.endpoint.model, 'deepseek-chat');
+  assert.equal(parsed.endpoint.apiMode, 'chat_completions');
+  assert.equal(parsed.endpoint.headers['X-Title'], 'Kantor AI');
+
+  // 2. Sanitize headers & extra_body
+  const cleanH = P.sanitizeCustomHeaders({ 'X-Test': 'ok\r\nEvil', Host: 'evil.com', 'Content-Length': '99' });
+  assert.equal(cleanH['X-Test'], 'okEvil');
+  assert.equal(cleanH.Host, undefined);
+  const cleanB = P.sanitizeExtraBody({ temperature: 0.3, messages: [{ role: 'user', content: 'hack' }], tools: [] });
+  assert.equal(cleanB.temperature, 0.3);
+  assert.equal(cleanB.messages, undefined);
+  assert.equal(cleanB.tools, undefined);
+
+  // 3. Key Pool terenkripsi + Duplicate + Export tanpa secret + Fallback Chain ordering
+  const tmpDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-prov-'));
+  try {
+    const storeAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai.json') });
+    const u1 = storeAi.upsertAccount({
+      id: 'prov-a',
+      label: 'Provider A',
+      kind: 'openai_compat',
+      baseUrl: 'https://prov-a.example/v1',
+      apiKey: 'sk-primary-aaaa1111',
+      preferredModel: 'model-a',
+      headers: { 'X-App': 'Kantor' },
+      extraBody: { temperature: 0.2 },
+      timeoutSec: 45,
+    });
+    assert.equal(u1.ok, true);
+    const u2 = storeAi.upsertAccount({
+      id: 'prov-b',
+      label: 'Provider B',
+      kind: 'openai_compat',
+      baseUrl: 'https://prov-b.example/v1',
+      apiKey: 'sk-second-bbbb2222',
+      preferredModel: 'model-b',
+    });
+    assert.equal(u2.ok, true);
+    const u3 = storeAi.upsertAccount({
+      id: 'prov-c',
+      label: 'Provider C',
+      kind: 'anthropic_api',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant-cccc3333',
+      preferredModel: 'claude-sonnet-4-5',
+    });
+    assert.equal(u3.ok, true);
+
+    // Tambah key cadangan ke Key Pool prov-a
+    const kpAdd = storeAi.addProviderPoolKey('prov-a', { label: 'Cadangan 1', apiKey: 'sk-backup-99998888' });
+    assert.equal(kpAdd.ok, true);
+    const kpInfo = storeAi.getProviderKeyPool('prov-a');
+    assert.equal(kpInfo.totalKeys, 2);
+    assert.ok(!JSON.stringify(kpInfo).includes('sk-backup-99998888'), 'Key Pool JSON tidak boleh membocorkan plaintext');
+    assert.deepEqual(storeAi.readAccountKeyList('prov-a'), ['sk-primary-aaaa1111', 'sk-backup-99998888']);
+
+    // Duplicate provider harus menyalin key terenkripsi tanpa membocorkan plaintext
+    const dup = storeAi.duplicateProvider('prov-a');
+    assert.equal(dup.ok, true);
+    assert.notEqual(dup.accountRecord.id, 'prov-a');
+    assert.deepEqual(storeAi.readAccountKeyList(dup.accountRecord.id), ['sk-primary-aaaa1111', 'sk-backup-99998888']);
+
+    // Export JSON aman (tanpa plaintext secret)
+    const exp = storeAi.exportProvidersSafe();
+    assert.equal(exp.ok, true);
+    assert.ok(!JSON.stringify(exp).includes('sk-primary-aaaa1111'));
+    assert.ok(!JSON.stringify(exp).includes('sk-backup-99998888'));
+
+    // Fallback Chain: urutkan prov-c (#1) lalu prov-b (#2) -> saat floor override prov-a gagal, wajib pilih prov-c dulu!
+    storeAi.updateFallbackChain({ action: 'add', id: 'prov-b' });
+    storeAi.updateFallbackChain({ action: 'add', id: 'prov-c' });
+    const reord = storeAi.updateFallbackChain({ action: 'reorder', ids: ['prov-c', 'prov-b'] });
+    assert.equal(reord.ok, true);
+    assert.deepEqual(reord.chain.map((x) => x.id), ['prov-c', 'prov-b']);
+    storeAi.setFloorOverride(2, { accountId: 'prov-a', model: '' });
+    const selFb = storeAi.selectExecutionCandidate({
+      floor: 2,
+      failedAttempts: ['prov-a:*'],
+      cachedAccountOverride: { signedIn: true, email: 'febri@pdam.test' },
+    });
+    assert.equal(selFb.ok, true);
+    assert.equal(selFb.target.accountId, 'prov-c', 'Fallback Chain #1 harus diprioritaskan sebelum OAuth');
+    assert.ok(selFb.target.swappedReason.includes('Fallback Chain #1'));
+
+    // 4. Rotasi Key Pool otomatis saat HTTP 429 pada runApiCodingAgent
+    const seenAuth = [];
+    const mockSrv = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        seenAuth.push({ auth: req.headers.authorization, xApp: req.headers['x-app'], body: JSON.parse(body || '{}') });
+        if (req.headers.authorization === 'Bearer sk-key-1') {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Siap selesai' } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+      });
+    });
+    await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+    const port = mockSrv.address().port;
+    try {
+      const agentOut = await OA.runApiCodingAgent({
+        apiFormat: 'openai',
+        apiMode: 'chat_completions',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKeys: ['sk-key-1', 'sk-key-2'],
+        headers: { 'X-App': 'KantorAI-Test' },
+        extraBody: { temperature: 0.25 },
+        timeoutSec: 15,
+        model: 'test-model',
+        prompt: 'Halo',
+        cwd: tmpDir,
+      });
+      assert.equal(agentOut.ok, true);
+      assert.equal(agentOut.output, 'Siap selesai');
+      assert.equal(seenAuth.length, 2, 'Key #1 429 harus otomatis rotasi ke Key #2');
+      assert.equal(seenAuth[0].auth, 'Bearer sk-key-1');
+      assert.equal(seenAuth[1].auth, 'Bearer sk-key-2');
+      assert.equal(seenAuth[1].xApp, 'KantorAI-Test');
+      assert.equal(seenAuth[1].body.temperature, 0.25);
+    } finally {
+      await new Promise((r) => mockSrv.close(r));
+    }
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  n++;
+})();
 console.log(`${n} tes lulus`);

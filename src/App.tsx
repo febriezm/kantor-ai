@@ -107,7 +107,7 @@ function AppContent() {
   const [pilihBuka, setPilihBuka] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const [settingTabReq, setSettingTabReq] = useState<{ tab: 'ai' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null>(null);
+  const [settingTabReq, setSettingTabReq] = useState<{ tab: 'ai' | 'providers' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null>(null);
   const [kanbanOpen, setKanbanOpen] = useState(false);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [createModalReq, setCreateModalReq] = useState<number | null>(null);
@@ -2449,6 +2449,8 @@ function AppContent() {
           onClose={() => setAiOpen(false)}
           requestedTab={settingTabReq}
           ai={aiSettings}
+          onSyncAiSettings={(nextAi) => setAiSettings(nextAi)}
+          onNotify={(msg) => setAiNotice(msg)}
           models={aiModels}
           liveTicketId={execution?.status === 'running' ? execution.runningTicketId : null}
           liveTicketTitle={

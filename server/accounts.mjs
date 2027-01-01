@@ -166,6 +166,94 @@ export function normalizeAutoSwapConfig(raw) {
   };
 }
 
+export const VALID_API_MODES = new Set(['', 'chat_completions', 'responses', 'anthropic_messages']);
+
+function normalizeApiModeValue(raw) {
+  const m = String(raw || '').trim().toLowerCase();
+  if (m === 'codex_responses') return 'responses';
+  return VALID_API_MODES.has(m) ? m : '';
+}
+
+function normalizeCustomHeadersMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (count >= 20) break;
+    const key = String(k || '').trim().replace(/[\r\n:]/g, '');
+    const val = String(v ?? '').trim().replace(/[\r\n]/g, '');
+    if (!key || !val || /^(host|content-length)$/i.test(key)) continue;
+    out[key] = val.slice(0, 500);
+    count++;
+  }
+  return out;
+}
+
+function normalizeExtraBodyMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  try {
+    const cloned = JSON.parse(JSON.stringify(raw));
+    if (cloned && typeof cloned === 'object' && !Array.isArray(cloned)) {
+      delete cloned.messages;
+      delete cloned.tools;
+      return cloned;
+    }
+  } catch {
+    /* abaikan */
+  }
+  return {};
+}
+
+function normalizeModelMetaMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [mId, meta] of Object.entries(raw)) {
+    if (count >= 250) break;
+    const cleanId = String(mId || '').trim();
+    if (!cleanId || !meta || typeof meta !== 'object') continue;
+    const ctxLen = Number(meta.contextLength ?? meta.context_length);
+    if (Number.isFinite(ctxLen) && ctxLen > 0) {
+      out[cleanId] = { contextLength: Math.round(ctxLen) };
+      count++;
+    }
+  }
+  return out;
+}
+
+function normalizeKeyPoolList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (out.length >= 20) break;
+    if (!item || typeof item !== 'object') continue;
+    const kid = slugifyAccountId(item.id || `key-${out.length + 1}`);
+    if (!kid || seen.has(kid)) continue;
+    seen.add(kid);
+    out.push({
+      id: kid,
+      label: String(item.label || `Key #${out.length + 1}`).trim().slice(0, 48),
+      mask: typeof item.mask === 'string' ? item.mask.slice(0, 32) : '••••••',
+      addedAt: typeof item.addedAt === 'string' && item.addedAt ? item.addedAt : new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+function normalizeHealthSnapshot(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const st = raw.status === 'up' || raw.status === 'down' ? raw.status : 'unknown';
+  return {
+    status: st,
+    httpStatus: Number.isFinite(Number(raw.httpStatus)) ? Math.round(Number(raw.httpStatus)) : 0,
+    latencyMs: Number.isFinite(Number(raw.latencyMs)) ? Math.max(0, Math.round(Number(raw.latencyMs))) : 0,
+    checkedAt: typeof raw.checkedAt === 'string' && raw.checkedAt ? raw.checkedAt : null,
+    error: typeof raw.error === 'string' && raw.error ? raw.error.slice(0, 220) : null,
+    modelCount: Number.isFinite(Number(raw.modelCount)) ? Math.max(0, Math.round(Number(raw.modelCount))) : 0,
+  };
+}
+
 export function normalizeAccountRecord(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const kind = VALID_ACCOUNT_KINDS.has(r.kind) ? r.kind : 'antigravity_oauth';
@@ -180,6 +268,8 @@ export function normalizeAccountRecord(raw) {
       }
     }
   }
+  const timeoutRaw = r.timeoutSec === null || r.timeoutSec === undefined || r.timeoutSec === '' ? null : Number(r.timeoutSec);
+  const timeoutSec = Number.isFinite(timeoutRaw) && timeoutRaw >= 5 ? Math.min(600, Math.round(timeoutRaw)) : null;
   return {
     id,
     label: String(r.label || r.email || id).trim().slice(0, 60),
@@ -194,9 +284,18 @@ export function normalizeAccountRecord(raw) {
           : '',
     baseUrl: typeof r.baseUrl === 'string' ? r.baseUrl.trim().replace(/\/+$/, '') : '',
     presetKey: typeof r.presetKey === 'string' ? r.presetKey.trim().slice(0, 40) : '',
+    apiMode: normalizeApiModeValue(r.apiMode),
+    headers: normalizeCustomHeadersMap(r.headers),
+    extraBody: normalizeExtraBodyMap(r.extraBody),
+    timeoutSec,
     cachedModels: Array.isArray(r.cachedModels)
-      ? r.cachedModels.map((m) => String(m || '').trim()).filter(Boolean).slice(0, 100)
+      ? [...new Set(r.cachedModels.map((m) => String(m || '').trim()).filter(Boolean))].slice(0, 250)
       : [],
+    modelMeta: normalizeModelMetaMap(r.modelMeta),
+    keyPool: normalizeKeyPoolList(r.keyPool),
+    inFallbackChain: Boolean(r.inFallbackChain),
+    fallbackOrder: Number.isFinite(Number(r.fallbackOrder)) ? Math.round(Number(r.fallbackOrder)) : 999,
+    lastHealth: normalizeHealthSnapshot(r.lastHealth),
     priority: Number.isFinite(Number(r.priority)) ? Math.round(Number(r.priority)) : 100,
     enabled: r.enabled !== false,
     status,
@@ -311,6 +410,7 @@ export function selectBestExecutionCandidate({
   profile = 'full',
   failedAttempts = [],
   readSecret = () => '',
+  readKeyList = null,
   floorOverride = null,
   nowMs = Date.now(),
 }) {
@@ -335,6 +435,14 @@ export function selectBestExecutionCandidate({
 
   const toNonOAuthTarget = (acc, swappedReason = null) => {
     const model = overrideModel || acc.preferredModel || effectiveRequestedModel || (acc.kind === 'claude_cli' || acc.kind === 'anthropic_api' ? 'claude-sonnet-4-5' : '');
+    const rawKeys = typeof readKeyList === 'function'
+      ? readKeyList(acc.id)
+      : acc.hasSecret
+        ? [readSecret(acc.id)]
+        : [];
+    const apiKeys = [...new Set((Array.isArray(rawKeys) ? rawKeys : []).map((k) => String(k || '').trim()).filter(Boolean))];
+    const apiMode = acc.apiMode || '';
+    const isAnthropic = apiMode === 'anthropic_messages' || (!apiMode && acc.kind === 'anthropic_api');
     return {
       kind: acc.kind,
       accountId: acc.id,
@@ -343,18 +451,47 @@ export function selectBestExecutionCandidate({
       model,
       group: getModelQuotaGroup(model),
       customBin: acc.customBin || (acc.kind === 'claude_cli' ? 'claude' : ''),
-      baseUrl: acc.baseUrl || (acc.kind === 'anthropic_api' ? 'https://api.anthropic.com' : ''),
-      apiFormat: acc.kind === 'anthropic_api' ? 'anthropic' : 'openai',
-      apiKey: acc.hasSecret ? readSecret(acc.id) : '',
+      baseUrl: acc.baseUrl || (isAnthropic ? 'https://api.anthropic.com' : ''),
+      apiFormat: isAnthropic ? 'anthropic' : 'openai',
+      apiMode,
+      headers: acc.headers || {},
+      extraBody: acc.extraBody || {},
+      timeoutSec: acc.timeoutSec ?? null,
+      apiKey: apiKeys[0] || '',
+      apiKeys,
       swappedReason,
     };
   };
 
+  const sortBackupProviders = (list) =>
+    [...list].sort((a, b) => {
+      if (Boolean(a.inFallbackChain) !== Boolean(b.inFallbackChain)) return a.inFallbackChain ? -1 : 1;
+      if (a.inFallbackChain && b.inFallbackChain && a.fallbackOrder !== b.fallbackOrder) {
+        return a.fallbackOrder - b.fallbackOrder;
+      }
+      return b.priority - a.priority;
+    });
+
   // 0. Prioritas Per-Lantai Override (jika lantai memilih profil non-OAuth spt Claude CLI / CipRouter / DeepSeek / Anthropic API)
   if (overrideAccountId) {
     const ovAcc = healthyAccounts.find((a) => a.id === overrideAccountId);
-    if (ovAcc && isNonOAuthAccountKind(ovAcc.kind) && isNonOAuthReady(ovAcc)) {
-      return { ok: true, target: toNonOAuthTarget(ovAcc, null) };
+    if (ovAcc && isNonOAuthAccountKind(ovAcc.kind)) {
+      if (isNonOAuthReady(ovAcc)) {
+        return { ok: true, target: toNonOAuthTarget(ovAcc, null) };
+      }
+      // Jika provider override lantai gagal / cooldown -> hormati Fallback Chain terlebih dahulu sebelum menyentuh OAuth lantai lain
+      if (swapCfg.enabled) {
+        const chainBackups = sortBackupProviders(
+          healthyAccounts.filter((a) => a.id !== ovAcc.id && a.inFallbackChain && isNonOAuthReady(a)),
+        );
+        if (chainBackups.length > 0) {
+          const bk = chainBackups[0];
+          return {
+            ok: true,
+            target: toNonOAuthTarget(bk, `Fallback Chain #${bk.fallbackOrder} "${bk.label}" (override "${ovAcc.label}" terkendala)`),
+          };
+        }
+      }
     }
   } else if (activeAccountId) {
     const actNonOAuth = healthyAccounts.find((a) => a.id === activeAccountId && isNonOAuthAccountKind(a.kind));
@@ -436,16 +573,17 @@ export function selectBestExecutionCandidate({
     }
   }
 
-  // 3. Auto-Swap Lapis 2: Profil cadangan independen (Claude CLI / OpenAI-Compat / Anthropic API / Custom CLI)
+  // 3. Auto-Swap Lapis 2: Fallback Chain (urutan fallbackOrder ASC) lalu profil cadangan non-OAuth lain (priority DESC)
   if (swapCfg.enabled) {
-    const backups = healthyAccounts
-      .filter((a) => a.id !== activeOAuth?.id && isNonOAuthReady(a))
-      .sort((a, b) => b.priority - a.priority);
+    const backups = sortBackupProviders(
+      healthyAccounts.filter((a) => a.id !== activeOAuth?.id && isNonOAuthReady(a)),
+    );
 
     for (const bk of backups) {
+      const tag = bk.inFallbackChain ? `Fallback Chain #${bk.fallbackOrder}` : 'profil cadangan';
       return {
         ok: true,
-        target: toNonOAuthTarget(bk, `Auto-Swap ke profil cadangan "${bk.label}" (${primaryCheck.reason})`),
+        target: toNonOAuthTarget(bk, `Auto-Swap ke ${tag} "${bk.label}" (${primaryCheck.reason})`),
       };
     }
   }

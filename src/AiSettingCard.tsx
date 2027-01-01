@@ -3,6 +3,7 @@ import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
 import { AppIcon, IconLabel, stripLeadingStatusEmoji, type AppIconName } from './Icons';
 import { evaluateInitialSetup } from './setupChecklist';
+import ProvidersTab from './ProvidersTab';
 import type { ConnectionTestResult, FloorAccessState, IntegrationStatus, KnowledgeDoc } from './SimPanel';
 import SkillsTab, { type CustomSkillItem, type SkillFormPayload } from './SkillsTab';
 import { APP_CATALOG, formatIndoDateInput, formatJakartaDateTime, formatJakartaTime } from './workflow';
@@ -78,6 +79,22 @@ export interface AiProviderPreset {
   hint: string;
 }
 
+export interface AiPoolKeyMeta {
+  id: string;
+  label: string;
+  mask: string;
+  addedAt: string;
+}
+
+export interface AiProviderHealth {
+  status: 'up' | 'down' | 'unknown';
+  httpStatus: number;
+  latencyMs: number;
+  checkedAt: string | null;
+  error: string | null;
+  modelCount: number;
+}
+
 export interface AiPoolAccount {
   id: string;
   label: string;
@@ -87,7 +104,16 @@ export interface AiPoolAccount {
   customBin?: string;
   baseUrl?: string;
   presetKey?: string;
+  apiMode?: '' | 'chat_completions' | 'responses' | 'anthropic_messages';
+  headers?: Record<string, string>;
+  extraBody?: Record<string, unknown>;
+  timeoutSec?: number | null;
   cachedModels?: string[];
+  modelMeta?: Record<string, { contextLength?: number }>;
+  keyPool?: AiPoolKeyMeta[];
+  inFallbackChain?: boolean;
+  fallbackOrder?: number;
+  lastHealth?: AiProviderHealth | null;
   priority: number;
   enabled: boolean;
   status: 'ready' | 'cooldown' | 'exhausted' | 'needs_login';
@@ -154,8 +180,10 @@ export interface AiLiveTokenUsage {
 interface Props {
   open: boolean;
   onClose?: () => void;
-  requestedTab?: { tab: 'ai' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null;
+  requestedTab?: { tab: 'ai' | 'providers' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null;
   ai: AiSettingsState | null;
+  onSyncAiSettings?: (nextAi: AiSettingsState) => void;
+  onNotify?: (msg: string) => void;
   models: AiModelOption[];
   liveTicketId?: string | null;
   liveTicketTitle?: string | null;
@@ -284,6 +312,8 @@ export default function AiSettingCard({
   onClose,
   requestedTab = null,
   ai,
+  onSyncAiSettings,
+  onNotify,
   models,
   liveTicketId,
   liveTicketTitle,
@@ -381,7 +411,7 @@ export default function AiSettingCard({
   const [fkInputs, setFkInputs] = useState<Record<1 | 2, string>>({ 1: '', 2: '' });
   const [fkBusy, setFkBusy] = useState<1 | 2 | null>(null);
   const [fkErr, setFkErr] = useState<Record<1 | 2, string | null>>({ 1: null, 2: null });
-  const [tab, setTab] = useState<'ai' | 'koneksi' | 'skills' | 'knowledge'>('ai');
+  const [tab, setTab] = useState<'ai' | 'providers' | 'koneksi' | 'skills' | 'knowledge'>('ai');
 
   useEffect(() => {
     if (requestedTab?.tab) setTab(requestedTab.tab);
@@ -566,9 +596,12 @@ export default function AiSettingCard({
         </header>
 
         <div className="ko-setting-tabs-bar">
-          <div className="ko-sim-tabs cols-4 ko-setting-tabs" role="tablist" aria-label="Tab Setting">
+          <div className="ko-sim-tabs cols-5 ko-setting-tabs" role="tablist" aria-label="Tab Setting">
             <button type="button" role="tab" aria-selected={tab === 'ai'} onClick={() => setTab('ai')}>
               <IconLabel icon="bot" size={15}>AI &amp; Token</IconLabel>
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'providers'} onClick={() => setTab('providers')}>
+              <IconLabel icon="server" size={15}>{`Providers (${accounts.filter((a) => a.kind !== 'antigravity_oauth').length})`}</IconLabel>
             </button>
             <button type="button" role="tab" aria-selected={tab === 'koneksi'} onClick={() => setTab('koneksi')}>
               <IconLabel icon="plug" size={15}>Koneksi</IconLabel>
@@ -583,6 +616,17 @@ export default function AiSettingCard({
         </div>
 
         <div className="ko-setting-content">
+      {tab === 'providers' && (
+        <ProvidersTab
+          ai={ai}
+          workerOnline={workerOnline}
+          floorAccess={floorAccess}
+          onSyncAiSettings={onSyncAiSettings}
+          onSaveFloorOverride={onSaveFloorOverride}
+          onNotify={onNotify}
+        />
+      )}
+
       {tab === 'ai' && (
       <div className="ko-sim-body ko-ai-body ko-setting-ai-cols">
       <div className="ko-setting-col">

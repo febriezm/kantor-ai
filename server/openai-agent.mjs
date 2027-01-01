@@ -25,14 +25,19 @@ const HTTP_TIMEOUT_MS = 120_000;
 export function normalizeProviderBaseUrl(rawUrl = '', apiFormat = 'openai') {
   let u = String(rawUrl || '').trim().replace(/\/+$/, '');
   if (!u) return apiFormat === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1';
-  u = u.replace(/\/(chat\/completions|messages|models)$/i, '');
+  u = u.replace(/\/(chat\/completions|responses|messages|models)$/i, '');
   return u;
 }
 
-export function buildChatEndpoint(baseUrl, apiFormat = 'openai') {
-  const norm = normalizeProviderBaseUrl(baseUrl, apiFormat);
-  if (apiFormat === 'anthropic') {
+export function buildChatEndpoint(baseUrl, apiFormat = 'openai', apiMode = '') {
+  const mode = String(apiMode || '').trim().toLowerCase();
+  const effFormat = mode === 'anthropic_messages' ? 'anthropic' : apiFormat;
+  const norm = normalizeProviderBaseUrl(baseUrl, effFormat);
+  if (effFormat === 'anthropic') {
     return norm.endsWith('/v1') ? `${norm}/messages` : `${norm}/v1/messages`;
+  }
+  if (mode === 'responses' || mode === 'codex_responses') {
+    return /\/v\d+$/i.test(norm) ? `${norm}/responses` : `${norm}/v1/responses`;
   }
   return /\/v\d+$/i.test(norm) ? `${norm}/chat/completions` : `${norm}/v1/chat/completions`;
 }
@@ -353,6 +358,44 @@ function anthropicToolsSchema() {
   }));
 }
 
+function responsesToolsSchema() {
+  return TOOL_SPECS.map((t) => ({
+    type: 'function',
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
+}
+
+function cleanHeadersInput(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim().replace(/[\r\n:]/g, '');
+    const val = String(v ?? '').trim().replace(/[\r\n]/g, '');
+    if (!key || !val || /^(host|content-length|content-type)$/i.test(key)) continue;
+    out[key] = val.slice(0, 500);
+  }
+  return out;
+}
+
+function cleanExtraBodyInput(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  try {
+    const c = JSON.parse(JSON.stringify(raw));
+    if (c && typeof c === 'object' && !Array.isArray(c)) {
+      delete c.model;
+      delete c.messages;
+      delete c.input;
+      delete c.tools;
+      return c;
+    }
+  } catch {
+    /* abaikan */
+  }
+  return {};
+}
+
 function summarizeToolFeed(name, args = {}) {
   if (name === 'read_file') return ['📖', 'Membaca File', `${args.path || ''}${args.start_line ? ` (baris ${args.start_line})` : ''}`];
   if (name === 'edit_file') return ['✏️', 'Mengedit File', String(args.path || '')];
@@ -363,30 +406,57 @@ function summarizeToolFeed(name, args = {}) {
   return ['🛠️', `Tool ${name}`, JSON.stringify(args).slice(0, 100)];
 }
 
-async function callModelTurn({ apiFormat, url, apiKey, model, systemPrompt, messages, signal }) {
+async function callModelTurn({
+  protocol,
+  url,
+  apiKey,
+  customHeaders = {},
+  extraBody = {},
+  timeoutMs = HTTP_TIMEOUT_MS,
+  model,
+  systemPrompt,
+  messages,
+  signal,
+}) {
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   signal?.addEventListener?.('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const headers = {
+      ...cleanHeadersInput(customHeaders),
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    const extra = cleanExtraBodyInput(extraBody);
     let bodyObj;
-    if (apiFormat === 'anthropic') {
+    if (protocol === 'anthropic_messages') {
       if (apiKey) headers['x-api-key'] = apiKey;
-      headers['anthropic-version'] = '2023-06-01';
+      if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01';
       bodyObj = {
+        ...extra,
         model,
-        max_tokens: 8192,
+        max_tokens: Number(extra.max_tokens) || 8192,
         system: systemPrompt,
         tools: anthropicToolsSchema(),
         messages,
       };
+    } else if (protocol === 'responses') {
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      bodyObj = {
+        ...extra,
+        model,
+        instructions: systemPrompt,
+        tools: responsesToolsSchema(),
+        input: messages,
+      };
     } else {
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
       bodyObj = {
+        ...extra,
         model,
-        temperature: 0.15,
+        temperature: extra.temperature ?? 0.15,
         tools: openAiToolsSchema(),
         tool_choice: 'auto',
         messages: [{ role: 'system', content: systemPrompt }, ...messages],
@@ -408,7 +478,7 @@ async function callModelTurn({ apiFormat, url, apiKey, model, systemPrompt, mess
     }
     if (!resp.ok) {
       const msg = json?.error?.message || json?.message || rawText.slice(0, 300) || `HTTP ${resp.status}`;
-      const err = new Error(`API ${apiFormat} HTTP ${resp.status}: ${msg}`);
+      const err = new Error(`API ${protocol} HTTP ${resp.status}: ${msg}`);
       err.status = resp.status;
       throw err;
     }
@@ -420,12 +490,18 @@ async function callModelTurn({ apiFormat, url, apiKey, model, systemPrompt, mess
 }
 
 /**
- * Jalankan loop coding agent lengkap berbasis OpenAI-Compatible atau Anthropic Messages API.
+ * Jalankan loop coding agent lengkap berbasis OpenAI-Compatible (Chat Completions / Responses)
+ * atau Anthropic Messages API dengan Custom Headers, extra_body, timeout kustom, & Key Pool auto-rotation (401/429).
  */
 export async function runApiCodingAgent({
   apiFormat = 'openai',
+  apiMode = '',
   baseUrl = '',
   apiKey = '',
+  apiKeys = [],
+  headers: customHeaders = {},
+  extraBody = {},
+  timeoutSec = null,
   model = '',
   prompt = '',
   cwd = process.cwd(),
@@ -436,7 +512,24 @@ export async function runApiCodingAgent({
   onLog = () => {},
 } = {}) {
   if (!model) throw new Error('Model AI belum ditentukan untuk profil API ini.');
-  const url = buildChatEndpoint(baseUrl, apiFormat);
+  const cleanMode = String(apiMode || '').trim().toLowerCase();
+  const protocol =
+    cleanMode === 'anthropic_messages' || (!cleanMode && apiFormat === 'anthropic')
+      ? 'anthropic_messages'
+      : cleanMode === 'responses' || cleanMode === 'codex_responses'
+        ? 'responses'
+        : 'chat_completions';
+  const url = buildChatEndpoint(baseUrl, protocol === 'anthropic_messages' ? 'anthropic' : 'openai', protocol);
+  const timeoutMs =
+    Number.isFinite(Number(timeoutSec)) && Number(timeoutSec) >= 5
+      ? Math.min(600, Math.round(Number(timeoutSec))) * 1000
+      : HTTP_TIMEOUT_MS;
+  const keyCandidates = [
+    ...new Set([...(Array.isArray(apiKeys) ? apiKeys : []), apiKey].map((k) => String(k || '').trim()).filter(Boolean)),
+  ];
+  if (keyCandidates.length === 0) keyCandidates.push('');
+  let activeKeyIdx = 0;
+
   const systemPrompt =
     'Kamu adalah software engineer otonom Kantor AI yang bekerja langsung di workspace proyek menggunakan tools yang tersedia (read_file, edit_file, write_file, list_files, grep_search, run_shell). ' +
     'Ikuti seluruh langkah workflow & panggilan POST /api/advance secara presisi via run_shell. ' +
@@ -444,21 +537,51 @@ export async function runApiCodingAgent({
     'Setelah seluruh langkah selesai, berikan ringkasan singkat dalam Bahasa Indonesia.';
 
   const usageTotal = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0 };
-  const messages =
-    apiFormat === 'anthropic'
-      ? [{ role: 'user', content: prompt }]
-      : [{ role: 'user', content: prompt }];
+  const messages = [{ role: 'user', content: prompt }];
 
   let finalText = '';
-  onLog(`[API Agent] Mulai (${apiFormat} · ${model} · ${url})`);
+  onLog(`[API Agent] Mulai (${protocol} · ${model} · ${url}${keyCandidates.length > 1 ? ` · Key Pool ${keyCandidates.length} key` : ''})`);
+
+  const callWithKeyRotation = async () => {
+    while (true) {
+      try {
+        return await callModelTurn({
+          protocol,
+          url,
+          apiKey: keyCandidates[activeKeyIdx] || '',
+          customHeaders,
+          extraBody,
+          timeoutMs,
+          model,
+          systemPrompt,
+          messages,
+          signal,
+        });
+      } catch (err) {
+        const st = Number(err?.status || 0);
+        if ((st === 401 || st === 429) && activeKeyIdx + 1 < keyCandidates.length) {
+          activeKeyIdx++;
+          onLog(`[API Agent] HTTP ${st} — otomatis rotasi ke Key Pool #${activeKeyIdx + 1}/${keyCandidates.length}`);
+          onEvent({
+            icon: '🔑',
+            title: 'Rotasi Key Pool',
+            detail: `Berpindah ke Key #${activeKeyIdx + 1}/${keyCandidates.length} setelah HTTP ${st}`,
+            kind: 'info',
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
 
   for (let turn = 1; turn <= maxTurns; turn++) {
     if (signal?.aborted) {
       throw new Error('Eksekusi dihentikan oleh pengguna.');
     }
-    const resp = await callModelTurn({ apiFormat, url, apiKey, model, systemPrompt, messages, signal });
+    const resp = await callWithKeyRotation();
 
-    if (apiFormat === 'anthropic') {
+    if (protocol === 'anthropic_messages') {
       const u = resp?.usage || {};
       usageTotal.inputTokens += Number(u.input_tokens || 0);
       usageTotal.outputTokens += Number(u.output_tokens || 0);
@@ -494,6 +617,52 @@ export async function runApiCodingAgent({
         });
       }
       messages.push({ role: 'user', content: toolResults });
+    } else if (protocol === 'responses') {
+      const u = resp?.usage || {};
+      usageTotal.inputTokens += Number(u.input_tokens || 0);
+      usageTotal.outputTokens += Number(u.output_tokens || 0);
+      usageTotal.totalTokens = Number(u.total_tokens || 0) || usageTotal.inputTokens + usageTotal.outputTokens;
+
+      const outs = Array.isArray(resp?.output) ? resp.output : [];
+      const fnCalls = outs.filter((o) => o?.type === 'function_call');
+      const textChunks = [];
+      if (typeof resp?.output_text === 'string' && resp.output_text.trim()) textChunks.push(resp.output_text.trim());
+      for (const item of outs) {
+        if (item?.type === 'message') {
+          for (const c of item?.content || []) {
+            if (typeof c?.text === 'string' && c.text.trim()) textChunks.push(c.text.trim());
+          }
+        }
+      }
+      if (textChunks.length) {
+        finalText = textChunks.join('\n').trim();
+        onLog(`[Turn ${turn}] ${finalText.slice(0, 400)}`);
+      }
+      onEvent({ usage: { ...usageTotal }, model });
+
+      if (fnCalls.length === 0) {
+        return { ok: true, output: finalText, usage: usageTotal, turns: turn };
+      }
+
+      for (const item of outs) messages.push(item);
+      for (const fc of fnCalls) {
+        if (signal?.aborted) throw new Error('Eksekusi dihentikan oleh pengguna.');
+        let parsedArgs = {};
+        try {
+          parsedArgs = fc.arguments ? JSON.parse(fc.arguments) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        const [icon, title, detail] = summarizeToolFeed(fc.name, parsedArgs);
+        onEvent({ icon, title, detail, kind: 'tool', usage: { ...usageTotal } });
+        onLog(`[Tool ${fc.name}] ${detail}`);
+        const res = await executeAgentTool(fc.name, parsedArgs, { cwd, env, signal });
+        messages.push({
+          type: 'function_call_output',
+          call_id: fc.call_id,
+          output: JSON.stringify(res).slice(0, 18_000),
+        });
+      }
     } else {
       const u = resp?.usage || {};
       usageTotal.inputTokens += Number(u.prompt_tokens || u.input_tokens || 0);

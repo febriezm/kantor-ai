@@ -26,6 +26,7 @@ import {
 } from './attachments.mjs';
 import { processAgentChat } from './chat.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
+import { createProviderMonitor } from './providers.mjs';
 import { createTicketExecutor } from './executor.mjs';
 import { createSkillsStore } from './skills.mjs';
 import { createWorkflowStore } from './store.mjs';
@@ -98,6 +99,7 @@ const internalApiToken = crypto.randomBytes(24).toString('hex');
 const defaultDb = createAppDatabase(rootDir);
 const defaultStore = createWorkflowStore(rootDir, { db: defaultDb });
 const defaultAiStore = createAiSettingsStore(rootDir, { db: defaultDb });
+const defaultProviderMonitor = createProviderMonitor(defaultAiStore, { db: defaultDb });
 const defaultSkillsStore = createSkillsStore(rootDir);
 const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore, {
   skillsStore: defaultSkillsStore,
@@ -317,6 +319,8 @@ export function createApiHandler(opts = {}) {
   const distDir = opts.distDir ?? path.join(rootDir, 'dist');
   const store = opts.stateFile ? createWorkflowStore(rootDir, { stateFile: opts.stateFile, db }) : db && db !== defaultDb ? createWorkflowStore(rootDir, { db }) : defaultStore;
   const aiStore = opts.aiStore ?? (db && db !== defaultDb ? createAiSettingsStore(rootDir, { db }) : defaultAiStore);
+  const providerMonitor =
+    opts.providerMonitor ?? (aiStore === defaultAiStore ? defaultProviderMonitor : createProviderMonitor(aiStore, { db }));
   const skillsStore = opts.skillsStore ?? defaultSkillsStore;
   const executor = opts.executor ?? defaultExecutor;
   const coordinator = opts.coordinator ?? createDeskCoordinator();
@@ -745,6 +749,101 @@ export function createApiHandler(opts = {}) {
         const body = await readBody(req);
         const ai = aiStore.updateAutoSwap?.(body) ?? aiStore.get();
         return json(res, 200, { ok: true, autoSwap: ai.autoSwap, ai });
+      }
+
+      // ─── Hermes-Parity Providers Manager API (`/api/ai/providers/*`) ────────
+      if (req.method === 'POST' && p === '/api/ai/providers/probe') {
+        const body = await readBody(req).catch(() => ({}));
+        if (body.all) {
+          const out = await providerMonitor.runCheck(true);
+          return json(res, 200, out);
+        }
+        const out = await (aiStore.probeProvider?.(body) ?? Promise.resolve({ ok: false, error: 'Probe provider belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/refresh-models') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = await (aiStore.refreshProviderModels?.(body.id) ?? Promise.resolve({ ok: false, error: 'Refresh model belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/test-chat') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = await (aiStore.testProviderChat?.(body) ?? Promise.resolve({ ok: false, error: 'Test Chat belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/parse-import') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = await (aiStore.parseImportText?.(body.text || '', { probe: body.probe !== false }) ?? Promise.resolve({ ok: false, message: 'Parse import belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/duplicate') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = aiStore.duplicateProvider?.(body.id, body.label) ?? { ok: false, error: 'Duplikasi provider belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/fallback') {
+        return json(res, 200, { ok: true, chain: aiStore.getFallbackChain?.() || [], ai: aiStore.get() });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/fallback') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = aiStore.updateFallbackChain?.(body) ?? { ok: false, error: 'Fallback chain belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/pool') {
+        const id = url.searchParams.get('id') || '';
+        const out = aiStore.getProviderKeyPool?.(id) ?? { ok: false, error: 'Key pool belum didukung.' };
+        return json(res, out.ok ? 200 : 404, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/pool') {
+        const body = await readBody(req).catch(() => ({}));
+        const out =
+          body.action === 'remove'
+            ? (aiStore.removeProviderPoolKey?.(body.id, body.keyId) ?? { ok: false, error: 'Key pool belum didukung.' })
+            : (aiStore.addProviderPoolKey?.(body.id, { label: body.label, apiKey: body.apiKey }) ?? { ok: false, error: 'Key pool belum didukung.' });
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/models') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = aiStore.updateProviderModels?.(body.id, {
+          models: body.models,
+          preferredModel: body.preferredModel,
+          modelMeta: body.modelMeta,
+        }) ?? { ok: false, error: 'Update model list belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/export') {
+        const out = aiStore.exportProvidersSafe?.() ?? { ok: true, version: 1, endpoints: [] };
+        return json(res, 200, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/import') {
+        const body = await readBody(req).catch(() => ({}));
+        const out = aiStore.importProvidersSafe?.(body.endpoints ?? body) ?? { ok: false, error: 'Import provider belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/monitor') {
+        return json(res, 200, { ok: true, monitor: providerMonitor.getConfig() });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/monitor') {
+        const body = await readBody(req).catch(() => ({}));
+        return json(res, 200, { ok: true, monitor: providerMonitor.saveConfig(body) });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/monitor/test') {
+        const out = await providerMonitor.runCheck(true);
+        return json(res, 200, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/account/login') {
@@ -2388,6 +2487,7 @@ if (isMain) {
     console.log(`[Aurora Worker Tahap 2] Aktif di http://${WORKER_HOST}:${PORT}`);
   });
   defaultExecutor.startOrphanSweep?.();
+  defaultProviderMonitor.start?.();
   startAuditScheduler(defaultStore, defaultCoordinator);
   startAmoraSyncScheduler(defaultStore);
   startRustrakSyncScheduler(defaultStore);

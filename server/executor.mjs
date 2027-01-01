@@ -1210,8 +1210,13 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         }
         runApiCodingAgent({
           apiFormat: target?.apiFormat || (targetKind === 'anthropic_api' ? 'anthropic' : 'openai'),
+          apiMode: target?.apiMode || '',
           baseUrl: target?.baseUrl || '',
           apiKey: target?.apiKey || '',
+          apiKeys: target?.apiKeys || (target?.apiKey ? [target.apiKey] : []),
+          headers: target?.headers || {},
+          extraBody: target?.extraBody || {},
+          timeoutSec: target?.timeoutSec ?? null,
           model: attemptModel,
           prompt: cliPrompt,
           cwd,
@@ -1262,9 +1267,10 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
             if (activeAbortController === abortCtrl) activeAbortController = null;
             activeExecMeta = null;
             const errMsg = err instanceof Error ? err.message : String(err);
-            if (isRateLimitError(errMsg) && attemptIdx < maxSwapAttempts && aiStore?.selectExecutionCandidate) {
+            const isRecoverableApiFail = isRateLimitError(errMsg) || /HTTP\s+(401|402|500|502|503|504)|fetch failed|ECONNREFUSED|ETIMEDOUT/i.test(errMsg);
+            if (isRecoverableApiFail && attemptIdx < maxSwapAttempts && aiStore?.selectExecutionCandidate) {
               const usedGroup = target?.group || 'gemini';
-              failedAttempts.push(`${target?.accountId}:${usedGroup}`);
+              failedAttempts.push(`${target?.accountId}:${usedGroup}`, `${target?.accountId}:*`);
               aiStore.markExecutionLimit?.({ accountId: target?.accountId, group: usedGroup, reason: errMsg });
               const nextSel = aiStore.selectExecutionCandidate({ requestedModel, profile: execProfile, failedAttempts, floor: app.floor });
               if (nextSel?.ok && nextSel.target) {
