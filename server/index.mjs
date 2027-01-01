@@ -32,6 +32,18 @@ import { createWorkflowStore } from './store.mjs';
 import { createAppDatabase } from './storage.mjs';
 import { createAmoraTaskNotifier } from './notifications.mjs';
 import {
+  getRustrakStatus,
+  ingestRustrakWebhookEvent,
+  resolveRustrakFloorConfig,
+  resolveRustrakIssue,
+  resolveRustrakWebhookSecret,
+  saveRustrakConfig,
+  summarizeRrwebReplay,
+  syncAllRustrakIssues,
+  syncRustrakIssuesForFloor,
+  testRustrakConnection,
+} from './rustrak.mjs';
+import {
   getEmailStatus,
   resolveEmailConfig,
   saveStoredEmailConfig,
@@ -607,6 +619,7 @@ export function createApiHandler(opts = {}) {
           mcp: getMcpConfigStatus(process.env),
           git: getGitCredentialsStatus(process.env, { db }),
           email: getEmailStatus(process.env, { db }),
+          rustrak: getRustrakStatus(process.env, { db }),
           skills: skillsStore.getSummary(),
           knowledgeCount: readKnowledgeDocs(rootDir).length,
           auditDailyTime: process.env.AUDIT_DAILY_TIME || '09:00',
@@ -646,6 +659,7 @@ export function createApiHandler(opts = {}) {
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
             email: getEmailStatus(process.env, { db }),
+            rustrak: getRustrakStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
           execution: execStatus,
@@ -1595,11 +1609,94 @@ export function createApiHandler(opts = {}) {
         return json(res, 200, { ...result, state: store.get() });
       }
 
+      if (req.method === 'POST' && p === '/api/rustrak/webhook') {
+        const expected = resolveRustrakWebhookSecret(process.env, { db });
+        const provided = String(req.headers['x-webhook-secret'] || url.searchParams.get('secret') || '').trim();
+        if (expected) {
+          const a = Buffer.from(provided);
+          const b = Buffer.from(expected);
+          if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            return json(res, 401, { ok: false, error: 'Webhook secret Rustrak tidak sesuai.' });
+          }
+        }
+        const body = await readBody(req).catch(() => ({}));
+        const out = await ingestRustrakWebhookEvent(store, body, url.searchParams, process.env, { db, amoraNotifier });
+        return json(res, out?.action === 'created' ? 201 : 200, { ...out, state: store.get() });
+      }
+
+      if (req.method === 'GET' && p === '/api/rustrak/status') {
+        reloadMcpEnv(rootDir);
+        return json(res, 200, { ok: true, rustrak: getRustrakStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/config') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        if (!db) return json(res, 500, { ok: false, error: 'Penyimpanan database tidak tersedia.' });
+        const rustrak = saveRustrakConfig(db, { ...body, floor: floorNum }, process.env);
+        const connection = await testRustrakConnection(process.env, { db }, floorNum).catch(() => null);
+        return json(res, 200, { ok: true, floor: floorNum, rustrak, connection });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/test') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor ? (Number(body.floor) === 2 ? 2 : 1) : body.appKey === 'akuntansi' ? 2 : body.appKey === 'inventori' ? 1 : null;
+        const result = await testRustrakConnection(process.env, { db }, floorNum);
+        return json(res, 200, { ...result, rustrak: getRustrakStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/sync') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : body.floor === 1 || String(body.floor) === '1' || body.appKey === 'inventori' ? 1 : null;
+        if (floorNum && !checkFloorAccess(req, res, auth, floorNum).ok) return;
+        if (!floorNum && !checkFloorAccess(req, res, auth, 'all').ok) return;
+        if (floorNum) {
+          const appKey = floorNum === 2 ? 'akuntansi' : 'inventori';
+          const anomKey = roleKeyForApp('anomali', appKey);
+          if (coordinator.isUiActive() && coordinator.getPhases()[anomKey] !== 'ready') {
+            await coordinator.waitForReady(anomKey, 4500);
+          }
+          const out = await syncRustrakIssuesForFloor(store, floorNum, process.env, { db, amoraNotifier, origin: 'rustrak_manual' });
+          return json(res, 200, { ...out, state: store.get(), rustrak: getRustrakStatus(process.env, { db }) });
+        }
+        const out = await syncAllRustrakIssues(store, process.env, { db, amoraNotifier, origin: 'rustrak_manual' });
+        return json(res, 200, { ...out, state: store.get(), rustrak: getRustrakStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'GET' && p === '/api/rustrak/replay-summary') {
+        const reqId = String(url.searchParams.get('id') || url.searchParams.get('requestId') || '').trim();
+        const floorNum = url.searchParams.get('floor') === '1' ? 1 : 2;
+        const cfg = resolveRustrakFloorConfig(floorNum, process.env, { db });
+        const out = await summarizeRrwebReplay(reqId, cfg);
+        return json(res, out.ok ? 200 : 404, { ...out, replayUrl: reqId ? `${cfg.rrwebPublicUrl}/player?id=${encodeURIComponent(reqId)}` : '' });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/resolve') {
+        const body = await readBody(req).catch(() => ({}));
+        const ticketId = String(body.ticketId || '').trim();
+        const tk = ticketId ? store.get()?.tickets?.find((t) => t.id === ticketId) : null;
+        const floorNum = tk ? floorOfApp(tk.appKey) : body.floor === 1 ? 1 : 2;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const projectId = Number(body.projectId || tk?.observability?.projectId || 0);
+        const issueId = String(body.issueId || tk?.observability?.issueId || '').trim();
+        if (!projectId || !issueId) {
+          return json(res, 400, { ok: false, error: 'Parameter projectId & issueId Rustrak wajib tersedia.' });
+        }
+        const cfg = resolveRustrakFloorConfig(floorNum, process.env, { db });
+        const out = await resolveRustrakIssue(cfg, projectId, issueId);
+        if (out.ok && tk) store.markRustrakResolved(tk.id);
+        return json(res, out.ok ? 200 : 502, { ...out, state: store.get() });
+      }
+
       if (req.method === 'POST' && p === '/api/connections/test') {
         reloadMcpEnv(rootDir);
-        const [mcpRes, amoraRes] = await Promise.all([
+        const [mcpRes, amoraRes, rustrakRes] = await Promise.all([
           testMcpConnections(process.env),
           testAmoraConnection(process.env, { db, rootDir }),
+          testRustrakConnection(process.env, { db }),
         ]);
         let skillsOk = true;
         let skillsSummary = skillsStore.getSummary();
@@ -1618,6 +1715,7 @@ export function createApiHandler(opts = {}) {
           mcpRes.inventori.ok &&
           mcpRes.akuntansi.ok &&
           amoraRes.ok &&
+          (!rustrakRes.configured || rustrakRes.ok) &&
           skillsOk;
         return json(res, 200, {
           ok: true,
@@ -1626,6 +1724,7 @@ export function createApiHandler(opts = {}) {
           mcpInventori: mcpRes.inventori,
           mcpAkuntansi: mcpRes.akuntansi,
           amora: amoraRes,
+          rustrak: rustrakRes,
           skills: {
             ok: skillsOk,
             count: skillsSummary.count ?? 0,
@@ -1668,6 +1767,7 @@ export function createApiHandler(opts = {}) {
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
             email: getEmailStatus(process.env, { db }),
+            rustrak: getRustrakStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
           floorAccess: toPublicFloorAccess(resolveFloorAccess(req, auth)),
@@ -2220,6 +2320,50 @@ export function startAmoraSyncScheduler(targetStore = defaultStore, opts = {}) {
   }, intervalMs);
 }
 
+export function createRustrakSyncRunner(targetStore = defaultStore, opts = {}) {
+  let inFlight = false;
+  return async () => {
+    if (inFlight) return { ran: false, reason: 'in_flight' };
+    inFlight = true;
+    try {
+      const env = opts.env || process.env;
+      if (!opts.env && opts.reloadEnv !== false) reloadMcpEnv(rootDir);
+      const runDb = 'db' in opts ? opts.db : opts.env ? null : defaultDb;
+      const st = getRustrakStatus(env, { db: runDb });
+      if (!st.configured) return { ran: false, reason: 'not_configured' };
+      const res = await syncAllRustrakIssues(targetStore, env, {
+        db: runDb,
+        amoraNotifier: opts.amoraNotifier ?? defaultAmoraNotifier,
+        origin: 'rustrak_poll',
+        scheduled: true,
+      });
+      if (res.imported > 0 || res.merged > 0) {
+        console.log(`[Rustrak Auto-Sync] Anomali melaporkan ${res.imported} isu baru (+${res.merged} korelasi) ke PM`);
+      }
+      return { ran: true, ...res };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Rustrak Auto-Sync gagal]', msg);
+      return { ran: false, reason: 'exception', error: msg };
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
+export function startRustrakSyncScheduler(targetStore = defaultStore, opts = {}) {
+  const runSync = createRustrakSyncRunner(targetStore, opts);
+  const rawMs = Number(process.env.RUSTRAK_SYNC_INTERVAL_MS || opts.intervalMs || 120_000);
+  const intervalMs = Number.isFinite(rawMs) && rawMs >= 15_000 ? rawMs : 120_000;
+  const bootTimer = setTimeout(() => {
+    runSync().catch((err) => console.error('[Rustrak Auto-Sync awal gagal]', err));
+  }, 8000);
+  bootTimer.unref?.();
+  return setInterval(() => {
+    runSync().catch((err) => console.error('[Rustrak Auto-Sync gagal]', err));
+  }, intervalMs);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const server = createWorkerServer({ coordinator: defaultCoordinator });
@@ -2229,4 +2373,5 @@ if (isMain) {
   defaultExecutor.startOrphanSweep?.();
   startAuditScheduler(defaultStore, defaultCoordinator);
   startAmoraSyncScheduler(defaultStore);
+  startRustrakSyncScheduler(defaultStore);
 }

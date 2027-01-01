@@ -11,7 +11,7 @@
  */
 import type { DeskState } from './office';
 
-export type TicketSource = 'whatsapp_amora' | 'amora';
+export type TicketSource = 'whatsapp_amora' | 'amora' | 'rustrak';
 export type TicketKind = 'request' | 'bug' | 'error';
 export type WorkflowStage =
   | 'intake_pm'
@@ -71,6 +71,33 @@ export interface AmoraCommentItem {
   attachments?: TicketAttachment[];
 }
 
+export interface RustrakObservabilityMeta {
+  provider: 'rustrak';
+  projectId: number;
+  issueId: string;
+  eventId?: string;
+  shortId?: string;
+  requestId?: string;
+  reportType: 'php_error' | 'js_error' | 'ux_symptom' | 'user_report';
+  severity?: 'tinggi' | 'sedang';
+  moduleAction?: string;
+  endpoint?: string;
+  operator?: string;
+  userReport?: string;
+  replayUrl?: string;
+  replayAvailable?: boolean;
+  replaySummary?: string;
+  stacktrace?: string;
+  rustrakUrl?: string;
+  firstSeen?: string;
+  lastSeen?: string;
+  eventCount?: number;
+  correlatedProjectIds?: number[];
+  triagedBy?: string;
+  triagedAt?: string;
+  resolvedInRustrak?: boolean;
+}
+
 export function attachmentDisplayName(att: TicketAttachment | string): string {
   return typeof att === 'string' ? att : att.name;
 }
@@ -93,6 +120,7 @@ export interface MaintenanceTicket {
   checklist?: TaskChecklistItem[];
   attachments?: (TicketAttachment | string)[];
   amoraComments?: AmoraCommentItem[];
+  observability?: RustrakObservabilityMeta;
   originalTitle?: string;
   clarifications?: TicketClarification[];
   reporter: string;
@@ -143,6 +171,10 @@ export interface AnomalyFinding {
   id: string;
   pdam: string;
   appKey: string;
+  source?: 'db_audit' | 'rustrak';
+  ticketId?: string;
+  replayUrl?: string;
+  rustrakUrl?: string;
   summary: string;
   count: number;
   reportedAt: string;
@@ -467,6 +499,7 @@ export function createTicket(
     checklist?: TaskChecklistItem[];
     attachments?: (TicketAttachment | string)[];
     amoraComments?: AmoraCommentItem[];
+    observability?: RustrakObservabilityMeta;
     reporter?: string;
     time?: string;
     requiresDbWrite?: boolean;
@@ -496,7 +529,8 @@ export function createTicket(
     ...(input.checklist?.length ? { checklist: input.checklist } : {}),
     ...(input.attachments?.length ? { attachments: input.attachments } : {}),
     ...(input.amoraComments?.length ? { amoraComments: input.amoraComments } : {}),
-    reporter: input.reporter?.trim() || (input.source === 'whatsapp_amora' ? `PIC ${input.pdam} (WA → Amora)` : `Internal Amora (${input.pdam})`),
+    ...(input.observability ? { observability: input.observability } : {}),
+    reporter: input.reporter?.trim() || (input.source === 'rustrak' ? `Anomali (Rustrak · ${input.pdam})` : input.source === 'whatsapp_amora' ? `PIC ${input.pdam} (WA → Amora)` : `Internal Amora (${input.pdam})`),
     stage: input.stage && input.stage in STAGE_INFO ? input.stage : 'intake_pm',
     pmClarifyCount: 0,
     forcePmReject: false,
@@ -748,7 +782,7 @@ export function deleteManualTicket(
 ): { state: WorkflowSimState; deleted: boolean; reason?: string } {
   const cur = state.tickets.find((t) => t.id === ticketId);
   if (!cur) return { state, deleted: false, reason: 'Task tidak ditemukan.' };
-  if (cur.externalId && String(cur.externalId).trim()) {
+  if (cur.externalId && String(cur.externalId).trim() && cur.source !== 'rustrak') {
     return {
       state,
       deleted: false,
@@ -1112,6 +1146,209 @@ export function triggerAnomaliReport(
   };
 }
 
+/**
+ * Alur Observability Rustrak -> Agen Anomali -> Laporan ke PM:
+ * - Agen Anomali membaca isu Rustrak + ringkasan replay (<=60 baris teks).
+ * - Jika sudah ada tiket terbuka dengan externalId atau requestId yang sama di aplikasi tersebut,
+ *   konteks Frontend (/1) & Backend (/2) digabung menjadi 1 tiket utuh tanpa duplikat.
+ * - Jika baru: buat tiket di stage `intake_pm` (menunggu klik Eksekusi PM), catat temuan Anomali,
+ *   dan picu animasi handoff 3D Anomali -> PM.
+ */
+export function reportRustrakBugToPm(
+  state: WorkflowSimState,
+  input: {
+    externalId: string;
+    pdam?: string;
+    appKey: string;
+    kind?: TicketKind;
+    title: string;
+    description?: string;
+    reporter?: string;
+    categories?: string[];
+    observability: RustrakObservabilityMeta;
+    time?: string;
+  },
+): { state: WorkflowSimState; ticket: MaintenanceTicket; finding?: AnomalyFinding; action: 'created' | 'merged' } {
+  const app = findApp(input.appKey);
+  const pdam = input.pdam?.trim() || FOCUS_SCOPE.pdam;
+  const nowClock = getClockPartsInZone(new Date(), JAKARTA_TIMEZONE);
+  const time = input.time?.trim() || nowClock.hm;
+  const reportedDate = nowClock.indoDate;
+  const anmActor = roleKeyForApp('anomali', app.key);
+  const pmActor = roleKeyForApp('pm', app.key);
+  const anmLabel = OWNER_LABEL[anmActor] ?? 'Anomali';
+  const obs = input.observability;
+  const reqId = obs.requestId?.trim() || '';
+
+  const existing = state.tickets.find((t) => {
+    if (t.source !== 'rustrak' || findApp(t.appKey).key !== app.key) return false;
+    if (t.externalId && t.externalId === input.externalId) return true;
+    if (reqId && t.stage !== 'done' && t.observability?.requestId === reqId) return true;
+    return false;
+  });
+
+  if (existing) {
+    const prevObs = existing.observability;
+    const mergedProjects = Array.from(
+      new Set([...(prevObs?.correlatedProjectIds ?? (prevObs ? [prevObs.projectId] : [])), obs.projectId]),
+    );
+    const combinedStack = [prevObs?.stacktrace, obs.stacktrace]
+      .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
+      .join('\n--- Korelasi Event ---\n')
+      .slice(0, 2400);
+    const mergedObs: RustrakObservabilityMeta = {
+      ...(prevObs || obs),
+      ...obs,
+      projectId: prevObs?.reportType === 'php_error' ? prevObs.projectId : obs.projectId,
+      issueId: prevObs?.issueId || obs.issueId,
+      reportType:
+        prevObs?.reportType === 'user_report' || obs.reportType === 'user_report'
+          ? 'user_report'
+          : prevObs?.reportType === 'php_error' || obs.reportType === 'php_error'
+            ? 'php_error'
+            : obs.reportType,
+      moduleAction: obs.moduleAction || prevObs?.moduleAction,
+      endpoint: obs.endpoint || prevObs?.endpoint,
+      operator: obs.operator || prevObs?.operator,
+      userReport: obs.userReport || prevObs?.userReport,
+      replayUrl: obs.replayUrl || prevObs?.replayUrl,
+      replayAvailable: Boolean(obs.replayAvailable || prevObs?.replayAvailable),
+      replaySummary: obs.replaySummary || prevObs?.replaySummary,
+      stacktrace: combinedStack || undefined,
+      rustrakUrl: obs.rustrakUrl || prevObs?.rustrakUrl,
+      eventCount: Math.max(Number(prevObs?.eventCount || 1), Number(obs.eventCount || 1)),
+      correlatedProjectIds: mergedProjects,
+      triagedBy: anmLabel,
+      triagedAt: new Date().toISOString(),
+    };
+    const mergedCategories = Array.from(new Set([...(existing.categories ?? []), ...(input.categories ?? [])]));
+    const updatedTicket: MaintenanceTicket = {
+      ...existing,
+      kind: mergedObs.reportType === 'ux_symptom' ? existing.kind : 'error',
+      description: input.description && input.description.length > (existing.description?.length || 0) ? input.description : existing.description,
+      categories: mergedCategories.length ? mergedCategories : existing.categories,
+      observability: mergedObs,
+    };
+    const nextState: WorkflowSimState = {
+      ...state,
+      enabled: true,
+      started: true,
+      tickets: state.tickets.map((t) => (t.id === existing.id ? updatedTicket : t)),
+      logs: [
+        {
+          id: `log-rst-merge-${Date.now()}-${state.seq}`,
+          ticketId: existing.id,
+          time,
+          stepNo: '10',
+          from: anmActor,
+          to: pmActor,
+          message: `${anmLabel} mengorelasikan data Rustrak Project #${obs.projectId} (Issue #${obs.issueId}) ke tiket ${existing.id}${reqId ? ` via request_id ${reqId}` : ''} dan memperbarui laporan ke PM.`,
+          kind: 'anomali' as const,
+        },
+        ...state.logs,
+      ].slice(0, 60),
+    };
+    return { state: nextState, ticket: updatedTicket, action: 'merged' };
+  }
+
+  const id = `AMR-${state.seq}`;
+  const title = input.title.trim() || `Bug Rustrak #${obs.issueId} (${app.nama})`;
+  const ticket: MaintenanceTicket = {
+    id,
+    externalId: input.externalId,
+    source: 'rustrak',
+    pdam,
+    appKey: app.key,
+    kind: input.kind ?? (obs.reportType === 'ux_symptom' ? 'bug' : 'error'),
+    title,
+    ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+    ...(input.categories?.length ? { categories: input.categories } : { categories: ['Rustrak'] }),
+    observability: { ...obs, triagedBy: anmLabel },
+    reporter: input.reporter?.trim() || `${anmLabel} (Rustrak)`,
+    stage: 'intake_pm',
+    pmClarifyCount: 0,
+    forcePmReject: false,
+    pmNotes: [],
+    reworkCount: 0,
+    forceQaFail: false,
+    qaNotes: [],
+    requiresDbWrite: false,
+    dbAdjustedByUser: false,
+    dbAdjustmentNote: null,
+    devBranch: null,
+    mergeStatus: 'none',
+    reportSummary: null,
+    createdAt: time,
+  };
+
+  const maxAnomNum = state.anomalies.reduce((max, a) => {
+    const m = /^ANM-(\d+)$/i.exec(a.id);
+    return m ? Math.max(max, Number(m[1])) : max;
+  }, 899);
+  const reportLabel =
+    obs.reportType === 'user_report'
+      ? 'Laporan User (Widget)'
+      : obs.reportType === 'php_error'
+        ? 'Error Backend PHP 500'
+        : obs.reportType === 'ux_symptom'
+          ? 'Gejala UX / Soft Error'
+          : 'Error Frontend JS';
+  const finding: AnomalyFinding = {
+    id: `ANM-${maxAnomNum + 1}`,
+    pdam,
+    appKey: app.key,
+    source: 'rustrak',
+    ticketId: id,
+    ...(obs.replayUrl ? { replayUrl: obs.replayUrl } : {}),
+    ...(obs.rustrakUrl ? { rustrakUrl: obs.rustrakUrl } : {}),
+    summary: `${reportLabel}: ${title} → dilaporkan ${anmLabel} ke PM (${id}).`,
+    count: 1,
+    reportedAt: time,
+    reportedDate,
+    details: [
+      {
+        judul: `${reportLabel}${obs.moduleAction ? ` · ${obs.moduleAction}` : ''}`,
+        rincian: [obs.userReport ? `Keterangan: "${obs.userReport}"` : title, obs.operator ? `Operator: ${obs.operator}` : '', obs.replayAvailable ? 'Replay rrweb tersedia (diringkas lokal)' : '']
+          .filter(Boolean)
+          .join(' · '),
+        tabel: `Rustrak #${obs.projectId}/${obs.issueId}${reqId ? ` · ${reqId}` : ''}`,
+        jumlah: obs.eventCount || 1,
+        tingkat: obs.severity === 'sedang' ? 'sedang' : 'tinggi',
+      },
+    ],
+  };
+
+  const nextState: WorkflowSimState = {
+    ...state,
+    enabled: true,
+    started: true,
+    seq: state.seq + 1,
+    tickets: [ticket, ...state.tickets],
+    anomalies: [finding, ...state.anomalies].slice(0, 16),
+    logs: [
+      {
+        id: `log-rst-report-${Date.now()}-${state.seq}`,
+        ticketId: id,
+        time,
+        stepNo: '10',
+        from: anmActor,
+        to: pmActor,
+        message: `${anmLabel} membaca isu Rustrak #${obs.projectId}/${obs.issueId}${obs.replayAvailable ? ' (+ ringkasan replay)' : ''} dan melaporkannya ke PM sebagai ${id}: "${title}". Menunggu klik Eksekusi PM.`,
+        kind: 'anomali' as const,
+      },
+      ...state.logs,
+    ].slice(0, 60),
+    handoff: {
+      from: anmActor,
+      to: pmActor,
+      color: COLOR_MAP[anmActor] ?? COLOR_MAP.anomali!,
+      label: `${id} · Anomali → PM (Rustrak)`,
+      ts: Date.now(),
+    },
+  };
+  return { state: nextState, ticket, finding, action: 'created' };
+}
+
 export function clearAnomalies(state: WorkflowSimState, appKey?: string): WorkflowSimState {
   const key = appKey ? findApp(appKey).key : null;
   if (!key) {
@@ -1152,9 +1389,10 @@ export function summarizeLatestAnomalies(
   const auditCountByApp: Record<string, number> = {};
   for (const a of scopedAll) {
     const key = findApp(a.appKey).key;
+    const mapKey = a.source === 'rustrak' ? `${key}:rustrak` : key;
     auditCountByApp[key] = (auditCountByApp[key] ?? 0) + 1;
-    if (!latestMap.has(key)) {
-      latestMap.set(key, a);
+    if (!latestMap.has(mapKey)) {
+      latestMap.set(mapKey, a);
     }
   }
   const latestByApp = Array.from(latestMap.values());
@@ -1244,12 +1482,15 @@ export function applyWorkflowToDesks(
 
     if (key === 'anomali') {
       if (isRecentAnomaliHandoff && latestAnomali) {
+        const isRustrak = latestAnomali.source === 'rustrak';
         return applyDeskPhase({
           ...d,
-          doing: { activity: 'kerja', label: `lapor ${latestAnomali.count} anomali ke PM` },
-          bubble: `Melaporkan ${latestAnomali.count} temuan anomali ${latestAnomali.pdam} (${latestAnomali.id}) ke PM.`,
-          waiting: [`Sampaikan ${latestAnomali.count} temuan ${latestAnomali.pdam} (${findApp(latestAnomali.appKey).nama}) ke PM`],
-          urgent: latestAnomali.count > 0 ? [`${latestAnomali.count} temuan anomali belum selesai`] : [],
+          doing: { activity: 'kerja', label: isRustrak ? `lapor bug Rustrak ke PM` : `lapor ${latestAnomali.count} anomali ke PM` },
+          bubble: isRustrak
+            ? `Membaca isu Rustrak & melaporkan ${latestAnomali.ticketId || latestAnomali.id} ke PM untuk ditindaklanjuti.`
+            : `Melaporkan ${latestAnomali.count} temuan anomali ${latestAnomali.pdam} (${latestAnomali.id}) ke PM.`,
+          waiting: [isRustrak ? `Lapor bug Rustrak ${latestAnomali.ticketId || latestAnomali.id} ke PM` : `Sampaikan ${latestAnomali.count} temuan ${latestAnomali.pdam} (${findApp(latestAnomali.appKey).nama}) ke PM`],
+          urgent: latestAnomali.count > 0 ? [isRustrak ? `Bug Rustrak ${latestAnomali.ticketId || ''} menunggu review PM` : `${latestAnomali.count} temuan anomali belum selesai`] : [],
         });
       }
       if (hasLatestUnresolved && latestAnomali) {
@@ -1270,11 +1511,14 @@ export function applyWorkflowToDesks(
 
     if (key === 'pm') {
       if (isRecentAnomaliHandoff && latestAnomali) {
+        const isRustrak = latestAnomali.source === 'rustrak';
         return applyDeskPhase({
           ...d,
-          doing: { activity: 'laporan', label: `terima audit ${latestAnomali.pdam}` },
-          bubble: `Menerima laporan ${latestAnomali.count} anomali ${latestAnomali.pdam} dari agen Anomali.`,
-          waiting: latestAnomali.count > 0 ? [`Tindak lanjuti ${latestAnomali.count} anomali ${latestAnomali.pdam}`] : [],
+          doing: { activity: 'laporan', label: isRustrak ? `terima bug Rustrak (${latestAnomali.ticketId || ''})` : `terima audit ${latestAnomali.pdam}` },
+          bubble: isRustrak
+            ? `Menerima laporan bug Rustrak ${latestAnomali.ticketId || latestAnomali.id} dari agen Anomali — siap klik Eksekusi.`
+            : `Menerima laporan ${latestAnomali.count} anomali ${latestAnomali.pdam} dari agen Anomali.`,
+          waiting: latestAnomali.count > 0 ? [isRustrak ? `Review & eksekusi ${latestAnomali.ticketId || latestAnomali.id}` : `Tindak lanjuti ${latestAnomali.count} anomali ${latestAnomali.pdam}`] : [],
           urgent: [],
         });
       }

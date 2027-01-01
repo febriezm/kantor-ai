@@ -417,7 +417,8 @@ export function authorizeApiRequest(req, pathname, env = process.env, opts = {})
     pathname === '/api/auth/session' ||
     pathname === '/api/auth/login' ||
     pathname === '/api/auth/logout' ||
-    pathname === '/api/amora/webhook'
+    pathname === '/api/amora/webhook' ||
+    pathname === '/api/rustrak/webhook'
   ) {
     return { ok: true, status: 200 };
   }

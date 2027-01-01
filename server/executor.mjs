@@ -257,9 +257,19 @@ const HEAVY_TASK_RE =
   /\b(database|db|tabel|table|kolom(?!\s+(?:header|tabel))|migrasi|migration|alter|create\s+table|procedure|stored\s+proc|sp_|trigger|sql|query|join|index|indeks|pdf|excel|word|export|ekspor|cetak|import|impor|rumus|kalkulasi|hitung|posting|unposting|verifikasi|unverif|auth|login|password|bcrypt|rbac|hak\s+akses|upload|api|endpoint|fitur\s+baru|modul\s+baru|crud|stok\s+minus|saldo|selisih|mutasi|jurnal|neraca)\b/i;
 
 /** Tentukan profil eksekusi ('fast' untuk task UI/teks ringan, 'full' untuk fitur/bug/DB). */
+export function resolveTicketBranchSlug(ticket, app) {
+  if (ticket?.devBranch && String(ticket.devBranch).trim()) return String(ticket.devBranch).trim();
+  if (ticket?.source === 'rustrak' && ticket?.observability?.issueId) {
+    const safeIssue = String(ticket.observability.issueId).toLowerCase().replace(/[^a-z0-9_-]+/g, '').slice(0, 24) || ticket.id.toLowerCase();
+    return `fix/rustrak-${safeIssue}-${app.key}`;
+  }
+  return `${ticket.kind === 'request' ? 'feat' : 'fix'}/${ticket.id.toLowerCase()}-${app.key}`;
+}
+
 export function classifyExecutionProfile(ticket, executionSpeed = 'auto') {
   if (executionSpeed === 'fast') return 'fast';
   if (executionSpeed === 'full') return 'full';
+  if (ticket?.source === 'rustrak' || ticket?.observability) return 'full';
   if (!ticket || ticket.requiresDbWrite) return 'full';
   if (Array.isArray(ticket.attachments) && ticket.attachments.length > 0) return 'full';
   const text = String(ticket.title || '');
@@ -310,7 +320,7 @@ export function buildAgySpawnConfig({ prompt, app, cwdOverride = '', profile = '
 export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
   const app = findApp(ticket.appKey);
   const profile = opts.profile || classifyExecutionProfile(ticket, opts.executionSpeed || 'auto');
-  const branchSlug = `${ticket.kind === 'request' ? 'feat' : 'fix'}/${ticket.id.toLowerCase()}-${app.key}`;
+  const branchSlug = resolveTicketBranchSlug(ticket, app);
   const targetDir = opts.workDir || resolveAppRepoPath(app);
   const candidates = opts.candidates ?? discoverCandidateModuleFiles(targetDir, ticket.title);
   const branchPrep = opts.branchPrep ?? null;
@@ -368,8 +378,31 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
       : '',
   ].filter(Boolean);
   const attachmentLines = Array.isArray(opts.attachmentLines) ? opts.attachmentLines : [];
+  const obs = ticket.observability || null;
+  const observabilityBlock = obs
+    ? [
+        `LAPORAN BUG OBSERVABILITY (DIBACA AGEN ANOMALI -> DILAPORKAN KE PM):`,
+        `- Sumber: Rustrak Project #${obs.projectId} · Issue #${obs.issueId}${obs.correlatedProjectIds && obs.correlatedProjectIds.length > 1 ? ` (Korelasi Project: ${obs.correlatedProjectIds.join(', ')})` : ''}`,
+        `- Jenis Kendala: ${obs.reportType} · Tingkat: ${(obs.severity || 'tinggi').toUpperCase()}${obs.eventCount ? ` · Kejadian: ${obs.eventCount}x` : ''}`,
+        ...(obs.moduleAction ? [`- Modul / Action: ${obs.moduleAction}`] : []),
+        ...(obs.endpoint ? [`- Endpoint / URL: ${obs.endpoint}`] : []),
+        ...(obs.operator ? [`- Operator Pelapor: ${obs.operator}`] : []),
+        ...(obs.userReport ? [`- Keterangan User (Widget Lapor Kendala): "${obs.userReport}"`] : []),
+        ...(obs.requestId ? [`- Korelasi Request ID: ${obs.requestId}`] : []),
+        ...(obs.replayUrl ? [`- Link Replay rrweb (untuk verifikasi visual manusia/laporan): ${obs.replayUrl}`] : []),
+        ...(obs.rustrakUrl ? [`- Link Issue Rustrak: ${obs.rustrakUrl}`] : []),
+        ...(obs.stacktrace ? [`- Stacktrace & Payload Tersensor:\n${obs.stacktrace}`] : []),
+        ...(obs.replaySummary ? [`- Kronologi Layar User (ringkasan lokal <=60 baris, TANPA raw JSON rrweb):\n${obs.replaySummary}`] : []),
+        `- GUARDRAIL WAJIB BUGFIX OBSERVABILITY:`,
+        `  1. DILARANG mengubah .env, composer.json, vendor/, node_modules/, atau file migrasi DB tanpa izin; fokus hanya pada file relevan.`,
+        `  2. Pertahankan pola SentryBootstrap::captureException() + HTTP 500 JSON untuk pure error (JANGAN kirim error validasi bisnis / FK-1451 ke Rustrak).`,
+        `  3. DILARANG membaca file raw .json.gz replay — gunakan ringkasan teks kronologi di atas saja.`,
+        `  4. WAJIB lulus php -l / node --check di branch terisolasi "${branchSlug}" dan BERHENTI untuk review DiffModal PM (JANGAN merge/push langsung ke development/production).`,
+      ]
+    : [];
   const amoraMetaBlock = [
     ...(metaDetails.length ? [`DETAIL FORM TASK:`, ...metaDetails] : []),
+    ...observabilityBlock,
     ...attachmentLines,
   ];
 
@@ -971,7 +1004,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       { ...ticket, title: candidateSearchText },
       aiCfg.executionSpeed || 'auto',
     );
-    const branchSlug = ticket.devBranch || `${ticket.kind === 'request' ? 'feat' : 'fix'}/${ticket.id.toLowerCase()}-${app.key}`;
+    const branchSlug = resolveTicketBranchSlug(ticket, app);
     const workMode = getWorktreeMode();
     const branchPrep = await prepareWorkspaceFn(resolvedRepoPath, ticket.id, branchSlug, workMode);
     const workDir = branchPrep?.workDir && fs.existsSync(branchPrep.workDir) ? branchPrep.workDir : resolvedRepoPath;

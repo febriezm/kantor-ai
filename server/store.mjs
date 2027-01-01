@@ -16,6 +16,7 @@ import {
   mergeTicketBranch,
   moveTicketStage,
   removeDeletedAmoraTickets,
+  reportRustrakBugToPm,
   syncTicketChecklist,
   triggerAnomaliReport,
 } from '../src/workflow.ts';
@@ -137,6 +138,19 @@ export function createWorkflowStore(rootDir, optsOrFile) {
     toggleNextBug: () => {
       const cur = state.tickets.find((x) => x.id === state.activeTicketId);
       return save(markNextQaFail({ ...state, enabled: true }, !(cur?.forceQaFail)));
+    },
+    reportRustrakBug: (input) => {
+      const out = reportRustrakBugToPm(state, { ...input, time: input.time || hmNow() });
+      save(out.state);
+      return out;
+    },
+    markRustrakResolved: (ticketId) => {
+      const nextTickets = state.tickets.map((t) =>
+        t.id === ticketId && t.observability
+          ? { ...t, observability: { ...t.observability, resolvedInRustrak: true } }
+          : t,
+      );
+      return save({ ...state, tickets: nextTickets });
     },
     auditAnomalies: (opts = {}) => save(triggerAnomaliReport(state, opts)),
     clearAnomalies: (appKey) => save(clearAnomalies(state, appKey)),
