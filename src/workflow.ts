@@ -93,6 +93,7 @@ export interface RustrakObservabilityMeta {
   lastSeen?: string;
   eventCount?: number;
   correlatedProjectIds?: number[];
+  correlatedIssues?: { projectId: number; issueId: string }[];
   triagedBy?: string;
   triagedAt?: string;
   resolvedInRustrak?: boolean;
@@ -995,7 +996,9 @@ export function advanceSimulation(
       nextStage = 'qa_rework';
       reworkCount += 1;
       forceQaFail = false;
-      const note = `Temuan QA #${reworkCount}: validasi edge-case pada ${app.modulUtama[0] ?? app.nama} masih perlu diperbaiki.`;
+      const note = opts?.reason?.trim()
+        ? `Temuan QA #${reworkCount}: ${opts.reason.trim()}`
+        : `Temuan QA #${reworkCount}: validasi edge-case pada ${app.modulUtama[0] ?? app.nama} masih perlu diperbaiki.`;
       qaNotes.push(note);
       stepNo = '4b';
       from = 'tester';
@@ -1192,6 +1195,16 @@ export function reportRustrakBugToPm(
     const mergedProjects = Array.from(
       new Set([...(prevObs?.correlatedProjectIds ?? (prevObs ? [prevObs.projectId] : [])), obs.projectId]),
     );
+    const prevIssues = Array.isArray(prevObs?.correlatedIssues) && prevObs.correlatedIssues.length > 0
+      ? prevObs.correlatedIssues
+      : prevObs?.projectId && prevObs?.issueId
+        ? [{ projectId: prevObs.projectId, issueId: prevObs.issueId }]
+        : [];
+    const issuePairsMap = new Map<string, { projectId: number; issueId: string }>();
+    for (const item of [...prevIssues, { projectId: obs.projectId, issueId: obs.issueId }]) {
+      if (item.projectId && item.issueId) issuePairsMap.set(`${item.projectId}:${item.issueId}`, item);
+    }
+    const mergedIssues = Array.from(issuePairsMap.values());
     const combinedStack = [prevObs?.stacktrace, obs.stacktrace]
       .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
       .join('\n--- Korelasi Event ---\n')
@@ -1218,6 +1231,7 @@ export function reportRustrakBugToPm(
       rustrakUrl: obs.rustrakUrl || prevObs?.rustrakUrl,
       eventCount: Math.max(Number(prevObs?.eventCount || 1), Number(obs.eventCount || 1)),
       correlatedProjectIds: mergedProjects,
+      correlatedIssues: mergedIssues,
       triagedBy: anmLabel,
       triagedAt: new Date().toISOString(),
     };
@@ -1263,7 +1277,14 @@ export function reportRustrakBugToPm(
     title,
     ...(input.description?.trim() ? { description: input.description.trim() } : {}),
     ...(input.categories?.length ? { categories: input.categories } : { categories: ['Rustrak'] }),
-    observability: { ...obs, triagedBy: anmLabel },
+    observability: {
+      ...obs,
+      correlatedIssues:
+        Array.isArray(obs.correlatedIssues) && obs.correlatedIssues.length > 0
+          ? obs.correlatedIssues
+          : [{ projectId: obs.projectId, issueId: obs.issueId }],
+      triagedBy: anmLabel,
+    },
     reporter: input.reporter?.trim() || `${anmLabel} (Rustrak)`,
     stage: 'intake_pm',
     pmClarifyCount: 0,

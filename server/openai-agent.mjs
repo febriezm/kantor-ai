@@ -388,6 +388,7 @@ function cleanExtraBodyInput(raw) {
       delete c.messages;
       delete c.input;
       delete c.tools;
+      delete c.stream;
       return c;
     }
   } catch {
@@ -437,6 +438,7 @@ async function callModelTurn({
       bodyObj = {
         ...extra,
         model,
+        stream: false,
         max_tokens: Number(extra.max_tokens) || 8192,
         system: systemPrompt,
         tools: anthropicToolsSchema(),
@@ -447,6 +449,7 @@ async function callModelTurn({
       bodyObj = {
         ...extra,
         model,
+        stream: false,
         instructions: systemPrompt,
         tools: responsesToolsSchema(),
         input: messages,
@@ -456,6 +459,7 @@ async function callModelTurn({
       bodyObj = {
         ...extra,
         model,
+        stream: false,
         temperature: extra.temperature ?? 0.15,
         tools: openAiToolsSchema(),
         tool_choice: 'auto',
@@ -470,6 +474,7 @@ async function callModelTurn({
       signal: controller.signal,
     });
     const rawText = await resp.text();
+    const contentType = String(resp.headers.get('content-type') || '');
     let json = null;
     try {
       json = rawText ? JSON.parse(rawText) : null;
@@ -481,6 +486,46 @@ async function callModelTurn({
       const err = new Error(`API ${protocol} HTTP ${resp.status}: ${msg}`);
       err.status = resp.status;
       throw err;
+    }
+    if (!json && (contentType.includes('text/event-stream') || /^data:/m.test(rawText))) {
+      // Fallback bila upstream tetap memaksa SSE meski stream=false
+      let textAcc = '';
+      let reasoningAcc = '';
+      let usageAcc = null;
+      const tcMap = new Map();
+      for (const line of String(rawText || '').split(/\r?\n/)) {
+        const s = line.trim();
+        if (!s.startsWith('data:')) continue;
+        const chunk = s.slice(5).trim();
+        if (!chunk || chunk === '[DONE]') continue;
+        try {
+          const obj = JSON.parse(chunk);
+          const d = obj?.choices?.[0]?.delta || {};
+          if (typeof d.content === 'string') textAcc += d.content;
+          if (typeof d.reasoning_content === 'string') reasoningAcc += d.reasoning_content;
+          if (Array.isArray(d.tool_calls)) {
+            for (const tc of d.tool_calls) {
+              const idx = Number(tc.index ?? 0);
+              const prev = tcMap.get(idx) || { id: tc.id || `call_${idx}`, type: 'function', function: { name: '', arguments: '' } };
+              if (tc.id) prev.id = tc.id;
+              if (tc.function?.name) prev.function.name += tc.function.name;
+              if (tc.function?.arguments) prev.function.arguments += tc.function.arguments;
+              tcMap.set(idx, prev);
+            }
+          }
+          if (obj?.usage) usageAcc = obj.usage;
+        } catch {
+          /* abaikan chunk rusak */
+        }
+      }
+      const assembledCalls = [...tcMap.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v).filter((c) => c.function.name);
+      return {
+        choices: [{ message: { role: 'assistant', content: textAcc || null, ...(reasoningAcc ? { reasoning_content: reasoningAcc } : {}), ...(assembledCalls.length ? { tool_calls: assembledCalls } : {}) } }],
+        usage: usageAcc || undefined,
+      };
+    }
+    if (!json || typeof json !== 'object') {
+      throw new Error(`API ${protocol} mengembalikan respons bukan JSON valid: ${rawText.slice(0, 180) || '(kosong)'}`);
     }
     return json;
   } finally {
@@ -672,10 +717,14 @@ export async function runApiCodingAgent({
 
       const msg = resp?.choices?.[0]?.message || {};
       const contentStr = typeof msg.content === 'string' ? msg.content.trim() : '';
+      const reasoningStr = typeof msg.reasoning_content === 'string' ? msg.reasoning_content.trim() : '';
       const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
       if (contentStr) {
         finalText = contentStr;
         onLog(`[Turn ${turn}] ${contentStr.slice(0, 400)}`);
+      } else if (reasoningStr) {
+        if (toolCalls.length === 0) finalText = reasoningStr;
+        onLog(`[Turn ${turn} · reasoning] ${reasoningStr.slice(0, 300)}`);
       }
       onEvent({ usage: { ...usageTotal }, model });
 
@@ -686,6 +735,7 @@ export async function runApiCodingAgent({
       messages.push({
         role: 'assistant',
         content: msg.content ?? null,
+        ...(typeof msg.reasoning_content === 'string' ? { reasoning_content: msg.reasoning_content } : {}),
         tool_calls: toolCalls,
       });
 
@@ -693,10 +743,23 @@ export async function runApiCodingAgent({
         if (signal?.aborted) throw new Error('Eksekusi dihentikan oleh pengguna.');
         const fnName = tc?.function?.name || '';
         let parsedArgs = {};
+        let parseErr = null;
         try {
           parsedArgs = tc?.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-        } catch {
-          parsedArgs = {};
+        } catch (e) {
+          parseErr = e instanceof Error ? e.message : 'JSON tidak valid';
+        }
+        if (parseErr) {
+          onLog(`[Tool ${fnName}] Argumen JSON rusak: ${parseErr}`);
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify({
+              ok: false,
+              error: `Argumen JSON untuk tool "${fnName}" tidak valid (${parseErr}). Kirim ulang pemanggilan tool dengan JSON lengkap & valid.`,
+            }),
+          });
+          continue;
         }
         const [icon, title, detail] = summarizeToolFeed(fnName, parsedArgs);
         onEvent({ icon, title, detail, kind: 'tool', usage: { ...usageTotal } });

@@ -364,6 +364,46 @@ export function createApiHandler(opts = {}) {
       }
       return { ok: true, floorAccess: fa };
     };
+    const checkProviderAccess = (r, rs, authObj, accountId = '') => {
+      const fa = resolveFloorAccess(r, authObj);
+      if (!fa.anyRequired) return { ok: true, floorAccess: fa };
+      const cleanId = String(accountId || '').trim().toLowerCase();
+      const aiSnap = aiStore.get?.() || {};
+      const boundFloors = [];
+      if (cleanId) {
+        for (const fl of ['1', '2']) {
+          const usedByFloor = aiSnap.floorOverrides?.[fl]?.accountId === cleanId;
+          const usedByRole = Object.values(aiSnap.roleOverrides?.[fl] || {}).some((ro) => ro?.accountId === cleanId);
+          if (usedByFloor || usedByRole) boundFloors.push(fl);
+        }
+      }
+      for (const fl of boundFloors) {
+        const flInfo = fa.floors[fl];
+        if (flInfo?.required && !flInfo.unlocked) {
+          db?.logSecurityEvent?.('floor', 'provider_access_denied', `Lt.${fl} ${r.method} ${p} (${cleanId})`);
+          json(rs, 403, {
+            ok: false,
+            floorLocked: true,
+            floor: Number(fl),
+            error: `Provider ini dipakai oleh Lantai ${fl}. Buka Key Lantai ${fl} terlebih dahulu untuk mengubahnya.`,
+            floorAccess: toPublicFloorAccess(fa),
+          });
+          return { ok: false, floorAccess: fa };
+        }
+      }
+      const anyUnlocked = Object.values(fa.floors).some((f) => f.unlocked);
+      if (!anyUnlocked) {
+        db?.logSecurityEvent?.('floor', 'provider_access_denied', `all_locked ${r.method} ${p}`);
+        json(rs, 403, {
+          ok: false,
+          floorLocked: true,
+          error: 'Semua lantai masih terkunci. Buka minimal satu Key Lantai terlebih dahulu untuk mengelola provider AI.',
+          floorAccess: toPublicFloorAccess(fa),
+        });
+        return { ok: false, floorAccess: fa };
+      }
+      return { ok: true, floorAccess: fa };
+    };
     if (req.method === 'OPTIONS') {
       const origin = String(req.headers?.origin || '').trim();
       if (origin && !resolveCorsOrigin(req, process.env)) {
@@ -709,18 +749,21 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/accounts') {
         const body = await readBody(req);
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = aiStore.upsertAccount?.(body) ?? { ok: false, error: 'Pool akun belum didukung.', ai: aiStore.get() };
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'DELETE' && p === '/api/ai/accounts') {
         const id = url.searchParams.get('id') || '';
+        if (!checkProviderAccess(req, res, auth, id).ok) return;
         const out = aiStore.deleteAccount?.(id) ?? { ok: false, error: 'Pool akun belum didukung.', ai: aiStore.get() };
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/accounts/activate') {
         const body = await readBody(req);
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         executor.stopExecution?.();
         const out = await (aiStore.activateAccount?.(body.id, { mode: body.mode }) ?? {
           ok: false,
@@ -733,6 +776,7 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/accounts/test') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = await (aiStore.testAccountConnection?.(body) ?? Promise.resolve({ ok: false, error: 'Tes provider belum didukung.' }));
         return json(res, out.ok ? 200 : 400, out);
       }
@@ -758,6 +802,7 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/accounts/auto-swap') {
         const body = await readBody(req);
+        if (!checkProviderAccess(req, res, auth).ok) return;
         const ai = aiStore.updateAutoSwap?.(body) ?? aiStore.get();
         return json(res, 200, { ok: true, autoSwap: ai.autoSwap, ai });
       }
@@ -765,6 +810,7 @@ export function createApiHandler(opts = {}) {
       // ─── Hermes-Parity Providers Manager API (`/api/ai/providers/*`) ────────
       if (req.method === 'POST' && p === '/api/ai/providers/probe') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         if (body.all) {
           const out = await providerMonitor.runCheck(true);
           return json(res, 200, out);
@@ -775,24 +821,28 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/providers/refresh-models') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = await (aiStore.refreshProviderModels?.(body.id) ?? Promise.resolve({ ok: false, error: 'Refresh model belum didukung.' }));
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/providers/test-chat') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = await (aiStore.testProviderChat?.(body) ?? Promise.resolve({ ok: false, error: 'Test Chat belum didukung.' }));
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/providers/parse-import') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth).ok) return;
         const out = await (aiStore.parseImportText?.(body.text || '', { probe: body.probe !== false }) ?? Promise.resolve({ ok: false, message: 'Parse import belum didukung.' }));
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/providers/duplicate') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = aiStore.duplicateProvider?.(body.id, body.label) ?? { ok: false, error: 'Duplikasi provider belum didukung.' };
         return json(res, out.ok ? 200 : 400, out);
       }
@@ -803,6 +853,7 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/providers/fallback') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = aiStore.updateFallbackChain?.(body) ?? { ok: false, error: 'Fallback chain belum didukung.' };
         return json(res, out.ok ? 200 : 400, out);
       }
@@ -815,6 +866,7 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/providers/pool') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out =
           body.action === 'remove'
             ? (aiStore.removeProviderPoolKey?.(body.id, body.keyId) ?? { ok: false, error: 'Key pool belum didukung.' })
@@ -824,6 +876,7 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/providers/models') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = aiStore.updateProviderModels?.(body.id, {
           models: body.models,
           preferredModel: body.preferredModel,
@@ -839,6 +892,7 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/providers/import') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth).ok) return;
         const out = aiStore.importProvidersSafe?.(body.endpoints ?? body) ?? { ok: false, error: 'Import provider belum didukung.' };
         return json(res, out.ok ? 200 : 400, out);
       }
@@ -849,10 +903,12 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/providers/monitor') {
         const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth).ok) return;
         return json(res, 200, { ok: true, monitor: providerMonitor.saveConfig(body) });
       }
 
       if (req.method === 'POST' && p === '/api/ai/providers/monitor/test') {
+        if (!checkProviderAccess(req, res, auth).ok) return;
         const out = await providerMonitor.runCheck(true);
         return json(res, 200, out);
       }
@@ -1150,7 +1206,7 @@ export function createApiHandler(opts = {}) {
         }
         executor.notifyStageProgress?.(tk, 'advance');
         const managedByExecutorDone = Boolean(tk?.stage === 'done' && executor.getStatus?.()?.runningTicketId === tk.id);
-        if (tk?.externalId && !managedByExecutorDone) {
+        if (tk?.externalId && tk.source !== 'rustrak' && !managedByExecutorDone) {
           syncTicketProgressToAmora(process.env, tk, { db, rootDir, appKey: tk.appKey }).catch(() => undefined);
         }
         let emailNotify = null;
@@ -1428,12 +1484,15 @@ export function createApiHandler(opts = {}) {
       if (req.method === 'POST' && p === '/api/anomalies/audit') {
         const body = await readBody(req);
         const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
+        const auditFloorKey = String(floorOfApp(appKey));
         if (!checkFloorAccess(req, res, auth, floorOfApp(appKey)).ok) return;
         const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
-        if (!acct?.signedIn || aiStore.get().loginSession?.active) {
+        const aiSnap = aiStore.get();
+        const floorReady = Boolean(aiSnap?.floorReadiness?.[auditFloorKey]?.ready);
+        if (!floorReady && (!acct?.signedIn || aiSnap.loginSession?.active)) {
           return json(res, 400, {
             ok: false,
-            error: 'Akun Antigravity belum login atau sedang ganti akun. Cek anomali dinonaktifkan sementara.',
+            error: 'Engine AI lantai ini belum siap. Login Antigravity atau pilih provider di Setting → Providers.',
             state: store.get(),
           });
         }
@@ -1809,13 +1868,30 @@ export function createApiHandler(opts = {}) {
         if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
         const projectId = Number(body.projectId || tk?.observability?.projectId || 0);
         const issueId = String(body.issueId || tk?.observability?.issueId || '').trim();
-        if (!projectId || !issueId) {
+        const correlatedList = Array.isArray(tk?.observability?.correlatedIssues) && tk.observability.correlatedIssues.length > 0
+          ? tk.observability.correlatedIssues
+          : projectId && issueId
+            ? [{ projectId, issueId }]
+            : [];
+        if (correlatedList.length === 0) {
           return json(res, 400, { ok: false, error: 'Parameter projectId & issueId Rustrak wajib tersedia.' });
         }
         const cfg = resolveRustrakFloorConfig(floorNum, process.env, { db });
-        const out = await resolveRustrakIssue(cfg, projectId, issueId);
-        if (out.ok && tk) store.markRustrakResolved(tk.id);
-        return json(res, out.ok ? 200 : 502, { ...out, state: store.get() });
+        const resolvedIssues = [];
+        const errors = [];
+        for (const pair of correlatedList) {
+          const r = await resolveRustrakIssue(cfg, pair.projectId, pair.issueId);
+          if (r.ok) resolvedIssues.push(pair);
+          else errors.push(`#${pair.projectId}/${pair.issueId}: ${r.error || 'gagal'}`);
+        }
+        const ok = resolvedIssues.length > 0 && errors.length === 0;
+        if (resolvedIssues.length > 0 && tk) store.markRustrakResolved(tk.id);
+        return json(res, resolvedIssues.length > 0 ? 200 : 502, {
+          ok,
+          resolvedIssues,
+          ...(errors.length ? { errors, error: errors.join('; ') } : {}),
+          state: store.get(),
+        });
       }
 
       if (req.method === 'POST' && p === '/api/connections/test') {

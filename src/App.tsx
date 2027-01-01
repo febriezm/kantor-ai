@@ -448,7 +448,15 @@ function AppContent() {
   }, [p.lapse, p.rec, authSession.checked, authSession.authRequired, authSession.authenticated, workerOnline, setupScopeKey, setupDismissKey, setupSummary, aiOpen, toastCtx]);
 
   const currentFloorNum = floorView === 2 ? 2 : 1;
-  const floorEngineReady = Boolean(aiSettings?.floorReadiness?.[String(currentFloorNum) as '1' | '2']?.ready);
+  const isFloorAiReady = (fl: 1 | 2) =>
+    Boolean(
+      aiSettings?.floorReadiness?.[String(fl) as '1' | '2']?.ready ||
+        (aiSettings?.account?.signedIn && !aiSettings?.loginSession?.active),
+    );
+  const floorEngineReady =
+    floorView === 'all'
+      ? Boolean(aiSettings?.floorReadiness?.['1']?.ready || aiSettings?.floorReadiness?.['2']?.ready)
+      : Boolean(aiSettings?.floorReadiness?.[String(currentFloorNum) as '1' | '2']?.ready);
   const aiLockedNow = Boolean(
     workerOnline && aiSettings && !floorEngineReady && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
   );
@@ -462,11 +470,12 @@ function AppContent() {
 
   const handleAuditAnomali = async (targetAppKey?: string) => {
     const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
-    const targetFl = findApp(key).floor;
+    const targetFl = findApp(key).floor as 1 | 2;
     const flAuth = floorAccess?.floors?.[String(targetFl)];
-    if (auditBusy || aiLockedNow || (workerOnline && flAuth?.required && !flAuth.unlocked)) {
-      if (aiLockedNow) {
-        setSyncNotice('Akun Antigravity belum login. Cek anomali dikunci sampai login selesai.');
+    const auditAiLocked = Boolean(workerOnline && aiSettings && !isFloorAiReady(targetFl));
+    if (auditBusy || auditAiLocked || (workerOnline && flAuth?.required && !flAuth.unlocked)) {
+      if (auditAiLocked) {
+        setSyncNotice(`Engine AI Lantai ${targetFl} belum siap. Login Antigravity atau pilih provider di Setting → Providers.`);
       } else if (flAuth?.required && !flAuth.unlocked) {
         setSyncNotice(`🔑 Akses Lantai ${targetFl} terkunci. Masukkan Key Lantai ${targetFl} di panel Maintenance PDAM.`);
         setSimOpen(true);
@@ -808,8 +817,13 @@ function AppContent() {
     }
   };
   const executeTicket = async (ticketId: string, focusChecklist?: TaskChecklistItem[]) => {
-    if (pendingExecTicketId || aiLockedNow) return;
+    if (pendingExecTicketId) return;
     const tk = sim.tickets.find((x) => x.id === ticketId);
+    const tkFloor = (tk ? findApp(tk.appKey).floor : currentFloorNum) as 1 | 2;
+    if (workerOnline && aiSettings && !isFloorAiReady(tkFloor)) {
+      setSyncNotice(`Engine AI Lantai ${tkFloor} belum siap. Login Antigravity atau pilih provider di Setting → Providers.`);
+      return;
+    }
     const ownerStage = tk && tk.stage !== 'done' ? (tk.stage === 'pm_clarify' ? 'intake_pm' : tk.stage) : null;
     const ownerActor = tk && ownerStage ? roleKeyForApp(STAGE_INFO[ownerStage].owner, tk.appKey) : null;
     setPendingExecTicketId(ticketId);

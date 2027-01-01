@@ -20,6 +20,41 @@ export const MONITOR_INTERVALS_MS = {
   '6h': 6 * 60 * 60_000,
 };
 
+const BLOCKED_LOOPBACK_PORTS = new Set([22, 25, 80, 443, 3001, 3306, 5432, 6379, 8090, 8091, 9000, 27017]);
+
+/** Guard anti-SSRF untuk URL provider (blokir metadata cloud & port layanan internal sensitif). */
+export function assertSafeProviderUrl(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s) return { ok: false, error: 'URL provider wajib diisi.' };
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return { ok: false, error: 'Format URL provider tidak valid.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Hanya protokol http:// atau https:// yang diizinkan.' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === '0.0.0.0' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host.startsWith('169.254.') ||
+    host.startsWith('::ffff:169.254.') ||
+    host.startsWith('fe80:')
+  ) {
+    return { ok: false, error: `Alamat "${host}" diblokir oleh kebijakan keamanan anti-SSRF.` };
+  }
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    if (BLOCKED_LOOPBACK_PORTS.has(port)) {
+      return { ok: false, error: `Port lokal ${port} termasuk layanan internal dan diblokir untuk probe provider.` };
+    }
+  }
+  return { ok: true, url: parsed };
+}
+
 export function resolveApiMode(apiMode = '', baseUrl = '', kind = '') {
   const m = String(apiMode || '').trim().toLowerCase();
   if (m === 'chat_completions' || m === 'responses' || m === 'codex_responses' || m === 'anthropic_messages') {
@@ -149,6 +184,22 @@ export async function probeEndpoint({
 } = {}) {
   const mode = resolveApiMode(apiMode, baseUrl, kind);
   const norm = normalizeProviderBaseUrl(baseUrl, mode === 'anthropic_messages' ? 'anthropic' : 'openai');
+  const safe = assertSafeProviderUrl(norm);
+  if (!safe.ok) {
+    return {
+      ok: false,
+      status: 'down',
+      httpStatus: 0,
+      latencyMs: 0,
+      baseUrl: norm,
+      models: [],
+      modelMeta: {},
+      modelCount: 0,
+      checkedAt: new Date().toISOString(),
+      error: safe.error,
+      message: `Diblokir: ${safe.error}`,
+    };
+  }
   const headers = buildAuthHeaders({ apiMode: mode, apiKey, customHeaders });
 
   const candidates = [];
@@ -289,6 +340,10 @@ export async function testEndpointChat({
   }
   const mode = resolveApiMode(apiMode, baseUrl, kind);
   const norm = normalizeProviderBaseUrl(baseUrl, mode === 'anthropic_messages' ? 'anthropic' : 'openai');
+  const safe = assertSafeProviderUrl(norm);
+  if (!safe.ok) {
+    return { ok: false, model: cleanModel, httpStatus: 0, latencyMs: 0, error: safe.error, message: `Diblokir: ${safe.error}` };
+  }
   const headers = {
     'Content-Type': 'application/json',
     ...buildAuthHeaders({ apiMode: mode, apiKey, customHeaders }),
@@ -375,6 +430,8 @@ export async function parsePastedImport(rawText = '', { probe = true } = {}) {
   if (!urlMatch) return { ok: false, message: 'URL (http/https) tidak ditemukan pada teks yang ditempel.' };
 
   let baseUrl = urlMatch[0].replace(/[\/.,;]+$/, '');
+  const safeUrl = assertSafeProviderUrl(baseUrl);
+  if (!safeUrl.ok) return { ok: false, message: safeUrl.error };
   let detectedMode = '';
   for (const [suffix, modeHint] of [
     ['/chat/completions', 'chat_completions'],

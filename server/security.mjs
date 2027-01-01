@@ -91,6 +91,14 @@ export function redactSecrets(input, env = process.env) {
     'MCP_AKUNTANSI_POSTGRES_URL',
     'AMORA_API_TOKEN',
     'AMORA_WEBHOOK_SECRET',
+    'RUSTRAK_API_TOKEN',
+    'RUSTRAK_API_TOKEN_1',
+    'RUSTRAK_API_TOKEN_2',
+    'RUSTRAK_WEBHOOK_SECRET',
+    'SMTP_PASS',
+    'GIT_TOKEN',
+    'GIT_TOKEN_1',
+    'GIT_TOKEN_2',
     'API_AUTH_TOKEN',
     'AUTH_PASSWORD',
     'AURORA_MASTER_KEY',
@@ -114,7 +122,7 @@ export function redactSecrets(input, env = process.env) {
     .replace(/\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?):\/\/[^:\s/@]+:[^@\s/@]+@/gi, '$1://[REDACTED]@')
     .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]{12,}/gi, '$1[REDACTED]')
     .replace(/\b((?:api[_-]?key|token|secret|password|passwd|pwd)\s*[=:]\s*)([^\s,;'"&}]{6,})/gi, '$1[REDACTED]')
-    .replace(/\b(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]');
+    .replace(/\b((?:sk-ant-|sk-or-|sk-|tip_|or-|gsk_|xai-)[A-Za-z0-9._-]{10,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]');
 }
 
 /** Cek apakah `Origin` request diizinkan oleh aturan CORS localhost / `ALLOWED_ORIGINS`. */

@@ -146,39 +146,71 @@ export function parseAgyStreamEvents(line) {
   const inlineUsage = ev.usage || ev.message?.usage || ev.token_usage || null;
   const out = [];
 
-  if (eventName === 'init') {
+  if (eventName === 'init' || (eventName === 'system' && ev.subtype === 'init')) {
+    const convId = ev.conversation_id || ev.session_id || null;
     out.push({
       kind: 'init',
-      conversationId: ev.conversation_id || null,
+      conversationId: convId,
       model: ev.model || null,
       icon: '🔗',
       title: 'Sesi AI Terhubung',
-      detail: `ID sesi ${(ev.conversation_id || '').slice(0, 8)} aktif${ev.model ? ` · Model ${ev.model}` : ''}.`,
+      detail: `ID sesi ${(convId || '').slice(0, 8)} aktif${ev.model ? ` · Model ${ev.model}` : ''}.`,
     });
     return out;
   }
 
-  if (eventName === 'result' && ev.result) {
-    const r = ev.result;
-    if (r.status === 'ERROR') {
+  if (eventName === 'result') {
+    if (ev.result && typeof ev.result === 'object') {
+      const r = ev.result;
+      const usage = r.usage || ev.usage || null;
+      if (r.status === 'ERROR' || ev.is_error === true) {
+        out.push({
+          kind: 'result_error',
+          conversationId: r.conversation_id || ev.session_id || null,
+          error: r.error || r.finished_reason || ev.error || 'Eksekusi gagal',
+          usage,
+          icon: '⚠',
+          title: 'AI Berhenti / Error',
+          detail: String(r.error || r.finished_reason || ev.error || 'Terjadi kendala saat menjalankan AI.'),
+        });
+      } else {
+        out.push({
+          kind: 'result_ok',
+          conversationId: r.conversation_id || ev.session_id || null,
+          response: r.response || '',
+          usage,
+          icon: '✅',
+          title: 'AI Selesai Memproses Task',
+          detail: `Selesai dalam ${r.num_turns ?? ev.num_turns ?? '-'} giliran (${Math.round(r.duration_seconds ?? (Number(ev.duration_ms || 0) / 1000)) || 0} dtk).`,
+        });
+      }
+      return out;
+    }
+    // Format Claude Code CLI (`{"type":"result","subtype":"success"|"error_*","is_error":bool,"result":"<string>","usage":{...}}`)
+    const isErr = Boolean(ev.is_error || (typeof ev.subtype === 'string' && ev.subtype.startsWith('error')));
+    const convId = ev.session_id || ev.conversation_id || null;
+    const usage = ev.usage || null;
+    const durSec = ev.duration_ms ? Math.round(Number(ev.duration_ms) / 1000) : Math.round(Number(ev.duration_seconds || 0));
+    if (isErr) {
+      const errTxt = String(ev.error || (typeof ev.result === 'string' ? ev.result : '') || ev.subtype || 'Eksekusi Claude CLI gagal');
       out.push({
         kind: 'result_error',
-        conversationId: r.conversation_id || null,
-        error: r.error || r.finished_reason || 'Eksekusi gagal',
-        usage: r.usage || null,
+        conversationId: convId,
+        error: errTxt,
+        usage,
         icon: '⚠',
         title: 'AI Berhenti / Error',
-        detail: String(r.error || r.finished_reason || 'Terjadi kendala saat menjalankan AI.'),
+        detail: errTxt.slice(0, 320),
       });
     } else {
       out.push({
         kind: 'result_ok',
-        conversationId: r.conversation_id || null,
-        response: r.response || '',
-        usage: r.usage || null,
+        conversationId: convId,
+        response: typeof ev.result === 'string' ? ev.result : '',
+        usage,
         icon: '✅',
         title: 'AI Selesai Memproses Task',
-        detail: `Selesai dalam ${r.num_turns ?? '-'} giliran (${Math.round(r.duration_seconds ?? 0)} dtk).`,
+        detail: `Selesai dalam ${ev.num_turns ?? '-'} giliran (${durSec} dtk).`,
       });
     }
     return out;
@@ -1189,11 +1221,18 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       floor: app.floor,
       role: firstRole,
     });
-    if (initialSel && !initialSel.ok && initialSel.needsOAuthSwitchAccount) {
+    if (initialSel && !initialSel.ok) {
+      if (initialSel.needsOAuthSwitchAccount) {
+        return {
+          ok: false,
+          error: `Kuota/grup aktif terkendala (${initialSel.reason}). Akun cadangan "${initialSel.needsOAuthSwitchAccount.label}" tersedia — silakan klik Swap & Login di Setting AI.`,
+          needsOAuthSwitchAccount: initialSel.needsOAuthSwitchAccount,
+          execution: getStatus(),
+        };
+      }
       return {
         ok: false,
-        error: `Kuota/grup aktif terkendala (${initialSel.reason}). Akun cadangan "${initialSel.needsOAuthSwitchAccount.label}" tersedia — silakan klik Swap & Login di Setting AI.`,
-        needsOAuthSwitchAccount: initialSel.needsOAuthSwitchAccount,
+        error: `Engine AI belum siap untuk tahap ini (${initialSel.reason || 'belum login / provider belum dikonfigurasi'}). Login Antigravity atau pilih provider aktif di Setting → Providers.`,
         execution: getStatus(),
       };
     }

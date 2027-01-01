@@ -487,7 +487,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     const inputTokens = Math.max(0, Number(usage.input_tokens ?? usage.inputTokens ?? 0) || 0);
     const outputTokens = Math.max(0, Number(usage.output_tokens ?? usage.outputTokens ?? 0) || 0);
     const thinkingTokens = Math.max(0, Number(usage.thinking_tokens ?? usage.thinkingTokens ?? 0) || 0);
-    const cacheReadTokens = Math.max(0, Number(usage.cache_read_tokens ?? usage.cacheReadTokens ?? 0) || 0);
+    const cacheReadTokens = Math.max(0, Number(usage.cache_read_tokens ?? usage.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0) || 0);
     const computedTotal = inputTokens + outputTokens + thinkingTokens;
     const totalTokens = Math.max(0, Number(usage.total_tokens ?? usage.totalTokens ?? computedTotal) || computedTotal);
 

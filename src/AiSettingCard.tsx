@@ -528,6 +528,8 @@ export default function AiSettingCard({
   const activeAccountId = ai?.activeAccountId ?? null;
   const autoSwap = ai?.autoSwap ?? { enabled: true, minQuotaPct: 5, cooldownMinutes: 15, allowCrossGroupModelSwap: true };
   const isAccountReady = Boolean(account?.signedIn) && !loginSession?.active;
+  const anyFloorEngineReady = Boolean(ai?.floorReadiness?.['1']?.ready || ai?.floorReadiness?.['2']?.ready);
+  const showUsageAnalytics = isAccountReady || anyFloorEngineReady || (daily?.totalTokens ?? 0) > 0 || tasks.length > 0;
   const isRemoteAccess =
     Boolean(ai?.headlessServer) ||
     (typeof window !== 'undefined' && !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname));
@@ -549,13 +551,17 @@ export default function AiSettingCard({
               <h3>
                 <IconLabel icon="settings" size={18}>Setting Kantor AI</IconLabel>
               </h3>
-              <span className={`ko-sim-badge ${isAccountReady ? 'ok' : 'warn'}`}>
+              <span className={`ko-sim-badge ${isAccountReady || anyFloorEngineReady ? 'ok' : 'warn'}`}>
                 <span
                   className="ko-ai-live-dot"
                   aria-hidden="true"
-                  style={!isAccountReady ? { background: '#f87171', boxShadow: 'none', animation: 'none' } : undefined}
+                  style={!(isAccountReady || anyFloorEngineReady) ? { background: '#f87171', boxShadow: 'none', animation: 'none' } : undefined}
                 />
-                {isAccountReady ? `Realtime · ${fmtSyncedAgo(ai?.quotaUpdatedAt ?? null, nowTick)}` : 'Belum Login'}
+                {isAccountReady
+                  ? `Realtime · ${fmtSyncedAgo(ai?.quotaUpdatedAt ?? null, nowTick)}`
+                  : anyFloorEngineReady
+                    ? 'Provider Aktif (Non-OAuth)'
+                    : 'Belum Login'}
               </span>
             </div>
             <small>Kelola akun AI, token kuota, koneksi Amora/Git/MCP, email notifikasi, skills &amp; knowledge</small>
@@ -785,7 +791,6 @@ export default function AiSettingCard({
       </div>
 
       {isAccountReady && (
-        <>
       <div className="ko-sim-card">
         <div className="ko-sim-card-top">
           <b>Model AI Antigravity</b>
@@ -834,7 +839,9 @@ export default function AiSettingCard({
           </select>
         </label>
       </div>
+      )}
 
+      {showUsageAnalytics && (
       <div className="ko-sim-card">
         <div className="ko-sim-card-top">
           <b>Pengeluaran Token Harian</b>
@@ -900,7 +907,6 @@ export default function AiSettingCard({
           </IconLabel>
         </button>
       </div>
-        </>
       )}
       </div>
 
@@ -1402,7 +1408,7 @@ export default function AiSettingCard({
       )}
       </div>
 
-      {isAccountReady && (
+      {showUsageAnalytics && (
       <div className="ko-sim-card ko-setting-full">
         <div className="ko-sim-card-top">
           <b>Pengeluaran Token per Task</b>

@@ -184,6 +184,19 @@ export default function ProvidersTab({
   }, [JSON.stringify(ai?.roleOverrides || {})]);
 
   useEffect(() => {
+    setPoolLabelDraft('');
+    setPoolKeyDraft('');
+  }, [poolOpenId]);
+
+  useEffect(() => {
+    return () => {
+      for (const k of Object.keys(batchStopRef.current)) {
+        batchStopRef.current[k] = true;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!workerOnline) return;
     apiJson('/api/ai/providers/monitor')
       .then((r) => {
@@ -728,9 +741,19 @@ export default function ProvidersTab({
   const floor2Id = ai?.floorOverrides?.['2']?.accountId || '';
   const fl1Locked = Boolean(workerOnline && floorAccess?.floors?.['1']?.required && !floorAccess?.floors?.['1']?.unlocked);
   const fl2Locked = Boolean(workerOnline && floorAccess?.floors?.['2']?.required && !floorAccess?.floors?.['2']?.unlocked);
+  const allFloorsLocked = Boolean(workerOnline && floorAccess?.anyRequired && fl1Locked && fl2Locked);
 
   return (
     <div className="ko-sim-body ko-prov-wrap">
+      {allFloorsLocked && (
+        <div className="ko-sim-card" style={{ borderColor: 'rgb(250 204 21 / 0.38)', background: 'rgb(234 179 8 / 0.08)' }}>
+          <small style={{ color: '#fde047', fontWeight: 600 }}>
+            <IconLabel icon="lock" size={13}>
+              Semua Key Lantai masih terkunci — buka minimal Key Lantai 1 atau Lantai 2 (di Maintenance PDAM / Setting → Koneksi) untuk menambah, mengubah, atau menguji provider AI.
+            </IconLabel>
+          </small>
+        </div>
+      )}
       {/* Toolbar Utama 1:1 Hermes custom-endpoints */}
       <div className="ko-sim-card ko-prov-toolbar-card">
         <div className="ko-prov-toolbar">

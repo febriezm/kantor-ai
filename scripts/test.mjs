@@ -1658,10 +1658,14 @@ try {
     assert.equal(parsedJsonUsage[1].remainingPct, 75.1);
 
     // Uji Pool Akun via HTTP API /api/ai/accounts* & rahasia AES-256-GCM terenkripsi di SQLite
+    const prevPoolFk1 = process.env.FLOOR_KEY_1;
+    const prevPoolFk2 = process.env.FLOOR_KEY_2;
     process.env.AUTH_ENABLED = 'false';
     process.env.API_AUTH_TOKEN = '';
     process.env.AUTH_PASSWORD = '';
     process.env.AUTH_USERNAME = '';
+    process.env.FLOOR_KEY_1 = '';
+    process.env.FLOOR_KEY_2 = '';
     const poolSrv = httpMod.createServer(
       createApiHandler({
         db: db2,
@@ -1737,6 +1741,8 @@ try {
       const delPoolRes = await (await fetch(`${poolBase}/api/ai/accounts?id=${encodeURIComponent(savedBackup.id)}`, { method: 'DELETE' })).json();
       assert.equal(delPoolRes.ok, true);
     } finally {
+      if (prevPoolFk1 === undefined) delete process.env.FLOOR_KEY_1; else process.env.FLOOR_KEY_1 = prevPoolFk1;
+      if (prevPoolFk2 === undefined) delete process.env.FLOOR_KEY_2; else process.env.FLOOR_KEY_2 = prevPoolFk2;
       await new Promise((r) => poolSrv.close(r));
     }
 
@@ -4198,6 +4204,177 @@ await (async () => { // Per-Role Engine & Model Override + Smart Handoff Multi-M
     // Reset role overrides kembali ke mode tunggal
     roleAi.setFloorRoleOverrides(2, {}, { reset: true });
     assert.equal(roleAi.hasDistinctRoleOverrides(2), false);
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  n++;
+})();
+await (async () => { // Hardening & Regression Suite (Audit 9 Bugs: Claude stream-json, DeepSeek reasoning/SSE/bad-JSON, SSRF+FloorGuard, failQa reason, multi-issue Rustrak, redactSecrets, fail-fast)
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+  const OA = await import(pathToFileURL(path.join(root, 'server/openai-agent.mjs')).href);
+  const P = await import(pathToFileURL(path.join(root, 'server/providers.mjs')).href);
+  const SEC = await import(pathToFileURL(path.join(root, 'server/security.mjs')).href);
+  const AS = await import(pathToFileURL(path.join(root, 'server/ai-settings.mjs')).href);
+  const httpMod = await import('node:http');
+  const fsMod = await import('node:fs');
+
+  // 1. Claude Code CLI stream-json: init, success (string result + top-level usage), & is_error=true
+  const cInit = E.parseAgyStreamEvents(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-claude-1', model: 'claude-sonnet-4-5' }));
+  assert.equal(cInit[0].kind, 'init');
+  assert.equal(cInit[0].conversationId, 'sess-claude-1');
+  const cOk = E.parseAgyStreamEvents(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Perbaikan selesai di DhhdController.php', num_turns: 4, duration_ms: 9200, usage: { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 80 } }));
+  assert.equal(cOk[0].kind, 'result_ok');
+  assert.equal(cOk[0].response, 'Perbaikan selesai di DhhdController.php');
+  assert.equal(cOk[0].usage.input_tokens, 120);
+  const cErr = E.parseAgyStreamEvents(JSON.stringify({ type: 'result', subtype: 'error_max_turns', is_error: true, result: 'API key invalid' }));
+  assert.equal(cErr[0].kind, 'result_error');
+  assert.ok(cErr[0].error.includes('API key invalid'));
+
+  // 2. Anti-SSRF URL validation
+  assert.equal(P.assertSafeProviderUrl('http://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(P.assertSafeProviderUrl('http://127.0.0.1:3001/api/state').ok, false);
+  assert.equal(P.assertSafeProviderUrl('http://127.0.0.1:8090/api/projects').ok, false);
+  assert.equal(P.assertSafeProviderUrl('http://127.0.0.1:11434/v1').ok, true, 'Ollama lokal wajib tetap diizinkan');
+  assert.equal(P.assertSafeProviderUrl('https://ciprouter.com/v1').ok, true);
+
+  // 3. failQa: true mempertahankan reason spesifik dari Tester
+  let simQa = W.createInitialSimState();
+  simQa = W.createTicket(simQa, { appKey: 'akuntansi', kind: 'bug', title: 'Test failQa reason' });
+  const qaTid = simQa.tickets[0].id;
+  simQa = W.advanceSimulation(simQa, { ticketId: qaTid, toStage: 'qa_test' });
+  simQa = W.advanceSimulation(simQa, { ticketId: qaTid, failQa: true, reason: 'Query lupa filter deleted_at IS NULL' });
+  const qaTk = simQa.tickets.find((t) => t.id === qaTid);
+  assert.equal(qaTk.stage, 'qa_rework');
+  assert.ok(qaTk.qaNotes[0].includes('Query lupa filter deleted_at IS NULL'));
+
+  // 4. Korelasi Rustrak menyimpan semua pasangan correlatedIssues (Frontend /1 + Backend /2)
+  let simRst = W.createInitialSimState();
+  const rA = W.reportRustrakBugToPm(simRst, {
+    externalId: 'RST-1-10',
+    appKey: 'akuntansi',
+    title: 'Frontend Error',
+    observability: { provider: 'rustrak', projectId: 1, issueId: '10', requestId: 'req_corr_99', reportType: 'js_error' },
+  });
+  const rB = W.reportRustrakBugToPm(rA.state, {
+    externalId: 'RST-2-25',
+    appKey: 'akuntansi',
+    title: 'Backend PHP 500',
+    observability: { provider: 'rustrak', projectId: 2, issueId: '25', requestId: 'req_corr_99', reportType: 'php_error' },
+  });
+  assert.equal(rB.ticket.observability.correlatedIssues.length, 2);
+  assert.deepEqual(
+    rB.ticket.observability.correlatedIssues.map((x) => `${x.projectId}:${x.issueId}`).sort(),
+    ['1:10', '2:25'],
+  );
+
+  // 5. redactSecrets men-sensor prefix router modern (tip_, or-, gsk_, xai-, sk-ant-)
+  const redacted = SEC.redactSecrets('err tip_abc1234567890 or-xyz1234567890 gsk_qqq1234567890 xai-aaa1234567890');
+  assert.ok(!redacted.includes('tip_abc1234567890'));
+  assert.ok(!redacted.includes('or-xyz1234567890'));
+  assert.ok(!redacted.includes('gsk_qqq1234567890'));
+  assert.ok(!redacted.includes('xai-aaa1234567890'));
+
+  // 6. openai-agent: strip stream=true, handle reasoning_content + bad tool JSON self-correction
+  const tmpDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-hard-'));
+  try {
+    let reqIdx = 0;
+    const seenBodies = [];
+    const srv = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}');
+        seenBodies.push(parsed);
+        reqIdx++;
+        if (reqIdx === 1) {
+          // Turn 1: model kirim reasoning_content + tool_call dengan JSON rusak -> harus dibalas error JSON, bukan eksekusi {}
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: null,
+                reasoning_content: 'Saya cek dulu file target...',
+                tool_calls: [{ id: 'tc_bad', type: 'function', function: { name: 'read_file', arguments: '{broken_json' } }],
+              },
+            }],
+          }));
+        }
+        // Turn 2: pastikan assistant message membawa reasoning_content & tool error dikembalikan; lalu balas SSE fallback!
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"choices":[{"delta":{"reasoning_content":"Oke fix."}}]}\n\ndata: {"choices":[{"delta":{"content":"Selesai aman"}}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      const out = await OA.runApiCodingAgent({
+        apiFormat: 'openai',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKey: 'sk-test-hard',
+        extraBody: { stream: true, temperature: 0.2 },
+        model: 'deepseek-reasoner',
+        prompt: 'Cek',
+        cwd: tmpDir,
+      });
+      assert.equal(seenBodies[0].stream, false, 'extraBody.stream=true wajib dibuang dan dipaksa false');
+      assert.equal(seenBodies[1].messages.some((m) => m.role === 'assistant' && m.reasoning_content === 'Saya cek dulu file target...'), true);
+      assert.equal(seenBodies[1].messages.some((m) => m.role === 'tool' && String(m.content).includes('tidak valid')), true);
+      assert.equal(out.ok, true);
+      assert.equal(out.output, 'Selesai aman');
+    } finally {
+      await new Promise((r) => srv.close(r));
+    }
+
+    // 7. startExecution fail-fast saat initialSel.ok === false (tidak memaksa spawn agy)
+    const emptyAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai-empty.json') });
+    emptyAi.updateAutoSwap({ enabled: false });
+    let spawnedCount = 0;
+    const ffExec = E.createTicketExecutor(root, emptyAi, {
+      logsDir: path.join(tmpDir, 'logs'),
+      spawnFn: () => { spawnedCount++; throw new Error('Tidak boleh spawn'); },
+      findAppFn: () => ({ key: 'inventori', nama: 'Inventori', floor: 1, knowledgeFile: 'knowledge/inventori.md', mcpDb: 'mcp', repoPath: tmpDir }),
+      prepareBranchFn: async () => ({ prepared: true, branch: 'fix/x' }),
+      discoverCandidatesFn: () => [],
+    });
+    const ffRes = await ffExec.startExecution({ id: 'AMR-FF', pdam: 'PDAM', appKey: 'inventori', kind: 'bug', title: 'Test FF', stage: 'intake_pm' }, 'http://127.0.0.1:3001', { get: () => ({ tickets: [] }) });
+    assert.equal(ffRes.ok, false);
+    assert.equal(spawnedCount, 0, 'Fail-fast wajib mencegah spawn CLI saat tidak ada provider siap');
+
+    // 8. Guard Key Lantai pada /api/ai/accounts & /api/ai/providers/* (403 jika terkunci / lintas lantai)
+    const { createApiHandler } = await import(pathToFileURL(path.join(root, 'server/index.mjs')).href);
+    const guardAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai-guard.json') });
+    guardAi.upsertAccount({ id: 'prov-lt2', label: 'CipRouter Lt2', kind: 'openai_compat', baseUrl: 'https://ciprouter.com/v1', apiKey: 'tip_secret999999' });
+    guardAi.setFloorOverride(2, { accountId: 'prov-lt2', model: 'deepseek-chat' });
+    const prevAuthG = process.env.AUTH_ENABLED;
+    const prevFk1G = process.env.FLOOR_KEY_1;
+    const prevFk2G = process.env.FLOOR_KEY_2;
+    process.env.AUTH_ENABLED = 'false';
+    process.env.FLOOR_KEY_1 = 'kunci-f1-test';
+    process.env.FLOOR_KEY_2 = 'kunci-f2-test';
+    const guardSrv = httpMod.createServer(createApiHandler({ stateFile: path.join(tmpDir, 'st-guard.json'), aiStore: guardAi }));
+    await new Promise((r) => guardSrv.listen(0, '127.0.0.1', r));
+    const gBase = `http://127.0.0.1:${guardSrv.address().port}`;
+    try {
+      // Tanpa cookie lantai -> DELETE provider Lt.2 wajib 403
+      const rLocked = await fetch(`${gBase}/api/ai/accounts?id=prov-lt2`, { method: 'DELETE' });
+      assert.equal(rLocked.status, 403);
+      // Buka Key Lt.1 saja -> tetap 403 saat mencoba hapus provider milik Lt.2!
+      const u1 = await fetch(`${gBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 1, key: 'kunci-f1-test' }) });
+      const c1 = (u1.headers.get('set-cookie') || '').split(';')[0];
+      const rCross = await fetch(`${gBase}/api/ai/accounts?id=prov-lt2`, { method: 'DELETE', headers: { Cookie: c1 } });
+      assert.equal(rCross.status, 403, 'Operator Lt.1 tidak boleh menghapus provider yang dipakai Lt.2');
+      // Buka Key Lt.2 -> boleh hapus provider Lt.2 (200)
+      const u2 = await fetch(`${gBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 2, key: 'kunci-f2-test' }) });
+      const c2 = (u2.headers.get('set-cookie') || '').split(';')[0];
+      const rOwn = await fetch(`${gBase}/api/ai/accounts?id=prov-lt2`, { method: 'DELETE', headers: { Cookie: c2 } });
+      assert.equal(rOwn.status, 200);
+    } finally {
+      if (prevAuthG === undefined) delete process.env.AUTH_ENABLED; else process.env.AUTH_ENABLED = prevAuthG;
+      if (prevFk1G === undefined) delete process.env.FLOOR_KEY_1; else process.env.FLOOR_KEY_1 = prevFk1G;
+      if (prevFk2G === undefined) delete process.env.FLOOR_KEY_2; else process.env.FLOOR_KEY_2 = prevFk2G;
+      await new Promise((r) => guardSrv.close(r));
+    }
   } finally {
     fsMod.rmSync(tmpDir, { recursive: true, force: true });
   }
