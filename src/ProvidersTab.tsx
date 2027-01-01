@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
 import { AppIcon, IconLabel } from './Icons';
-import type { AiAccountKind, AiPoolAccount, AiProviderPreset, AiSettingsState } from './AiSettingCard';
+import type { AiAccountKind, AiFloorOverride, AiModelOption, AiPoolAccount, AiProviderPreset, AiRoleKey, AiSettingsState } from './AiSettingCard';
 import type { FloorAccessState } from './SimPanel';
 import { formatJakartaDateTime } from './workflow';
 
@@ -27,6 +27,8 @@ interface ChatTestResult {
 
 interface Props {
   ai: AiSettingsState | null;
+  models?: AiModelOption[];
+  activeFloor?: 1 | 2 | 'all';
   workerOnline?: boolean;
   floorAccess?: FloorAccessState | null;
   onSyncAiSettings?: (nextAi: AiSettingsState) => void;
@@ -36,6 +38,22 @@ interface Props {
   ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
   onNotify?: (msg: string) => void;
 }
+
+const ROLE_META: { key: AiRoleKey; label: string; desc: string }[] = [
+  { key: 'pm', label: 'PM (Project Manager)', desc: 'Analisis task, klarifikasi, & susun Execution Brief' },
+  { key: 'developer', label: 'Developer', desc: 'Coding, edit file, branch, & auto-commit' },
+  { key: 'tester', label: 'Tester QA', desc: 'Cek diff, php -l / node --check, & validasi DB read-only' },
+  { key: 'techwriter', label: 'Technical Writer', desc: 'Update MODULE.md, ringkasan akhir, & SQL migrasi' },
+  { key: 'anomali', label: 'Anomali', desc: 'Audit anomali DB & triage bug Rustrak' },
+];
+
+const EMPTY_ROLES = (): Record<AiRoleKey, AiFloorOverride> => ({
+  pm: { accountId: '', model: '' },
+  developer: { accountId: '', model: '' },
+  tester: { accountId: '', model: '' },
+  techwriter: { accountId: '', model: '' },
+  anomali: { accountId: '', model: '' },
+});
 
 const API_MODE_OPTIONS: { value: '' | 'chat_completions' | 'responses' | 'anthropic_messages'; label: string }[] = [
   { value: '', label: 'Auto (Deteksi dari jenis & URL)' },
@@ -77,6 +95,8 @@ async function apiJson(url: string, opts?: RequestInit) {
 
 export default function ProvidersTab({
   ai,
+  models = [],
+  activeFloor = 2,
   workerOnline = false,
   floorAccess = null,
   onSyncAiSettings,
@@ -142,6 +162,26 @@ export default function ProvidersTab({
     lastSummary: '',
   });
   const [monitorBusy, setMonitorBusy] = useState(false);
+
+  // Per-Role Engine & Model Mapping (per Lantai)
+  const [roleFloor, setRoleFloor] = useState<1 | 2>(activeFloor === 1 ? 1 : 2);
+  const [roleDrafts, setRoleDrafts] = useState<Record<1 | 2, Record<AiRoleKey, AiFloorOverride>>>({
+    1: EMPTY_ROLES(),
+    2: EMPTY_ROLES(),
+  });
+  const [roleSaveBusy, setRoleSaveBusy] = useState(false);
+
+  useEffect(() => {
+    if (activeFloor === 1 || activeFloor === 2) setRoleFloor(activeFloor);
+  }, [activeFloor]);
+
+  useEffect(() => {
+    if (!ai?.roleOverrides) return;
+    setRoleDrafts({
+      1: { ...EMPTY_ROLES(), ...(ai.roleOverrides['1'] || {}) },
+      2: { ...EMPTY_ROLES(), ...(ai.roleOverrides['2'] || {}) },
+    });
+  }, [JSON.stringify(ai?.roleOverrides || {})]);
 
   useEffect(() => {
     if (!workerOnline) return;
@@ -633,6 +673,31 @@ export default function ProvidersTab({
       }
     } finally {
       setMonitorBusy(false);
+    }
+  };
+
+  const handleSaveRoleOverrides = async (reset = false) => {
+    if (roleSaveBusy) return;
+    setRoleSaveBusy(true);
+    try {
+      const r = await apiJson('/api/ai/floor-role-overrides', {
+        method: 'POST',
+        body: JSON.stringify(reset ? { floor: roleFloor, reset: true } : { floor: roleFloor, roles: roleDrafts[roleFloor] }),
+      });
+      if (r.ok) {
+        syncAi(r.data.ai);
+        notify(
+          reset
+            ? `Mapping role Lantai ${roleFloor} direset ke Default Lantai.`
+            : r.data.multiRoleActive
+              ? `Mapping role Lantai ${roleFloor} disimpan (Mode Estafet Multi-Model aktif).`
+              : `Mapping role Lantai ${roleFloor} disimpan.`,
+        );
+      } else {
+        notify(`⚠ ${r.data?.error || 'Gagal menyimpan mapping role.'}`);
+      }
+    } finally {
+      setRoleSaveBusy(false);
     }
   };
 
@@ -1262,6 +1327,134 @@ export default function ProvidersTab({
           })
         )}
       </div>
+
+      {/* Mapping Engine & Model per Role (Estafet Multi-Model per Lantai) */}
+      {(() => {
+        const flKey = String(roleFloor) as '1' | '2';
+        const roleFlLocked = roleFloor === 1 ? fl1Locked : fl2Locked;
+        const allAccounts = ai?.accounts || [];
+        const baseFloorAccId = ai?.floorOverrides?.[flKey]?.accountId || '';
+        const baseFloorAcc = allAccounts.find((a) => a.id === baseFloorAccId);
+        const baseFloorLabel = baseFloorAcc ? baseFloorAcc.label : 'Global / Antigravity';
+        const isMultiActive = Boolean(ai?.floorReadiness?.[flKey]?.multiRoleActive);
+        const curDraft = roleDrafts[roleFloor];
+        const agyModelIds = models.length > 0
+          ? models.map((m) => m.id)
+          : ['gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-low', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-medium', 'claude-sonnet-5-5-medium', 'claude-opus-5-5-medium'];
+
+        return (
+          <div className="ko-sim-card ko-prov-roles-card">
+            <div className="ko-sim-card-top">
+              <b>
+                <IconLabel icon="users" size={14}>Engine &amp; Model per Role (Estafet Multi-Model)</IconLabel>
+              </b>
+              <div className="ko-prov-roles-head-right">
+                <span className={`ko-sim-badge ${isMultiActive ? 'ok' : ''}`}>
+                  {isMultiActive ? 'Mode Estafet Aktif' : 'Mode Tunggal · Default Lantai'}
+                </span>
+                <div className="ko-prov-floor-pills" role="group" aria-label="Pilih lantai mapping role">
+                  <button type="button" className={roleFloor === 1 ? 'is-on' : undefined} onClick={() => setRoleFloor(1)}>
+                    Lt. 1 · Inventori
+                  </button>
+                  <button type="button" className={roleFloor === 2 ? 'is-on' : undefined} onClick={() => setRoleFloor(2)}>
+                    Lt. 2 · Akuntansi
+                  </button>
+                </div>
+              </div>
+            </div>
+            <small className="ko-prov-muted">
+              Atur provider &amp; model spesifik untuk tiap peran di <b>Lantai {roleFloor}</b> (mis. PM pakai Antigravity Gemini Neon, Developer pakai CipRouter DeepSeek). Bila semua role dibiarkan <i>Default Lantai ({baseFloorLabel})</i>, eksekusi tetap berjalan 1 sesi cepat tanpa estafet.
+            </small>
+
+            <div className="ko-prov-roles-list">
+              {ROLE_META.map((rm) => {
+                const entry = curDraft[rm.key] || { accountId: '', model: '' };
+                const chosenAcc = entry.accountId ? allAccounts.find((a) => a.id === entry.accountId) : baseFloorAcc;
+                const modelOptions =
+                  chosenAcc && chosenAcc.kind !== 'antigravity_oauth'
+                    ? (chosenAcc.cachedModels?.length ? chosenAcc.cachedModels : chosenAcc.preferredModel ? [chosenAcc.preferredModel] : [])
+                    : agyModelIds;
+                const listId = `ko-role-models-${roleFloor}-${rm.key}`;
+                return (
+                  <div key={rm.key} className="ko-prov-role-row">
+                    <div className="ko-prov-role-info">
+                      <b>{rm.label}</b>
+                      <small>{rm.desc}</small>
+                    </div>
+                    <select
+                      value={entry.accountId}
+                      disabled={!workerOnline || roleFlLocked || roleSaveBusy}
+                      aria-label={`Provider untuk ${rm.label}`}
+                      onChange={(e) => {
+                        const nextAccId = e.target.value;
+                        const hit = allAccounts.find((a) => a.id === nextAccId);
+                        const autoModel = hit ? (hit.preferredModel || (hit.kind === 'antigravity_oauth' ? 'gemini-4-neon-medium' : hit.cachedModels?.[0] || '')) : '';
+                        setRoleDrafts((prev) => ({
+                          ...prev,
+                          [roleFloor]: {
+                            ...prev[roleFloor],
+                            [rm.key]: { accountId: nextAccId, model: autoModel },
+                          },
+                        }));
+                      }}
+                    >
+                      <option value="">Default Lantai ({baseFloorLabel})</option>
+                      {allAccounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {`${a.label} (${a.kind === 'antigravity_oauth' ? 'Antigravity' : a.kind === 'openai_compat' ? 'OpenAI-Compat' : a.kind === 'claude_cli' ? 'Claude CLI' : a.kind === 'anthropic_api' ? 'Anthropic API' : 'CLI'})`}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      list={listId}
+                      value={entry.model}
+                      disabled={!workerOnline || roleFlLocked || roleSaveBusy}
+                      aria-label={`Model untuk ${rm.label}`}
+                      placeholder={roleFlLocked ? `Buka Key Lt.${roleFloor} dulu` : 'Model (kosong = default provider)'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRoleDrafts((prev) => ({
+                          ...prev,
+                          [roleFloor]: {
+                            ...prev[roleFloor],
+                            [rm.key]: { ...prev[roleFloor][rm.key], model: val },
+                          },
+                        }));
+                      }}
+                    />
+                    <datalist id={listId}>
+                      {modelOptions.slice(0, 80).map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="ko-prov-roles-foot">
+              <button
+                type="button"
+                disabled={!workerOnline || roleFlLocked || roleSaveBusy}
+                onClick={() => handleSaveRoleOverrides(true)}
+              >
+                <IconLabel icon="rotate-ccw" size={12}>Reset ke Default Lt.{roleFloor}</IconLabel>
+              </button>
+              <button
+                type="button"
+                className="ko-sim-primary"
+                disabled={!workerOnline || roleFlLocked || roleSaveBusy}
+                onClick={() => handleSaveRoleOverrides(false)}
+              >
+                <IconLabel icon={roleSaveBusy ? 'loader' : 'save'} size={13}>
+                  {roleSaveBusy ? 'Menyimpan…' : `Simpan Mapping Role Lt.${roleFloor}`}
+                </IconLabel>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Bagian Bawah: Fallback Chain & Health Monitor Berkala */}
       <div className="ko-prov-bottom-grid">

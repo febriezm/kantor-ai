@@ -745,6 +745,17 @@ export function createApiHandler(opts = {}) {
         return json(res, out.ok ? 200 : 400, out);
       }
 
+      if (req.method === 'POST' && p === '/api/ai/floor-role-overrides') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const out = aiStore.setFloorRoleOverrides?.(floorNum, body.roles || {}, { reset: Boolean(body.reset) }) ?? {
+          ok: false,
+          error: 'Override engine per role belum didukung.',
+        };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
       if (req.method === 'POST' && p === '/api/ai/accounts/auto-swap') {
         const body = await readBody(req);
         const ai = aiStore.updateAutoSwap?.(body) ?? aiStore.get();

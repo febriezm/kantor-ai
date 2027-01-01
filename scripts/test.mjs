@@ -4066,4 +4066,141 @@ await (async () => { // Hermes-Parity Providers Manager (Paste Import, Key Pool 
   }
   n++;
 })();
+await (async () => { // Per-Role Engine & Model Override + Smart Handoff Multi-Model Pipeline test
+  const AS = await import(pathToFileURL(path.join(root, 'server/ai-settings.mjs')).href);
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+  const { EventEmitter } = await import('node:events');
+  const fsMod = await import('node:fs');
+
+  const tmpDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-role-pipe-'));
+  const repoDir = path.join(tmpDir, 'repo');
+  fsMod.mkdirSync(repoDir, { recursive: true });
+  try {
+    const roleAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai.json') });
+    roleAi.upsertAccount({ id: 'agy-utama', label: 'Antigravity Utama', kind: 'antigravity_oauth', email: 'utama@pdam.test' });
+    roleAi.upsertAccount({ id: 'ciprouter', label: 'CipRouter (Hermes VPS)', kind: 'openai_compat', baseUrl: 'https://ciprouter.com/v1', apiKey: 'sk-cip-123456', preferredModel: 'deepseek-v4.1-flash-1017-uncen' });
+    roleAi.upsertAccount({ id: 'claude-qa', label: 'Claude Code CLI', kind: 'claude_cli', customBin: 'claude', preferredModel: 'claude-sonnet-4-5' });
+
+    // Default sebelum role override: mode tunggal (hasDistinctRoleOverrides = false)
+    assert.equal(roleAi.hasDistinctRoleOverrides(2), false);
+
+    // Atur Floor 2 default CipRouter, tapi PM = Antigravity Gemini Neon, Tester = Claude CLI, Dev & TechWriter = CipRouter DeepSeek
+    roleAi.setFloorOverride(2, { accountId: 'ciprouter', model: 'deepseek-v4.1-flash-1017-uncen' });
+    const roRes = roleAi.setFloorRoleOverrides(2, {
+      pm: { accountId: 'agy-utama', model: 'gemini-4-neon-medium' },
+      developer: { accountId: 'ciprouter', model: 'deepseek-v4.1-flash-1017-uncen' },
+      tester: { accountId: 'claude-qa', model: 'claude-sonnet-4-5' },
+      techwriter: { accountId: 'ciprouter', model: 'deepseek-v4.1-flash-1017-uncen' },
+    });
+    assert.equal(roRes.ok, true);
+    assert.equal(roleAi.hasDistinctRoleOverrides(2), true);
+    assert.equal(roleAi.hasDistinctRoleOverrides(1), false, 'Lantai 1 harus tetap tidak terpengaruh');
+
+    // Pastikan PM tidak mewarisi model DeepSeek dari Floor 2 ketika hanya ganti accountId
+    const pmIso = roleAi.resolveRoleOverride(2, 'pm');
+    assert.equal(pmIso.accountId, 'agy-utama');
+    assert.equal(pmIso.model, 'gemini-4-neon-medium');
+
+    // Jalankan simulasi Estafet Penuh 4 Role + 1x QA Rework (PM[agy] -> Dev[API] -> Tester[claude] -> Rework Dev[API] -> Tester[claude] -> TechWriter[API] -> DONE)
+    const ticketState = {
+      id: 'AMR-900',
+      pdam: 'PDAM Tirta Sukapura',
+      appKey: 'akuntansi',
+      kind: 'bug',
+      title: 'Fix rounding neraca SAKEP',
+      stage: 'intake_pm',
+      reworkCount: 0,
+      qaNotes: [],
+    };
+    const fakeStore = { get: () => ({ tickets: [ticketState] }) };
+    const origSel = roleAi.selectExecutionCandidate;
+    roleAi.selectExecutionCandidate = (arg) => origSel({ ...arg, cachedAccountOverride: { signedIn: true, email: 'utama@pdam.test' } });
+
+    const hops = [];
+    let qaCalls = 0;
+
+    const mockSpawn = (bin, args) => {
+      const ee = new EventEmitter();
+      ee.stdout = new EventEmitter();
+      ee.stderr = new EventEmitter();
+      ee.pid = 77700 + hops.length;
+      const mIdx = args.indexOf('--model');
+      const model = mIdx >= 0 ? args[mIdx + 1] : '';
+      const promptArg = args[args.indexOf('-p') + 1] || '';
+      setTimeout(() => {
+        if (ticketState.stage === 'intake_pm') {
+          hops.push(`pm:${bin}:${model}`);
+          assert.ok(promptArg.includes('TUGAS KHUSUS ROLE PM'));
+          ticketState.stage = 'dev_work';
+          ee.stdout.emit('data', `${JSON.stringify({ event: 'result', result: { status: 'OK', response: 'Brief PM: perbaiki pembulatan di NeracaController.php' } })}\n`);
+        } else if (ticketState.stage === 'qa_test') {
+          qaCalls++;
+          hops.push(`tester:${bin}:${model}`);
+          assert.ok(promptArg.includes('TUGAS KHUSUS ROLE TESTER QA'));
+          assert.ok(promptArg.includes('RINGKASAN ESTAFET DARI ROLE SEBELUMNYA'));
+          if (qaCalls === 1) {
+            ticketState.stage = 'qa_rework';
+            ticketState.reworkCount = 1;
+            ticketState.qaNotes.push('Tambahkan pembulatan di subtotal juga.');
+          } else {
+            ticketState.stage = 'tech_doc';
+          }
+          ee.stdout.emit('data', `${JSON.stringify({ event: 'result', result: { status: 'OK', response: qaCalls === 1 ? 'QA fail: subtotal belum dibulatkan' : 'QA lulus 100%' } })}\n`);
+        }
+        ee.emit('close', 0);
+      }, 15);
+      return ee;
+    };
+
+    const mockApiAgent = async ({ model, prompt }) => {
+      if (ticketState.stage === 'dev_work' || ticketState.stage === 'qa_rework') {
+        hops.push(`developer:api:${model}`);
+        assert.ok(prompt.includes('TUGAS KHUSUS ROLE DEVELOPER'));
+        assert.ok(prompt.includes('Brief PM: perbaiki pembulatan'));
+        ticketState.stage = 'qa_test';
+        return { ok: true, output: 'Commit abc123 selesai edit NeracaController.php', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+      }
+      if (ticketState.stage === 'tech_doc') {
+        hops.push(`techwriter:api:${model}`);
+        assert.ok(prompt.includes('TUGAS KHUSUS ROLE TECHNICAL WRITER'));
+        assert.ok(prompt.includes('QA lulus 100%'));
+        ticketState.stage = 'done';
+        return { ok: true, output: 'Laporan selesai dikirim ke PM.', usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 } };
+      }
+      return { ok: true, output: 'done', usage: { totalTokens: 1 } };
+    };
+
+    const pipeExec = E.createTicketExecutor(root, roleAi, {
+      logsDir: path.join(tmpDir, 'logs'),
+      spawnFn: mockSpawn,
+      runApiAgentFn: mockApiAgent,
+      findAppFn: () => ({ key: 'akuntansi', nama: 'Aplikasi Akuntansi', floor: 2, knowledgeFile: 'knowledge/akuntansi.md', mcpDb: 'mcp', repoPath: repoDir }),
+      prepareBranchFn: async () => ({ prepared: true, branch: 'fix/amr-900-akuntansi' }),
+      discoverCandidatesFn: () => [],
+      killFn: () => {},
+    });
+
+    const stRes = await pipeExec.startExecution(ticketState, 'http://127.0.0.1:3001', fakeStore);
+    assert.equal(stRes.ok, true);
+    await new Promise((r) => setTimeout(r, 350));
+    const endSt = pipeExec.getStatus();
+    assert.equal(endSt.status, 'done');
+    assert.equal(ticketState.stage, 'done');
+    assert.equal(hops.length, 6, `Harus terjadi 6 estafet termasuk 1x QA rework, aktual: ${JSON.stringify(hops)}`);
+    assert.ok(hops[0].startsWith('pm:') && hops[0].endsWith(':gemini-4-neon-medium'));
+    assert.equal(hops[1], 'developer:api:deepseek-v4.1-flash-1017-uncen');
+    assert.equal(hops[2], 'tester:claude:claude-sonnet-4-5');
+    assert.equal(hops[3], 'developer:api:deepseek-v4.1-flash-1017-uncen');
+    assert.equal(hops[4], 'tester:claude:claude-sonnet-4-5');
+    assert.equal(hops[5], 'techwriter:api:deepseek-v4.1-flash-1017-uncen');
+    assert.ok(endSt.feed.some((f) => f.title.includes('Estafet Role: PM ➔ Developer')));
+
+    // Reset role overrides kembali ke mode tunggal
+    roleAi.setFloorRoleOverrides(2, {}, { reset: true });
+    assert.equal(roleAi.hasDistinctRoleOverrides(2), false);
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  n++;
+})();
 console.log(`${n} tes lulus`);

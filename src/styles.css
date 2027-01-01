@@ -10190,11 +10190,108 @@ a.ko-sim-att-pill:hover {
   border-color: rgb(148 163 184 / 0.26);
   color: #f1f5f9;
 }
+.ko-prov-roles-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ko-prov-floor-pills {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgb(9 13 26 / 0.7);
+  border: 1px solid rgb(148 163 184 / 0.2);
+}
+.ko-prov-floor-pills button {
+  height: 25px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.69rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ko-prov-floor-pills button.is-on {
+  background: linear-gradient(135deg, #2563eb, #3a86ff);
+  color: #ffffff;
+}
+.ko-prov-roles-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ko-prov-role-row {
+  display: grid;
+  grid-template-columns: 1.15fr 1.1fr 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgb(9 13 26 / 0.56);
+  border: 1px solid rgb(148 163 184 / 0.16);
+}
+.ko-prov-role-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ko-prov-role-info b {
+  font-size: 0.76rem;
+  color: #f8fafc;
+}
+.ko-prov-role-info small {
+  font-size: 0.67rem;
+  color: #94a3b8;
+}
+.ko-prov-role-row select,
+.ko-prov-role-row input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgb(148 163 184 / 0.24);
+  background: rgb(15 23 42 / 0.88);
+  color: #f1f5f9;
+  font-size: 0.72rem;
+}
+.ko-prov-roles-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ko-prov-roles-foot button {
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgb(148 163 184 / 0.24);
+  background: rgb(30 41 59 / 0.75);
+  color: #e2e8f0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ko-prov-roles-foot button.ko-sim-primary {
+  background: linear-gradient(135deg, #2563eb, #3a86ff);
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+.ko-prov-roles-foot button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 @media (max-width: 820px) {
   .ko-prov-form-grid,
   .ko-prov-bottom-grid,
   .ko-prov-models-tools,
-  .ko-prov-pool-add {
+  .ko-prov-pool-add,
+  .ko-prov-role-row {
     grid-template-columns: minmax(0, 1fr);
   }
   .ko-sim-tabs.cols-5 {

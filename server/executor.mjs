@@ -327,6 +327,132 @@ export function buildAgySpawnConfig({ prompt, app, cwdOverride = '', profile = '
   return { cwd, args };
 }
 
+export const ROLE_LABELS = {
+  pm: 'PM',
+  developer: 'Developer',
+  tester: 'Tester QA',
+  techwriter: 'Technical Writer',
+  anomali: 'Anomali',
+};
+
+export function resolveStageRole(stage = '') {
+  const s = String(stage || '').trim();
+  if (s === 'intake_pm' || s === 'mapping_pm') return 'pm';
+  if (s === 'dev_work' || s === 'qa_rework') return 'developer';
+  if (s === 'qa_test') return 'tester';
+  if (s === 'tech_doc' || s === 'pm_approve') return 'techwriter';
+  return null;
+}
+
+/**
+ * Bangun prompt terfokus khusus 1 role untuk mode Estafet Multi-Model (Smart Handoff).
+ * Tiap role cukup menyelesaikan tanggung jawabnya lalu memanggil POST /api/advance & berhenti,
+ * sehingga worker otomatis menyerahkan tahap berikutnya ke engine/model milik role selanjutnya.
+ */
+export function buildRoleStagePrompt(role, ticket, baseUrl, rootDir, opts = {}) {
+  const app = findApp(ticket.appKey);
+  const branchSlug = resolveTicketBranchSlug(ticket, app);
+  const targetDir = opts.workDir || resolveAppRepoPath(app);
+  const candidates = opts.candidates ?? discoverCandidateModuleFiles(targetDir, ticket.title);
+  const branchPrep = opts.branchPrep ?? null;
+  const skillsBlock = Array.isArray(opts.skillsBlock) ? opts.skillsBlock : [];
+  const advanceUrl = `${baseUrl}/api/advance`;
+  const postHint = `Pakai node -e "const h={'Content-Type':'application/json'};const tok=process.env.API_AUTH_TOKEN||process.env.AURORA_INTERNAL_TOKEN||'';if(tok)h.Authorization='Bearer '+tok;fetch('${advanceUrl}',{method:'POST',headers:h,body:JSON.stringify({...})}).then(async r=>{const d=await r.json();console.log(JSON.stringify(d));if(!r.ok)process.exit(1)})"`;
+  const rawFocus = Array.isArray(opts.focusChecklist) ? opts.focusChecklist : [];
+  const checklistList = Array.isArray(ticket.checklist) ? ticket.checklist : [];
+  const pendingChecklist = checklistList.filter((c) => !c.done);
+  const focusChecklist = rawFocus.length > 0 ? rawFocus : pendingChecklist;
+  const defaultCommitMsgJson = JSON.stringify(buildChecklistCommitMessage(ticket, app.key, focusChecklist));
+  const handoffHistory = Array.isArray(opts.handoffHistory) ? opts.handoffHistory : [];
+
+  const handoffBlock = handoffHistory.length > 0
+    ? [
+        `RINGKASAN ESTAFET DARI ROLE SEBELUMNYA (LANJUTKAN DARI SINI — JANGAN ULANG DARI NOL):`,
+        ...handoffHistory.map((h, i) => `- Tahap #${i + 1} ${h.roleLabel || h.role} (${h.engine || '-'}${h.model ? ` · ${h.model}` : ''}): ${h.note || 'Tahap selesai.'}`),
+      ]
+    : [];
+
+  const candidateBlock = candidates.length > 0
+    ? [
+        `Kandidat File Target:`,
+        ...candidates.map((c) => `- ${c.rel}${c.matchLine ? ` (baris ${c.matchLine.line}: ${c.matchLine.preview})` : ''}`),
+      ]
+    : [];
+
+  const obs = ticket.observability || null;
+  const obsBlock = obs
+    ? [
+        `LAPORAN BUG OBSERVABILITY (RUSTRAK):`,
+        `- Project #${obs.projectId} · Issue #${obs.issueId} · ${obs.reportType}`,
+        ...(obs.moduleAction ? [`- Modul: ${obs.moduleAction}`] : []),
+        ...(obs.endpoint ? [`- Endpoint: ${obs.endpoint}`] : []),
+        ...(obs.userReport ? [`- Keterangan User: "${obs.userReport}"`] : []),
+        ...(obs.stacktrace ? [`- Stacktrace:\n${obs.stacktrace}`] : []),
+        ...(obs.replaySummary ? [`- Kronologi Layar User (ringkasan <=60 baris):\n${obs.replaySummary}`] : []),
+      ]
+    : [];
+
+  const qaNotesBlock = Array.isArray(ticket.qaNotes) && ticket.qaNotes.length > 0
+    ? [`CATATAN REVISI QA TERBARU: ${ticket.qaNotes[ticket.qaNotes.length - 1]}`]
+    : [];
+
+  const commonHeader = [
+    `MODE ESTAFET PER-ROLE — Kamu berperan EKSKLUSIF sebagai **${ROLE_LABELS[role] || role}** untuk ${ticket.pdam} (${app.nama}).`,
+    `Repo target (cwd): "${targetDir}" | Branch: "${branchSlug}" | Stage saat ini: "${ticket.stage}".`,
+    `API Kantor AI: ${advanceUrl} (${postHint})`,
+    `Task ${ticket.id} (${ticket.kind.toUpperCase()}): ${ticket.title}`,
+    ...(focusChecklist.length > 0 ? [`FOKUS CHECKLIST BELUM SELESAI:\n${focusChecklist.map((c, idx) => `  ${idx + 1}. [ ] ${c.id ? `#${c.id} · ` : ''}${c.text}`).join('\n')}`] : []),
+    ...obsBlock,
+    ...qaNotesBlock,
+    ...handoffBlock,
+    ...candidateBlock,
+    ...(Array.isArray(opts.attachmentLines) ? opts.attachmentLines : []),
+    ``,
+  ];
+
+  if (role === 'pm') {
+    return [
+      ...commonHeader,
+      `TUGAS KHUSUS ROLE PM (HANYA TAHAP PM — JANGAN EDIT KODE):`,
+      `1. Analisis kelengkapan deskripsi task, kandidat file terkait, dan bila menyentuh DB cek skema Read-Only via MCP ${app.mcpDb}.`,
+      `2. Jika deskripsi masih ambigu/kurang jelas: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","rejectPm":true,"reason":"<pertanyaan singkat Bahasa Indonesia>"} lalu BERHENTI.`,
+      `3. Jika sudah jelas: panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"dev_work"}, lalu tulis Execution Brief singkat (target file, aturan bisnis, & kebutuhan SQL bila ada) untuk diteruskan ke role Developer dan BERHENTI.`,
+    ].join('\n');
+  }
+
+  if (role === 'developer') {
+    const branchLine = branchPrep?.prepared
+      ? `Branch "${branchSlug}" SUDAH aktif — tidak perlu checkout ulang.`
+      : `Pastikan berada pada branch "${branchSlug}".`;
+    return [
+      ...commonHeader,
+      `TUGAS KHUSUS ROLE DEVELOPER (HANYA TAHAP CODING — JANGAN LANJUT KE QA/TECH WRITER):`,
+      `1. ${branchLine}`,
+      `2. Baca file target & terapkan perbaikan/fitur secara presisi mengikuti Execution Brief PM${ticket.stage === 'qa_rework' ? ' dan perbaiki catatan revisi QA di atas' : ''}. DILARANG mengubah .env/vendor/node_modules, dilarang mutasi DB langsung, & dilarang git push/merge ke development/production.`,
+      `3. Jika butuh perubahan DB / module baru, siapkan query SQL MySQL lengkap di ringkasan akhir agar diteruskan ke Technical Writer.`,
+      `4. Setelah selesai coding, panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":${defaultCommitMsgJson},"autoQa":true} lalu tulis ringkasan singkat (file diubah, commitHash, hasil qa, & query SQL jika ada) dan BERHENTI — worker akan estafet otomatis ke Tester QA.`,
+      ...skillsBlock,
+    ].join('\n');
+  }
+
+  if (role === 'tester') {
+    return [
+      ...commonHeader,
+      `TUGAS KHUSUS ROLE TESTER QA (HANYA TAHAP VERIFIKASI QA):`,
+      `1. Periksa git diff pada branch "${branchSlug}", cek hasil php -l / node --check, validasi keamanan DB Read-Only & kepatuhan standar proyek.`,
+      `2. Jika ditemukan error/bug/pelanggaran: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":true,"reason":"<temuan spesifik>"} lalu BERHENTI (worker otomatis mengembalikan ke Developer).`,
+      `3. Jika seluruh pengecekan LULUS: panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false} lalu tulis ringkasan hasil uji QA dan BERHENTI (worker akan estafet ke Technical Writer).`,
+    ].join('\n');
+  }
+
+  return [
+    ...commonHeader,
+    `TUGAS KHUSUS ROLE TECHNICAL WRITER & FINALISASI LAPORAN:`,
+    `1. Tinjau git log -1 / git diff --stat pada branch "${branchSlug}" serta ringkasan Developer & QA di atas. Perbarui MODULE.md modul target jika ada.`,
+    `2. Panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <apa yang diubah> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (ringkasan)> | DB: <tanpa perubahan skema DB ATAU ringkasan DB> | QA: <hasil QA>","dbQuery":"<WAJIB isi SQL MySQL lengkap jika task butuh DB/module baru; kosongkan jika tanpa perubahan DB>"} lalu BERHENTI.`,
+  ].join('\n');
+}
+
 export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
   const app = findApp(ticket.appKey);
   const profile = opts.profile || classifyExecutionProfile(ticket, opts.executionSpeed || 'auto');
@@ -504,6 +630,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
   const logsDir = opts.logsDir || path.join(rootDir, 'server', 'logs');
   const activeRunFile = path.join(logsDir, 'active-run.json');
   const spawnFn = opts.spawnFn || spawn;
+  const runApiAgentFn = opts.runApiAgentFn || runApiCodingAgent;
   const killFn = opts.killFn || killPidTree;
   const isAliveFn = opts.isPidAliveFn || isPidAlive;
   const findAppFn = opts.findAppFn || findApp;
@@ -1036,7 +1163,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       promptLines: [],
     }));
     const skillsBlock = skillsStore.buildSkillsPromptBlock(app.key, { profile: execProfile });
-    const prompt = buildExecutionPrompt(ticket, baseUrl, rootDir, {
+    const promptBaseOpts = {
       profile: execProfile,
       workDir,
       candidates,
@@ -1044,14 +1171,23 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       skillsBlock,
       focusChecklist,
       attachmentLines: attCtx.promptLines,
-    });
+    };
+    const rolePipelineActive = Boolean(aiStore?.hasDistinctRoleOverrides?.(app.floor));
+    const firstRole = rolePipelineActive ? (resolveStageRole(ticket.stage) || 'pm') : null;
+    const handoffHistory = [];
+    let stageHops = 0;
+    const MAX_STAGE_HOPS = 8;
+
+    const prompt = rolePipelineActive
+      ? buildRoleStagePrompt(firstRole, ticket, baseUrl, rootDir, { ...promptBaseOpts, handoffHistory })
+      : buildExecutionPrompt(ticket, baseUrl, rootDir, promptBaseOpts);
     const requestedModel = (aiStore?.resolveModelForProfile?.(execProfile) || aiCfg.model || process.env.AGY_MODEL || '').trim();
-    const failedAttempts = [];
     const initialSel = aiStore?.selectExecutionCandidate?.({
       requestedModel,
       profile: execProfile,
-      failedAttempts,
+      failedAttempts: [],
       floor: app.floor,
+      role: firstRole,
     });
     if (initialSel && !initialSel.ok && initialSel.needsOAuthSwitchAccount) {
       return {
@@ -1075,13 +1211,26 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         };
 
     const selectedModel = firstTarget.model || requestedModel;
-    const profileLabel = execProfile === 'fast' ? 'Mode Cepat · Fast-Track' : 'Standar Lengkap';
+    const profileLabel = rolePipelineActive
+      ? `Estafet Per-Role · ${ROLE_LABELS[firstRole] || firstRole}`
+      : execProfile === 'fast'
+        ? 'Mode Cepat · Fast-Track'
+        : 'Standar Lengkap';
     const startedAt = Date.now();
     const safeId = safeTicketFileId(ticket.id);
     const logPath = path.join(logsDir, `${safeId}.log`);
     const relLogFile = `server/logs/${safeId}.log`;
     const promptPath = path.join(logsDir, `${safeId}.prompt.txt`);
-    const cliPrompt = prompt.length > 24000 ? `${prompt.slice(0, 23800)}\n[Prompt penuh tersimpan di "${promptPath}"]` : prompt;
+    const clipPrompt = (fullText) => {
+      try {
+        fs.writeFileSync(promptPath, fullText, 'utf8');
+        activePromptFile = promptPath;
+      } catch {
+        activePromptFile = null;
+      }
+      return fullText.length > 24000 ? `${fullText.slice(0, 23800)}\n[Prompt penuh tersimpan di "${promptPath}"]` : fullText;
+    };
+    const cliPrompt = clipPrompt(prompt);
 
     const prepNotes = [];
     if (branchPrep?.prepared) {
@@ -1095,12 +1244,6 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     activeLogOps.safeWrite(
       `\n===== eksekusi ${ticket.id} mulai ${new Date(startedAt).toISOString()} | profil=${profileLabel} | model=${selectedModel || 'Default CLI'} | cwd=${workDir} =====\n`,
     );
-    try {
-      fs.writeFileSync(promptPath, prompt, 'utf8');
-      activePromptFile = promptPath;
-    } catch {
-      activePromptFile = null;
-    }
 
     status = {
       status: 'running',
@@ -1110,17 +1253,17 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
       finishedAt: null,
       pid: null,
       logFile: relLogFile,
-      currentAction: `🚀 Menyiapkan AI Antigravity (${profileLabel}) untuk ${ticket.id}`,
-      lastMessage: `AI Antigravity (${profileLabel}${selectedModel ? ` · ${selectedModel}` : ''}) mulai memproses ${ticket.id}...`,
+      currentAction: `🚀 Menyiapkan AI (${firstTarget.accountLabel || 'Antigravity'} · ${profileLabel}) untuk ${ticket.id}`,
+      lastMessage: `${firstTarget.accountLabel || 'AI'} (${profileLabel}${selectedModel ? ` · ${selectedModel}` : ''}) mulai memproses ${ticket.id}...`,
       conversationId: null,
       liveUsage: null,
       feed: [
         {
           id: `feed-${feedSeq++}`,
           time: hmNow(),
-          icon: execProfile === 'fast' ? '⚡' : '🚀',
+          icon: rolePipelineActive ? '🤝' : execProfile === 'fast' ? '⚡' : '🚀',
           title: `Eksekusi ${ticket.id} Dimulai (${profileLabel})`,
-          detail: `Mengirim task "${ticket.title}"${selectedModel ? ` (${selectedModel})` : ''}${prepNotes.length ? ` · Pre-prep: ${prepNotes.join(', ')}` : ''}.`,
+          detail: `Mengirim task "${ticket.title}" ke ${firstTarget.accountLabel || 'AI'}${selectedModel ? ` (${selectedModel})` : ''}${prepNotes.length ? ` · Pre-prep: ${prepNotes.join(', ')}` : ''}.`,
           kind: 'info',
         },
       ],
@@ -1132,17 +1275,207 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
     appendRunLog(`🚀 Mulai ${ticket.id} (${profileLabel}): "${ticket.title}"`);
     refreshRepo(ticket.appKey, ticket.id).catch(() => undefined);
 
+    const finalizeAndCleanup = () => {
+      deduper.clear(ticket.id);
+      closeActiveLog();
+      cleanupPromptFile(promptPath);
+      clearActiveRunMarker();
+    };
+
+    const handleStageSuccess = ({ target, attemptModel, outputText = '', stepRole = null }) => {
+      aiStore?.markExecutionSuccess?.(target?.accountId);
+      const curTicket = store?.get().tickets.find((t) => t.id === ticket.id);
+
+      // Smart Handoff Estafet Per-Role: otomatis lanjut ke role & engine/model berikutnya!
+      if (rolePipelineActive && stepRole && curTicket && curTicket.stage !== 'done' && curTicket.stage !== 'pm_clarify') {
+        const nextRole = resolveStageRole(curTicket.stage);
+        const reworkExceeded = curTicket.stage === 'qa_rework' && Number(curTicket.reworkCount || 0) > 2;
+        if (nextRole && nextRole !== stepRole && !reworkExceeded && stageHops + 1 < MAX_STAGE_HOPS) {
+          handoffHistory.push({
+            role: stepRole,
+            roleLabel: ROLE_LABELS[stepRole] || stepRole,
+            engine: target?.accountLabel || target?.kind || 'AI',
+            model: attemptModel || 'Default',
+            note: String(outputText || '').trim().slice(0, 1000) || `Tahap ${ROLE_LABELS[stepRole] || stepRole} selesai → ${curTicket.stage}.`,
+          });
+          stageHops++;
+          const nextSel = aiStore?.selectExecutionCandidate?.({
+            requestedModel,
+            profile: execProfile,
+            failedAttempts: [],
+            floor: app.floor,
+            role: nextRole,
+          });
+          if (!nextSel?.ok || !nextSel?.target) {
+            const errMsg = `Estafet ke ${ROLE_LABELS[nextRole] || nextRole} gagal: provider/model belum siap (${nextSel?.reason || 'tidak tersedia'}).`;
+            appendRunLog(`⚠ ${errMsg}`);
+            pushFeed('⚠', `Estafet ${ROLE_LABELS[nextRole] || nextRole} Terhenti`, errMsg, 'warn');
+            status = {
+              ...status,
+              status: 'error',
+              runningTicketId: null,
+              pid: null,
+              liveUsage: null,
+              finishedAt: Date.now(),
+              currentAction: `⚠ ${errMsg}`,
+              lastMessage: errMsg,
+            };
+            finalizeAndCleanup();
+            return;
+          }
+          const nextPromptFull = buildRoleStagePrompt(nextRole, curTicket, baseUrl, rootDir, {
+            ...promptBaseOpts,
+            handoffHistory,
+          });
+          const nextCliPrompt = clipPrompt(nextPromptFull);
+          const handoffDetail = `${nextSel.target.accountLabel || nextSel.target.kind}${nextSel.target.model ? ` · ${nextSel.target.model}` : ''}`;
+          pushFeed('🤝', `Estafet Role: ${ROLE_LABELS[stepRole] || stepRole} ➔ ${ROLE_LABELS[nextRole] || nextRole} (${ticket.id})`, handoffDetail, 'info');
+          appendRunLog(`🤝 ESTAFET ${ROLE_LABELS[stepRole] || stepRole} -> ${ROLE_LABELS[nextRole] || nextRole}: ${handoffDetail}`);
+          launchAttempt(nextSel.target, 0, nextRole, nextCliPrompt, []);
+          return;
+        }
+      }
+
+      const durSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const rawChecklist = Array.isArray(curTicket?.checklist) ? curTicket.checklist : [];
+      const nextChecklist =
+        curTicket?.stage === 'done' && rawChecklist.length > 0
+          ? markExecutedChecklistDone(rawChecklist, effectiveFocus)
+          : rawChecklist;
+      const remainingPending = nextChecklist.filter((c) => !c.done);
+      const hasMoreChecklist = Boolean(curTicket?.stage === 'done' && nextChecklist.length > 0 && remainingPending.length > 0);
+      const doneChecklistTotal = nextChecklist.length - remainingPending.length;
+
+      if (curTicket?.stage === 'done' && nextChecklist.length > 0) {
+        store?.syncTicketChecklist?.(
+          curTicket.id,
+          nextChecklist,
+          curTicket.description,
+          curTicket.attachments,
+          curTicket.amoraComments,
+        );
+        if (hasMoreChecklist) {
+          store?.moveTicketStage?.(curTicket.id, 'intake_pm');
+        }
+      }
+
+      const msg =
+        curTicket?.stage === 'pm_clarify'
+          ? `${ticket.id} dikembalikan PM untuk klarifikasi: ${curTicket.pmNotes?.[curTicket.pmNotes.length - 1] || ''}`
+          : hasMoreChecklist
+            ? `${ticket.id}: checklist selesai (${doneChecklistTotal}/${nextChecklist.length}) dalam ${durSec} dtk — sisa ${remainingPending.length} checklist, tombol Eksekusi direset ke awal.`
+            : curTicket?.stage === 'done'
+              ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${rolePipelineActive ? `Estafet ${stageHops + 1} Role` : profileLabel}).`
+              : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
+      appendRunLog(`✅ SELESAI (${durSec} dtk): ${msg}`);
+      status = {
+        ...status,
+        status: 'done',
+        runningTicketId: null,
+        pid: null,
+        liveUsage: null,
+        finishedAt: Date.now(),
+        currentAction: `✅ ${msg}`,
+        lastMessage: msg,
+      };
+      if (curTicket?.externalId && curTicket.source !== 'rustrak' && curTicket.stage === 'done') {
+        syncTicketProgressToAmora(process.env, curTicket, {
+          db: opts.db,
+          rootDir,
+          appKey: curTicket.appKey,
+          completedChecklist: effectiveFocus,
+          remainingPendingCount: remainingPending.length,
+          doneCount: doneChecklistTotal,
+          totalCount: nextChecklist.length,
+        })
+          .then((wb) => {
+            if (wb?.ok) {
+              pushFeed(
+                '🔗',
+                `Amora Write-Back (${curTicket.id})`,
+                `Status → ${hasMoreChecklist ? 'In Progress' : 'Done'}${wb.checklist?.toggled ? `, ${wb.checklist.toggled} checklist ditandai` : ''}${wb.comment?.ok ? ', komentar laporan terkirim' : ''}.`,
+                'success',
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+      if (curTicket?.stage === 'done') {
+        const finalTicket = store?.get().tickets.find((t) => t.id === curTicket.id) ?? curTicket;
+        const featureBranch = finalTicket.devBranch || branchSlug;
+        const autoPush = !['0', 'false', 'off', 'no'].includes(
+          String(process.env.GIT_AUTO_PUSH ?? 'true').trim().toLowerCase(),
+        );
+        void (async () => {
+          const safetyCommit = await commitTicketBranch(
+            workDir,
+            featureBranch,
+            runCommitMessage,
+          ).catch(() => null);
+          if (safetyCommit?.committed) {
+            appendRunLog(`📌 Commit otomatis "${runCommitMessage}" pada ${featureBranch} (${safetyCommit.commitHash || '-'}).`);
+          }
+          let pushedOk = false;
+          if (autoPush && resolvedRepoPath && featureBranch) {
+            const pushRes = await pushBranchToOrigin(resolvedRepoPath, featureBranch, {
+              db: opts.db,
+              floor: app.floor,
+              appKey: finalTicket.appKey,
+            }).catch(() => null);
+            if (pushRes?.pushed) {
+              pushedOk = true;
+              pushFeed(
+                '🚀',
+                `Branch Di-push (${finalTicket.id})`,
+                `Branch ${featureBranch} dikirim ke origin/${featureBranch}. Siap Anda merge manual ke development → production.`,
+                'success',
+              );
+              appendRunLog(`🚀 Auto-push branch ${featureBranch} ke origin selesai.`);
+            } else if (pushRes?.error) {
+              pushFeed('⚠', `Branch Siap Push (${finalTicket.id})`, pushRes.error, 'warn');
+              appendRunLog(`⚠ Auto-push ${featureBranch} dilewati: ${pushRes.error}`);
+            }
+          }
+          if (!hasMoreChecklist) {
+            const mailCfg = resolveEmailConfig(process.env, { db: opts.db });
+            if (opts.sendTaskCompletedFn || mailCfg.configured) {
+              const mailOut = await (opts.sendTaskCompletedFn ?? sendTaskCompletedEmails)({
+                env: process.env,
+                db: opts.db,
+                ticket: finalTicket,
+                trigger: 'ai_execution',
+                durationSec: durSec,
+                featureBranch,
+                branchPushed: pushedOk,
+                transportFactory: opts.emailTransportFactory,
+              }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+              if (mailOut?.ok) {
+                const sentTo = (mailOut.deliveries || []).flatMap((d) => d.to || []).join(', ');
+                pushFeed('✉', `Email Task Selesai (${finalTicket.id})`, `Notifikasi dikirim ke ${sentTo}.`, 'success');
+                appendRunLog(`✉ Email notifikasi task selesai dikirim ke ${sentTo}.`);
+              } else if (mailOut && !mailOut.skipped) {
+                pushFeed('⚠', `Email Task (${finalTicket.id})`, mailOut.error || 'Gagal mengirim email task selesai.', 'warn');
+                appendRunLog(`⚠ Email task selesai gagal: ${mailOut.error || 'tidak diketahui'}`);
+              }
+            }
+          }
+        })();
+      }
+      finalizeAndCleanup();
+    };
+
     const maxSwapAttempts = 2;
-    const launchAttempt = (target, attemptIdx) => {
+    const launchAttempt = (target, attemptIdx, stepRole = firstRole, stepPrompt = cliPrompt, stepFailedAttempts = []) => {
       const targetKind = target?.kind || 'antigravity_oauth';
       const isApiAgent = targetKind === 'openai_compat' || targetKind === 'anthropic_api';
       const isClaudeCli = targetKind === 'claude_cli';
       const attemptBin = isClaudeCli ? ((target?.customBin || '').trim() || 'claude') : ((target?.customBin || '').trim() || agyBin);
       const attemptModel = target?.model ?? selectedModel;
+      const roleTag = stepRole ? `[${ROLE_LABELS[stepRole] || stepRole}] ` : '';
       const { cwd, args } = isClaudeCli
-        ? buildClaudeSpawnConfig({ prompt: cliPrompt, app, cwdOverride: workDir, model: attemptModel })
+        ? buildClaudeSpawnConfig({ prompt: stepPrompt, app, cwdOverride: workDir, model: attemptModel })
         : buildAgySpawnConfig({
-            prompt: cliPrompt,
+            prompt: stepPrompt,
             app,
             cwdOverride: workDir,
             profile: execProfile,
@@ -1178,7 +1511,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         };
         usageCommittedForRun = false;
         status = { ...status, pid: null };
-        pushFeed('🤖', `Engine API (${target?.accountLabel || targetKind})`, `Menjalankan model ${attemptModel || '-'} via ${target?.baseUrl || 'API'}`, 'info');
+        pushFeed('🤖', `${roleTag}Engine API (${target?.accountLabel || targetKind})`, `Menjalankan model ${attemptModel || '-'} via ${target?.baseUrl || 'API'}`, 'info');
         const apiTimeout = (kind) => {
           if (runFinished) return;
           runFinished = true;
@@ -1190,10 +1523,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
           appendRunLog(`[Aurora API Agent] RUN TIMEOUT (${reason})`);
           pushFeed('⏱️', `Timeout Eksekusi ${ticket.id}`, reason, 'warn');
           activeExecMeta = null;
-          deduper.clear(ticket.id);
-          closeActiveLog();
-          cleanupPromptFile(promptPath);
-          clearActiveRunMarker();
+          finalizeAndCleanup();
           status = { ...status, status: 'error', runningTicketId: null, pid: null, finishedAt: Date.now(), liveUsage: null, currentAction: `⏱️ Eksekusi ${ticket.id} timeout`, lastMessage: `Eksekusi ${ticket.id} dihentikan karena ${reason}.` };
         };
         const touchApiIdle = () => {
@@ -1208,7 +1538,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
           hardTimer = setTimeout(() => apiTimeout('hard'), hardTimeoutMs);
           hardTimer.unref?.();
         }
-        runApiCodingAgent({
+        runApiAgentFn({
           apiFormat: target?.apiFormat || (targetKind === 'anthropic_api' ? 'anthropic' : 'openai'),
           apiMode: target?.apiMode || '',
           baseUrl: target?.baseUrl || '',
@@ -1218,7 +1548,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
           extraBody: target?.extraBody || {},
           timeoutSec: target?.timeoutSec ?? null,
           model: attemptModel,
-          prompt: cliPrompt,
+          prompt: stepPrompt,
           cwd,
           env: childEnv,
           signal: abortCtrl.signal,
@@ -1228,8 +1558,8 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
             touchApiIdle();
             if (ev.usage) status = { ...status, liveUsage: ev.usage };
             if (ev.title) {
-              pushFeed(ev.icon || '🛠️', ev.title, ev.detail || '', ev.kind || 'tool');
-              status = { ...status, lastMessage: `${ev.icon || '🛠️'} ${ev.title}: ${ev.detail || ''}` };
+              pushFeed(ev.icon || '🛠️', `${roleTag}${ev.title}`, ev.detail || '', ev.kind || 'tool');
+              status = { ...status, lastMessage: `${ev.icon || '🛠️'} ${roleTag}${ev.title}: ${ev.detail || ''}` };
             }
           },
         })
@@ -1244,21 +1574,7 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
               usageCommittedForRun = true;
               aiStore?.recordUsage({ ticketId: ticket.id, title: ticket.title, model: attemptModel || targetKind, usage: res.usage });
             }
-            aiStore?.markExecutionSuccess?.(target?.accountId);
-            const curTicket = store?.get().tickets.find((t) => t.id === ticket.id);
-            const durSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-            const msg = curTicket?.stage === 'done'
-              ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${target?.accountLabel || targetKind} · ${attemptModel}).`
-              : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
-            appendRunLog(`✅ SELESAI (${durSec} dtk): ${msg}`);
-            status = { ...status, status: 'done', runningTicketId: null, pid: null, liveUsage: null, finishedAt: Date.now(), currentAction: `✅ ${msg}`, lastMessage: msg };
-            if (curTicket?.externalId && curTicket.source !== 'rustrak' && curTicket.stage === 'done') {
-              syncTicketProgressToAmora(process.env, curTicket, { db: opts.db, rootDir, appKey: curTicket.appKey }).catch(() => undefined);
-            }
-            deduper.clear(ticket.id);
-            closeActiveLog();
-            cleanupPromptFile(promptPath);
-            clearActiveRunMarker();
+            handleStageSuccess({ target, attemptModel, outputText: res?.output || '', stepRole });
           })
           .catch((err) => {
             if (runFinished) return;
@@ -1270,21 +1586,18 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
             const isRecoverableApiFail = isRateLimitError(errMsg) || /HTTP\s+(401|402|500|502|503|504)|fetch failed|ECONNREFUSED|ETIMEDOUT/i.test(errMsg);
             if (isRecoverableApiFail && attemptIdx < maxSwapAttempts && aiStore?.selectExecutionCandidate) {
               const usedGroup = target?.group || 'gemini';
-              failedAttempts.push(`${target?.accountId}:${usedGroup}`, `${target?.accountId}:*`);
+              stepFailedAttempts.push(`${target?.accountId}:${usedGroup}`, `${target?.accountId}:*`);
               aiStore.markExecutionLimit?.({ accountId: target?.accountId, group: usedGroup, reason: errMsg });
-              const nextSel = aiStore.selectExecutionCandidate({ requestedModel, profile: execProfile, failedAttempts, floor: app.floor });
+              const nextSel = aiStore.selectExecutionCandidate({ requestedModel, profile: execProfile, failedAttempts: stepFailedAttempts, floor: app.floor, role: stepRole });
               if (nextSel?.ok && nextSel.target) {
-                pushFeed('🔄', `Auto-Swap Akun/Model (${ticket.id})`, nextSel.target.swappedReason || nextSel.target.accountLabel, 'info');
-                return launchAttempt(nextSel.target, attemptIdx + 1);
+                pushFeed('🔄', `${roleTag}Auto-Swap Akun/Model (${ticket.id})`, nextSel.target.swappedReason || nextSel.target.accountLabel, 'info');
+                return launchAttempt(nextSel.target, attemptIdx + 1, stepRole, stepPrompt, stepFailedAttempts);
               }
             }
             appendRunLog(`⚠ GAGAL API Agent: ${errMsg}`);
-            pushFeed('⚠', `Gagal Eksekusi (${ticket.id})`, errMsg.slice(0, 220), 'warn');
+            pushFeed('⚠', `${roleTag}Gagal Eksekusi (${ticket.id})`, errMsg.slice(0, 220), 'warn');
             status = { ...status, status: 'error', runningTicketId: null, pid: null, liveUsage: null, finishedAt: Date.now(), currentAction: `⚠ Gagal mengeksekusi ${ticket.id}`, lastMessage: `Eksekusi ${ticket.id} gagal: ${errMsg.slice(0, 220)}` };
-            deduper.clear(ticket.id);
-            closeActiveLog();
-            cleanupPromptFile(promptPath);
-            clearActiveRunMarker();
+            finalizeAndCleanup();
           });
         return;
       }
@@ -1505,19 +1818,20 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
         const baseErr = finalResult?.error || stderrText.trim() || `Proses agy keluar dengan kode ${code}.`;
         if (isFail && isRateLimitError(baseErr) && attemptIdx < maxSwapAttempts && aiStore?.selectExecutionCandidate) {
           const usedGroup = target?.group || aiStore?.getModelQuotaGroup?.(resolvedModel) || 'gemini';
-          failedAttempts.push(`${target?.accountId || 'oauth'}:${usedGroup}`);
+          stepFailedAttempts.push(`${target?.accountId || 'oauth'}:${usedGroup}`);
           aiStore.markExecutionLimit?.({ accountId: target?.accountId, group: usedGroup, reason: baseErr });
           const nextSel = aiStore.selectExecutionCandidate({
             requestedModel,
             profile: execProfile,
-            failedAttempts,
+            failedAttempts: stepFailedAttempts,
             floor: app.floor,
+            role: stepRole,
           });
           if (nextSel?.ok && nextSel.target) {
             const swapMsg = nextSel.target.swappedReason || `Beralih ke ${nextSel.target.accountLabel} · ${nextSel.target.model}`;
-            pushFeed('🔄', `Auto-Swap Akun/Model (${ticket.id})`, swapMsg, 'info');
+            pushFeed('🔄', `${roleTag}Auto-Swap Akun/Model (${ticket.id})`, swapMsg, 'info');
             appendRunLog(`🔄 AUTO-SWAP (percobaan #${attemptIdx + 2}): ${swapMsg}`);
-            return launchAttempt(nextSel.target, attemptIdx + 1);
+            return launchAttempt(nextSel.target, attemptIdx + 1, stepRole, stepPrompt, stepFailedAttempts);
           }
           if (nextSel?.needsOAuthSwitchAccount) {
             pushFeed(
@@ -1529,158 +1843,34 @@ export function createTicketExecutor(rootDir, aiStore = null, opts = {}) {
           }
         }
 
-        const curTicket = store?.get().tickets.find((t) => t.id === ticket.id);
-        const durSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
         if (!isFail) {
-          aiStore?.markExecutionSuccess?.(target?.accountId);
-          const rawChecklist = Array.isArray(curTicket?.checklist) ? curTicket.checklist : [];
-          const nextChecklist =
-            curTicket?.stage === 'done' && rawChecklist.length > 0
-              ? markExecutedChecklistDone(rawChecklist, effectiveFocus)
-              : rawChecklist;
-          const remainingPending = nextChecklist.filter((c) => !c.done);
-          const hasMoreChecklist = Boolean(curTicket?.stage === 'done' && nextChecklist.length > 0 && remainingPending.length > 0);
-          const doneChecklistTotal = nextChecklist.length - remainingPending.length;
-
-          if (curTicket?.stage === 'done' && nextChecklist.length > 0) {
-            store?.syncTicketChecklist?.(
-              curTicket.id,
-              nextChecklist,
-              curTicket.description,
-              curTicket.attachments,
-              curTicket.amoraComments,
-            );
-            if (hasMoreChecklist) {
-              store?.moveTicketStage?.(curTicket.id, 'intake_pm');
-            }
-          }
-
-          const msg =
-            curTicket?.stage === 'pm_clarify'
-              ? `${ticket.id} dikembalikan PM untuk klarifikasi: ${curTicket.pmNotes?.[curTicket.pmNotes.length - 1] || ''}`
-              : hasMoreChecklist
-                ? `${ticket.id}: checklist selesai (${doneChecklistTotal}/${nextChecklist.length}) dalam ${durSec} dtk — sisa ${remainingPending.length} checklist, tombol Eksekusi direset ke awal.`
-                : curTicket?.stage === 'done'
-                  ? `${ticket.id} selesai dieksekusi dalam ${durSec} dtk (${profileLabel}).`
-                  : `Eksekusi ${ticket.id} selesai pada tahap ${curTicket?.stage || '-'} (${durSec} dtk).`;
-          appendRunLog(`✅ SELESAI (${durSec} dtk): ${msg}`);
-          status = {
-            ...status,
-            status: 'done',
-            runningTicketId: null,
-            pid: null,
-            liveUsage: null,
-            finishedAt: Date.now(),
-            currentAction: `✅ ${msg}`,
-            lastMessage: msg,
-          };
-          if (curTicket?.externalId && curTicket.stage === 'done') {
-            syncTicketProgressToAmora(process.env, curTicket, {
-              db: opts.db,
-              rootDir,
-              appKey: curTicket.appKey,
-              completedChecklist: effectiveFocus,
-              remainingPendingCount: remainingPending.length,
-              doneCount: doneChecklistTotal,
-              totalCount: nextChecklist.length,
-            })
-              .then((wb) => {
-                if (wb?.ok) {
-                  pushFeed(
-                    '🔗',
-                    `Amora Write-Back (${curTicket.id})`,
-                    `Status → ${hasMoreChecklist ? 'In Progress' : 'Done'}${wb.checklist?.toggled ? `, ${wb.checklist.toggled} checklist ditandai` : ''}${wb.comment?.ok ? ', komentar laporan terkirim' : ''}.`,
-                    'success',
-                  );
-                }
-              })
-              .catch(() => undefined);
-          }
-          if (curTicket?.stage === 'done') {
-            const finalTicket = store?.get().tickets.find((t) => t.id === curTicket.id) ?? curTicket;
-            const featureBranch = finalTicket.devBranch || branchSlug;
-            const autoPush = !['0', 'false', 'off', 'no'].includes(
-              String(process.env.GIT_AUTO_PUSH ?? 'true').trim().toLowerCase(),
-            );
-            void (async () => {
-              const safetyCommit = await commitTicketBranch(
-                workDir,
-                featureBranch,
-                runCommitMessage,
-              ).catch(() => null);
-              if (safetyCommit?.committed) {
-                appendRunLog(`📌 Commit otomatis "${runCommitMessage}" pada ${featureBranch} (${safetyCommit.commitHash || '-'}).`);
-              }
-              let pushedOk = false;
-              if (autoPush && resolvedRepoPath && featureBranch) {
-                const pushRes = await pushBranchToOrigin(resolvedRepoPath, featureBranch, {
-                  db: opts.db,
-                  floor: app.floor,
-                  appKey: finalTicket.appKey,
-                }).catch(() => null);
-                if (pushRes?.pushed) {
-                  pushedOk = true;
-                  pushFeed(
-                    '🚀',
-                    `Branch Di-push (${finalTicket.id})`,
-                    `Branch ${featureBranch} dikirim ke origin/${featureBranch}. Siap Anda merge manual ke development → production.`,
-                    'success',
-                  );
-                  appendRunLog(`🚀 Auto-push branch ${featureBranch} ke origin selesai.`);
-                } else if (pushRes?.error) {
-                  pushFeed('⚠', `Branch Siap Push (${finalTicket.id})`, pushRes.error, 'warn');
-                  appendRunLog(`⚠ Auto-push ${featureBranch} dilewati: ${pushRes.error}`);
-                }
-              }
-              if (!hasMoreChecklist) {
-                const mailCfg = resolveEmailConfig(process.env, { db: opts.db });
-                if (opts.sendTaskCompletedFn || mailCfg.configured) {
-                  const mailOut = await (opts.sendTaskCompletedFn ?? sendTaskCompletedEmails)({
-                    env: process.env,
-                    db: opts.db,
-                    ticket: finalTicket,
-                    trigger: 'ai_execution',
-                    durationSec: durSec,
-                    featureBranch,
-                    branchPushed: pushedOk,
-                    transportFactory: opts.emailTransportFactory,
-                  }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-                  if (mailOut?.ok) {
-                    const sentTo = (mailOut.deliveries || []).flatMap((d) => d.to || []).join(', ');
-                    pushFeed('✉', `Email Task Selesai (${finalTicket.id})`, `Notifikasi dikirim ke ${sentTo}.`, 'success');
-                    appendRunLog(`✉ Email notifikasi task selesai dikirim ke ${sentTo}.`);
-                  } else if (mailOut && !mailOut.skipped) {
-                    pushFeed('⚠', `Email Task (${finalTicket.id})`, mailOut.error || 'Gagal mengirim email task selesai.', 'warn');
-                    appendRunLog(`⚠ Email task selesai gagal: ${mailOut.error || 'tidak diketahui'}`);
-                  }
-                }
-              }
-            })();
-          }
-        } else {
-          const errHint = classifyCliErrorHint(baseErr);
-          const cleanErr = `${baseErr.slice(0, 220)}${errHint}`;
-          appendRunLog(`⚠ GAGAL (kode ${code}): ${cleanErr}`);
-          status = {
-            ...status,
-            status: 'error',
-            runningTicketId: null,
-            pid: null,
-            liveUsage: null,
-            finishedAt: Date.now(),
-            currentAction: `⚠ Gagal mengeksekusi ${ticket.id}`,
-            lastMessage: `Eksekusi ${ticket.id} gagal: ${cleanErr}`,
-          };
+          handleStageSuccess({
+            target,
+            attemptModel: resolvedModel,
+            outputText: finalResult?.response || '',
+            stepRole,
+          });
+          return;
         }
-        deduper.clear(ticket.id);
-        closeActiveLog();
-        cleanupPromptFile(promptPath);
-        clearActiveRunMarker();
+        const errHint = classifyCliErrorHint(baseErr);
+        const cleanErr = `${baseErr.slice(0, 220)}${errHint}`;
+        appendRunLog(`⚠ GAGAL (kode ${code}): ${cleanErr}`);
+        status = {
+          ...status,
+          status: 'error',
+          runningTicketId: null,
+          pid: null,
+          liveUsage: null,
+          finishedAt: Date.now(),
+          currentAction: `⚠ Gagal mengeksekusi ${ticket.id}`,
+          lastMessage: `Eksekusi ${ticket.id} gagal: ${cleanErr}`,
+        };
+        finalizeAndCleanup();
       });
     };
 
     try {
-      launchAttempt(firstTarget, 0);
+      launchAttempt(firstTarget, 0, firstRole, cliPrompt, []);
     } catch (err) {
       runFinished = true;
       clearRunTimers();

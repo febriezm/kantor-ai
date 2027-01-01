@@ -7,6 +7,33 @@ export const DEFAULT_AUTO_SWAP = {
   allowCrossGroupModelSwap: true,
 };
 
+export const WORKFLOW_ROLES = ['pm', 'developer', 'tester', 'techwriter', 'anomali'];
+
+export const PIPELINE_EXEC_ROLES = ['pm', 'developer', 'tester', 'techwriter'];
+
+export function createEmptyRoleOverrides() {
+  return {
+    pm: { accountId: '', model: '' },
+    developer: { accountId: '', model: '' },
+    tester: { accountId: '', model: '' },
+    techwriter: { accountId: '', model: '' },
+    anomali: { accountId: '', model: '' },
+  };
+}
+
+export function normalizeFloorRoleOverrides(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = createEmptyRoleOverrides();
+  for (const role of WORKFLOW_ROLES) {
+    const r = src[role] && typeof src[role] === 'object' ? src[role] : {};
+    out[role] = {
+      accountId: typeof r.accountId === 'string' ? r.accountId.trim() : '',
+      model: typeof r.model === 'string' ? r.model.trim() : '',
+    };
+  }
+  return out;
+}
+
 export const VALID_ACCOUNT_KINDS = new Set([
   'antigravity_oauth',
   'claude_cli',

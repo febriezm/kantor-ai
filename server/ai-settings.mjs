@@ -5,6 +5,9 @@ import { promisify } from 'node:util';
 import {
   AI_PROVIDER_PRESETS,
   DEFAULT_AUTO_SWAP,
+  PIPELINE_EXEC_ROLES,
+  WORKFLOW_ROLES,
+  createEmptyRoleOverrides,
   decryptAccountSecret,
   encryptAccountSecret,
   findGroupResetAt,
@@ -13,6 +16,7 @@ import {
   maskSecretValue,
   normalizeAccountRecord,
   normalizeAutoSwapConfig,
+  normalizeFloorRoleOverrides,
   parseAgyUsageOutput,
   recoverExpiredCooldowns,
   selectBestExecutionCandidate,
@@ -192,6 +196,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       accountId: typeof rawFo[k]?.accountId === 'string' ? rawFo[k].accountId.trim() : '',
       model: typeof rawFo[k]?.model === 'string' ? rawFo[k].model.trim() : '',
     });
+    const rawRo = parsed.roleOverrides && typeof parsed.roleOverrides === 'object' ? parsed.roleOverrides : {};
 
     return {
       model: typeof parsed.model === 'string' ? parsed.model : '',
@@ -202,6 +207,10 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       activeAccountId: typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : accounts[0]?.id || null,
       accounts,
       floorOverrides: { '1': normFo('1'), '2': normFo('2') },
+      roleOverrides: {
+        '1': normalizeFloorRoleOverrides(rawRo['1']),
+        '2': normalizeFloorRoleOverrides(rawRo['2']),
+      },
       encryptedSecrets,
       dailyByDate,
       tasksByDate,
@@ -219,6 +228,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       activeAccountId: null,
       accounts: [],
       floorOverrides: { '1': { accountId: '', model: '' }, '2': { accountId: '', model: '' } },
+      roleOverrides: { '1': createEmptyRoleOverrides(), '2': createEmptyRoleOverrides() },
       encryptedSecrets: {},
       dailyByDate: { [today]: emptyDaily(today) },
       tasksByDate: { [today]: {} },
@@ -307,6 +317,10 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
         activeAccountId: data.activeAccountId || null,
         accounts: Array.isArray(data.accounts) ? data.accounts : [],
         floorOverrides: data.floorOverrides || { '1': { accountId: '', model: '' }, '2': { accountId: '', model: '' } },
+        roleOverrides: {
+          '1': normalizeFloorRoleOverrides(data.roleOverrides?.['1']),
+          '2': normalizeFloorRoleOverrides(data.roleOverrides?.['2']),
+        },
         encryptedSecrets: data.encryptedSecrets || {},
         daily: data.dailyByDate[today] || emptyDaily(today),
         byTask: legacyByTask,
@@ -364,29 +378,51 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
         '1': { accountId: data.floorOverrides?.['1']?.accountId || '', model: data.floorOverrides?.['1']?.model || '' },
         '2': { accountId: data.floorOverrides?.['2']?.accountId || '', model: data.floorOverrides?.['2']?.model || '' },
       },
+      roleOverrides: {
+        '1': normalizeFloorRoleOverrides(data.roleOverrides?.['1']),
+        '2': normalizeFloorRoleOverrides(data.roleOverrides?.['2']),
+      },
       floorReadiness: (() => {
         const out = {};
         const accs = data.accounts || [];
-        for (const fl of ['1', '2']) {
-          const ov = data.floorOverrides?.[fl];
+        const isTargetReady = (ov) => {
           const chosen = (ov?.accountId ? accs.find((a) => a.id === ov.accountId) : null) || accs.find((a) => a.id === data.activeAccountId);
           if (chosen && isNonOAuthAccountKind(chosen.kind) && chosen.enabled) {
-            out[fl] = {
+            return {
               ready: true,
               kind: chosen.kind,
               accountId: chosen.id,
               label: chosen.label,
               model: ov?.model || chosen.preferredModel || data.model || '',
             };
-          } else {
-            out[fl] = {
-              ready: Boolean(cachedAccount.signedIn && !loginSession.active),
-              kind: 'antigravity_oauth',
-              accountId: chosen?.id || data.activeAccountId || null,
-              label: chosen?.label || cachedAccount.email || 'Antigravity (agy)',
-              model: ov?.model || data.model || '',
-            };
           }
+          return {
+            ready: Boolean(cachedAccount.signedIn && !loginSession.active),
+            kind: 'antigravity_oauth',
+            accountId: chosen?.id || data.activeAccountId || null,
+            label: chosen?.label || cachedAccount.email || 'Antigravity (agy)',
+            model: ov?.model || data.model || '',
+          };
+        };
+        for (const fl of ['1', '2']) {
+          const baseOv = data.floorOverrides?.[fl] || { accountId: '', model: '' };
+          const baseInfo = isTargetReady(baseOv);
+          const roleMap = normalizeFloorRoleOverrides(data.roleOverrides?.[fl]);
+          const roleEffective = PIPELINE_EXEC_ROLES.map((r) => {
+            const ro = roleMap[r];
+            const effAccId = ro.accountId || baseOv.accountId || '';
+            const effModel = ro.accountId ? ro.model : (ro.model || baseOv.model || '');
+            return { role: r, info: isTargetReady({ accountId: effAccId, model: effModel }) };
+          });
+          const distinctSigs = new Set(roleEffective.map((x) => `${x.info.accountId || ''}|${x.info.model || ''}`));
+          const allRolesReady = roleEffective.every((x) => x.info.ready);
+          const anyCustomRole = WORKFLOW_ROLES.some((r) => Boolean(roleMap[r].accountId || roleMap[r].model));
+          out[fl] = {
+            ...baseInfo,
+            ready: anyCustomRole ? allRolesReady : baseInfo.ready,
+            multiRoleActive: distinctSigs.size > 1,
+            label: distinctSigs.size > 1 ? `Estafet Per-Role (${distinctSigs.size} engine/model)` : baseInfo.label,
+          };
         }
         return out;
       })(),
@@ -972,8 +1008,16 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       '1': data.floorOverrides?.['1']?.accountId === cleanId ? { accountId: '', model: '' } : data.floorOverrides?.['1'] || { accountId: '', model: '' },
       '2': data.floorOverrides?.['2']?.accountId === cleanId ? { accountId: '', model: '' } : data.floorOverrides?.['2'] || { accountId: '', model: '' },
     };
+    const scrubRoles = (fl) => {
+      const cur = normalizeFloorRoleOverrides(data.roleOverrides?.[fl]);
+      for (const r of WORKFLOW_ROLES) {
+        if (cur[r].accountId === cleanId) cur[r] = { accountId: '', model: '' };
+      }
+      return cur;
+    };
+    const nextRo = { '1': scrubRoles('1'), '2': scrubRoles('2') };
     const nextActive = data.activeAccountId === cleanId ? list[0]?.id || null : data.activeAccountId;
-    const nextAi = save({ ...data, accounts: list, activeAccountId: nextActive, floorOverrides: nextFo });
+    const nextAi = save({ ...data, accounts: list, activeAccountId: nextActive, floorOverrides: nextFo, roleOverrides: nextRo });
     db?.logSecurityEvent?.('ai-accounts', 'delete_account', cleanId);
     return { ok: true, deletedId: cleanId, ai: nextAi };
   };
@@ -995,6 +1039,67 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     const nextAi = save({ ...data, floorOverrides: nextFo });
     db?.logSecurityEvent?.('ai-accounts', 'floor_override', `Lt.${key} -> ${accountId || 'global'} (${model || 'default'})`);
     return { ok: true, floor: Number(key), ai: nextAi };
+  };
+
+  const resolveFloorKey = (floor) =>
+    floor === 2 || String(floor) === '2' || String(floor).toLowerCase() === 'akuntansi'
+      ? '2'
+      : floor === 1 || String(floor) === '1' || String(floor).toLowerCase() === 'inventori'
+        ? '1'
+        : null;
+
+  const resolveRoleOverride = (floor, role = null) => {
+    const flKey = resolveFloorKey(floor);
+    if (!flKey) return null;
+    const baseOv = data.floorOverrides?.[flKey] || { accountId: '', model: '' };
+    const cleanRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
+    if (!cleanRole || !WORKFLOW_ROLES.includes(cleanRole)) return baseOv;
+    const roleMap = normalizeFloorRoleOverrides(data.roleOverrides?.[flKey]);
+    const ro = roleMap[cleanRole];
+    if (!ro.accountId && !ro.model) return baseOv;
+    return {
+      accountId: ro.accountId || baseOv.accountId || '',
+      // Jika role pindah provider (accountId eksplisit), jangan warisi nama model dari provider lantai
+      model: ro.accountId ? ro.model : (ro.model || baseOv.model || ''),
+    };
+  };
+
+  const hasDistinctRoleOverrides = (floor) => {
+    const flKey = resolveFloorKey(floor);
+    if (!flKey) return false;
+    const sigs = new Set();
+    for (const r of PIPELINE_EXEC_ROLES) {
+      const ov = resolveRoleOverride(flKey, r) || { accountId: '', model: '' };
+      sigs.add(`${ov.accountId || ''}|${ov.model || ''}`);
+    }
+    return sigs.size > 1;
+  };
+
+  const setFloorRoleOverrides = (floor, rolesPatch = {}, { reset = false } = {}) => {
+    const key = resolveFloorKey(floor) || '1';
+    const curMap = reset ? createEmptyRoleOverrides() : normalizeFloorRoleOverrides(data.roleOverrides?.[key]);
+    if (!reset && rolesPatch && typeof rolesPatch === 'object') {
+      for (const role of WORKFLOW_ROLES) {
+        if (rolesPatch[role] && typeof rolesPatch[role] === 'object') {
+          curMap[role] = {
+            accountId: typeof rolesPatch[role].accountId === 'string' ? rolesPatch[role].accountId.trim() : '',
+            model: typeof rolesPatch[role].model === 'string' ? rolesPatch[role].model.trim() : '',
+          };
+        }
+      }
+    }
+    const nextRo = {
+      '1': normalizeFloorRoleOverrides(data.roleOverrides?.['1']),
+      '2': normalizeFloorRoleOverrides(data.roleOverrides?.['2']),
+      [key]: curMap,
+    };
+    const nextAi = save({ ...data, roleOverrides: nextRo });
+    db?.logSecurityEvent?.(
+      'ai-accounts',
+      reset ? 'reset_floor_role_overrides' : 'set_floor_role_overrides',
+      `Lt.${key}${reset ? ' (reset default)' : ''}`,
+    );
+    return { ok: true, floor: Number(key), roleOverrides: curMap, multiRoleActive: hasDistinctRoleOverrides(key), ai: nextAi };
   };
 
   const probeProvider = async (idOrPayload = {}) => {
@@ -1434,12 +1539,11 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     save({ ...data, accounts: nextAccounts });
   };
 
-  const selectExecutionCandidate = ({ requestedModel = '', profile = 'full', failedAttempts = [], floor = null, cachedAccountOverride = null, cachedQuotaOverride = null } = {}) => {
+  const selectExecutionCandidate = ({ requestedModel = '', profile = 'full', failedAttempts = [], floor = null, role = null, cachedAccountOverride = null, cachedQuotaOverride = null } = {}) => {
     const curAi = get();
     const pool = cachedModels.length > 0 ? cachedModels : DEFAULT_AGY_MODELS;
     const effModel = requestedModel || resolveModelForProfile(profile);
-    const flKey = floor === 2 || String(floor) === '2' || String(floor).toLowerCase() === 'akuntansi' ? '2' : floor === 1 || String(floor) === '1' || String(floor).toLowerCase() === 'inventori' ? '1' : null;
-    const floorOverride = flKey ? data.floorOverrides?.[flKey] || null : null;
+    const floorOverride = resolveRoleOverride(floor, role);
     return selectBestExecutionCandidate({
       accounts: curAi.accounts || [],
       activeAccountId: curAi.activeAccountId,
@@ -1472,6 +1576,9 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     deleteAccount,
     activateAccount,
     setFloorOverride,
+    setFloorRoleOverrides,
+    resolveRoleOverride,
+    hasDistinctRoleOverrides,
     testAccountConnection,
     probeProvider,
     refreshProviderModels,

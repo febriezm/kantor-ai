@@ -125,6 +125,8 @@ export interface AiPoolAccount {
   secretMask?: string;
 }
 
+export type AiRoleKey = 'pm' | 'developer' | 'tester' | 'techwriter' | 'anomali';
+
 export interface AiFloorOverride {
   accountId: string;
   model: string;
@@ -136,6 +138,7 @@ export interface AiFloorReadiness {
   accountId: string | null;
   label: string;
   model: string;
+  multiRoleActive?: boolean;
 }
 
 export interface AiAutoSwapConfig {
@@ -161,6 +164,7 @@ export interface AiSettingsState {
   accounts?: AiPoolAccount[];
   activeAccountId?: string | null;
   floorOverrides?: Record<'1' | '2', AiFloorOverride>;
+  roleOverrides?: Record<'1' | '2', Record<AiRoleKey, AiFloorOverride>>;
   floorReadiness?: Record<'1' | '2', AiFloorReadiness>;
   providerPresets?: AiProviderPreset[];
   autoSwap?: AiAutoSwapConfig;
@@ -619,6 +623,8 @@ export default function AiSettingCard({
       {tab === 'providers' && (
         <ProvidersTab
           ai={ai}
+          models={models}
+          activeFloor={activeFloor}
           workerOnline={workerOnline}
           floorAccess={floorAccess}
           onSyncAiSettings={onSyncAiSettings}
