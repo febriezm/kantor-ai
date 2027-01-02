@@ -108,7 +108,7 @@ function AppContent() {
   const [pilihBuka, setPilihBuka] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const [settingTabReq, setSettingTabReq] = useState<{ tab: 'ai' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null>(null);
+  const [settingTabReq, setSettingTabReq] = useState<{ tab: 'ai' | 'providers' | 'koneksi' | 'skills' | 'knowledge'; seq: number } | null>(null);
   const [kanbanOpen, setKanbanOpen] = useState(false);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [createModalReq, setCreateModalReq] = useState<number | null>(null);
@@ -181,6 +181,7 @@ function AppContent() {
     // Timer & hover-pause dikelola global oleh ToastProvider
   }, []);
   const [auditBusy, setAuditBusy] = useState(false);
+  const [rustrakBusy, setRustrakBusy] = useState(false);
   const [anomAlertPop, setAnomAlertPop] = useState(false);
   const [roomFocus, setRoomFocus] = useState<AnomalyRoomTarget | null>(null);
   const [floorView, setFloorView] = useState<1 | 2 | 'all'>(1);
@@ -447,11 +448,19 @@ function AppContent() {
     }
   }, [p.lapse, p.rec, authSession.checked, authSession.authRequired, authSession.authenticated, workerOnline, setupScopeKey, setupDismissKey, setupSummary, aiOpen, toastCtx]);
 
-  const aiLockedNow = Boolean(
-    workerOnline && aiSettings && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
-  );
-
   const currentFloorNum = floorView === 2 ? 2 : 1;
+  const isFloorAiReady = (fl: 1 | 2) =>
+    Boolean(
+      aiSettings?.floorReadiness?.[String(fl) as '1' | '2']?.ready ||
+        (aiSettings?.account?.signedIn && !aiSettings?.loginSession?.active),
+    );
+  const floorEngineReady =
+    floorView === 'all'
+      ? Boolean(aiSettings?.floorReadiness?.['1']?.ready || aiSettings?.floorReadiness?.['2']?.ready)
+      : Boolean(aiSettings?.floorReadiness?.[String(currentFloorNum) as '1' | '2']?.ready);
+  const aiLockedNow = Boolean(
+    workerOnline && aiSettings && !floorEngineReady && (!aiSettings.account?.signedIn || aiSettings.loginSession?.active),
+  );
   const floorKeyLockedForView = Boolean(
     workerOnline &&
       (floorView === 'all'
@@ -462,11 +471,12 @@ function AppContent() {
 
   const handleAuditAnomali = async (targetAppKey?: string) => {
     const key = typeof targetAppKey === 'string' && targetAppKey ? targetAppKey : floorView === 2 ? 'akuntansi' : 'inventori';
-    const targetFl = findApp(key).floor;
+    const targetFl = findApp(key).floor as 1 | 2;
     const flAuth = floorAccess?.floors?.[String(targetFl)];
-    if (auditBusy || aiLockedNow || (workerOnline && flAuth?.required && !flAuth.unlocked)) {
-      if (aiLockedNow) {
-        setSyncNotice('Akun Antigravity belum login. Cek anomali dikunci sampai login selesai.');
+    const auditAiLocked = Boolean(workerOnline && aiSettings && !isFloorAiReady(targetFl));
+    if (auditBusy || auditAiLocked || (workerOnline && flAuth?.required && !flAuth.unlocked)) {
+      if (auditAiLocked) {
+        setSyncNotice(`Engine AI Lantai ${targetFl} belum siap. Login Antigravity atau pilih provider di Setting → Providers.`);
       } else if (flAuth?.required && !flAuth.unlocked) {
         setSyncNotice(`🔑 Akses Lantai ${targetFl} terkunci. Masukkan Key Lantai ${targetFl} di panel Maintenance PDAM.`);
         setSimOpen(true);
@@ -504,6 +514,52 @@ function AppContent() {
         releasePreparingActor(anomActor);
         setAuditBusy(false);
       });
+  };
+
+  const handleSyncRustrak = async (floorOverride?: 1 | 2) => {
+    if (rustrakBusy) return;
+    const targetFl: 1 | 2 = floorOverride ?? (floorView === 1 ? 1 : 2);
+    const appKey = targetFl === 2 ? 'akuntansi' : 'inventori';
+    const flAuth = floorAccess?.floors?.[String(targetFl)];
+    if (workerOnline && flAuth?.required && !flAuth.unlocked) {
+      setSimOpen(true);
+      setSyncNotice(`Akses Lantai ${targetFl} terkunci. Masukkan Key Lantai ${targetFl} dulu.`);
+      return;
+    }
+    if (!workerOnline) {
+      setSyncNotice('Worker backend belum aktif.');
+      return;
+    }
+    const anomActor = roleKeyForApp('anomali', appKey);
+    const anomLabel = OWNER_LABEL[anomActor] ?? 'Anomali';
+    setRustrakBusy(true);
+    setSyncNotice(`${anomLabel} memeriksa isu baru dari Rustrak & meringkas replay...`);
+    try {
+      await waitForActorDeskReady(anomActor);
+      const res = await callWorker('/api/rustrak/sync', { floor: targetFl });
+      if (res?.state) setSim(res.state);
+      if (res?.rustrak) setIntegrations((prev) => (prev ? { ...prev, rustrak: res.rustrak } : prev));
+      setSyncNotice(res?.message || `Sinkronisasi Rustrak Lt.${targetFl} selesai.`);
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Gagal menarik isu Rustrak.');
+    } finally {
+      releasePreparingActor(anomActor);
+      setRustrakBusy(false);
+    }
+  };
+
+  const handleResolveRustrakIssue = async (ticketId: string) => {
+    if (!workerOnline) {
+      setSyncNotice('Worker backend belum aktif.');
+      return;
+    }
+    try {
+      const res = await callWorker('/api/rustrak/resolve', { ticketId });
+      if (res?.state) setSim(res.state);
+      setSyncNotice(res?.ok ? `Issue Rustrak untuk ${ticketId} ditandai Resolved.` : (res?.error || 'Gagal resolve issue di Rustrak.'));
+    } catch (err) {
+      setSyncNotice(err instanceof Error ? err.message : 'Gagal resolve issue di Rustrak.');
+    }
   };
 
   const handleClearAnomali = async () => {
@@ -762,8 +818,13 @@ function AppContent() {
     }
   };
   const executeTicket = async (ticketId: string, focusChecklist?: TaskChecklistItem[]) => {
-    if (pendingExecTicketId || aiLockedNow) return;
+    if (pendingExecTicketId) return;
     const tk = sim.tickets.find((x) => x.id === ticketId);
+    const tkFloor = (tk ? findApp(tk.appKey).floor : currentFloorNum) as 1 | 2;
+    if (workerOnline && aiSettings && !isFloorAiReady(tkFloor)) {
+      setSyncNotice(`Engine AI Lantai ${tkFloor} belum siap. Login Antigravity atau pilih provider di Setting → Providers.`);
+      return;
+    }
     const ownerStage = tk && tk.stage !== 'done' ? (tk.stage === 'pm_clarify' ? 'intake_pm' : tk.stage) : null;
     const ownerActor = tk && ownerStage ? roleKeyForApp(STAGE_INFO[ownerStage].owner, tk.appKey) : null;
     setPendingExecTicketId(ticketId);
@@ -1669,6 +1730,7 @@ function AppContent() {
                             <div className="ko-anomali-batch-top">
                               <b>
                                 {an.id} · {findApp(an.appKey).nama}
+                                {an.source === 'rustrak' && <span className="ko-rustrak-pill inline">Rustrak → PM</span>}
                               </b>
                               {route ? (
                                 <span className={`ko-anomali-route-pill${isFocused ? ' is-on' : ''}`}>
@@ -1683,9 +1745,31 @@ function AppContent() {
                               )}
                             </div>
                             <span>
-                              Audit {formatAnomalyDateTime(an)} · Dilaporkan ke PM ·{' '}
-                              {an.count === 0 ? 'Semua 15 cek normal' : `${an.count} temuan perlu dicek`}
+                              {an.source === 'rustrak' ? 'Laporan Bug' : 'Audit'} {formatAnomalyDateTime(an)} · Dilaporkan ke PM ·{' '}
+                              {an.count === 0 ? 'Semua 15 cek normal' : an.source === 'rustrak' ? `Tiket ${an.ticketId || ''} siap review PM` : `${an.count} temuan perlu dicek`}
                             </span>
+                            {an.source === 'rustrak' && (an.ticketId || an.replayUrl) && (
+                              <div className="ko-anomali-rustrak-acts" onClick={(e) => e.stopPropagation()}>
+                                {an.ticketId && (
+                                  <button
+                                    type="button"
+                                    className="ko-rustrak-btn primary"
+                                    onClick={() => {
+                                      const fl = findApp(an.appKey).floor;
+                                      selectTicketDirect(an.ticketId!, fl);
+                                      setSimOpen(true);
+                                    }}
+                                  >
+                                    <IconLabel icon="arrow-right" size={11} gap={4}>{`Buka ${an.ticketId}`}</IconLabel>
+                                  </button>
+                                )}
+                                {an.replayUrl && (
+                                  <a href={an.replayUrl} target="_blank" rel="noreferrer" className="ko-rustrak-btn">
+                                    <IconLabel icon="play" size={11} gap={4}>Tonton Replay</IconLabel>
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <ul>
                             {an.details.map((d, i) => (
@@ -1716,9 +1800,21 @@ function AppContent() {
                         ) : auditBusy ? (
                           <IconLabel icon="loader" size={13}>Memeriksa...</IconLabel>
                         ) : (
-                          <IconLabel icon="refresh" size={13}>Audit Ulang Sekarang</IconLabel>
+                          <IconLabel icon="refresh" size={13}>Audit DB Sekarang</IconLabel>
                         )}
                       </button>
+                      {integrations?.rustrak?.configured && (
+                        <button
+                          type="button"
+                          className="ko-anomali-audit rustrak"
+                          disabled={rustrakBusy || !workerOnline}
+                          onClick={() => handleSyncRustrak(floorView === 1 ? 1 : 2)}
+                        >
+                          <IconLabel icon={rustrakBusy ? 'loader' : 'alert'} size={13}>
+                            {rustrakBusy ? 'Cek Rustrak...' : 'Tarik Bug Rustrak'}
+                          </IconLabel>
+                        </button>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -1737,17 +1833,31 @@ function AppContent() {
                       </p>
                     )}
                     <AutoNotice as="p" className="ko-anomali-note" durationMs={5000} message={syncNotice} onDone={() => setSyncNotice(null)} />
-                    <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
-                      {aiLockedNow ? (
-                        <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
-                      ) : floorKeyLockedForView ? (
-                        <IconLabel icon="key" size={13}>Buka Key Lantai Dulu</IconLabel>
-                      ) : auditBusy ? (
-                        <IconLabel icon="loader" size={13}>Memeriksa database...</IconLabel>
-                      ) : (
-                        <IconLabel icon="search" size={13}>Cek Anomali Sekarang</IconLabel>
+                    <div className="ko-anomali-footer">
+                      <button type="button" className="ko-anomali-audit" disabled={auditBusy || aiLockedNow} onClick={() => handleAuditAnomali()}>
+                        {aiLockedNow ? (
+                          <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                        ) : floorKeyLockedForView ? (
+                          <IconLabel icon="key" size={13}>Buka Key Lantai Dulu</IconLabel>
+                        ) : auditBusy ? (
+                          <IconLabel icon="loader" size={13}>Memeriksa database...</IconLabel>
+                        ) : (
+                          <IconLabel icon="search" size={13}>Cek Anomali DB</IconLabel>
+                        )}
+                      </button>
+                      {integrations?.rustrak?.configured && (
+                        <button
+                          type="button"
+                          className="ko-anomali-audit rustrak"
+                          disabled={rustrakBusy || !workerOnline}
+                          onClick={() => handleSyncRustrak(floorView === 1 ? 1 : 2)}
+                        >
+                          <IconLabel icon={rustrakBusy ? 'loader' : 'alert'} size={13}>
+                            {rustrakBusy ? 'Cek Rustrak...' : 'Tarik Bug Rustrak'}
+                          </IconLabel>
+                        </button>
                       )}
-                    </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2094,6 +2204,7 @@ function AppContent() {
                 }
               }}
               onTriggerAnomali={handleAuditAnomali}
+              onResolveRustrakIssue={handleResolveRustrakIssue}
               activeFloor={floorView}
               onReset={async () => {
                 const ok = await confirm({
@@ -2259,11 +2370,14 @@ function AppContent() {
 
         const savePoolAccount = (payload: {
           label: string;
-          kind: 'antigravity_oauth' | 'custom_cli';
+          kind: 'antigravity_oauth' | 'claude_cli' | 'openai_compat' | 'anthropic_api' | 'custom_cli';
           email?: string;
           customBin?: string;
+          baseUrl?: string;
+          presetKey?: string;
           apiKey?: string;
           preferredModel?: string;
+          cachedModels?: string[];
           priority?: number;
         }) => {
           if (aiBusy) return;
@@ -2271,10 +2385,43 @@ function AppContent() {
           callWorker('/api/ai/accounts', payload)
             .then((d) => {
               if (d?.ai) setAiSettings(d.ai);
-              setAiNotice(`Profil cadangan "${payload.label}" disimpan ke SQLite.`);
+              setAiNotice(`Profil AI "${payload.label}" disimpan terenkripsi ke SQLite.`);
             })
-            .catch(() => setAiNotice('Gagal menyimpan profil cadangan.'))
+            .catch((err) => setAiNotice(err instanceof Error ? err.message : 'Gagal menyimpan profil AI.'))
             .finally(() => setAiBusy(false));
+        };
+
+        const testPoolAccount = async (payload: {
+          id?: string;
+          kind?: 'antigravity_oauth' | 'claude_cli' | 'openai_compat' | 'anthropic_api' | 'custom_cli';
+          baseUrl?: string;
+          customBin?: string;
+          apiKey?: string;
+        }) => {
+          try {
+            const d = await callWorker('/api/ai/accounts/test', payload);
+            if (d?.ai) setAiSettings(d.ai);
+            if (d?.ok) setAiNotice(`✅ ${d.message || 'Koneksi provider AI berhasil.'}`);
+            return { ok: Boolean(d?.ok), models: d?.models || [], message: d?.message, error: d?.error };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Tes koneksi provider gagal.';
+            setAiNotice(`⚠ ${msg}`);
+            return { ok: false, error: msg };
+          }
+        };
+
+        const saveFloorAiOverride = async (floor: 1 | 2, payload: { accountId: string; model: string }) => {
+          try {
+            const d = await callWorker('/api/ai/floor-override', { floor, ...payload });
+            if (d?.ai) setAiSettings(d.ai);
+            const msg = `Engine AI Lantai ${floor} diperbarui (${d?.ai?.floorReadiness?.[String(floor)]?.label || 'Default Global'}).`;
+            setAiNotice(msg);
+            return { ok: Boolean(d?.ok), message: msg };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : `Gagal mengubah engine AI Lantai ${floor}.`;
+            setAiNotice(msg);
+            return { ok: false, message: msg };
+          }
         };
 
         const activatePoolAccount = (id: string, mode?: 'browser' | 'no-browser') => {
@@ -2325,6 +2472,8 @@ function AppContent() {
           onClose={() => setAiOpen(false)}
           requestedTab={settingTabReq}
           ai={aiSettings}
+          onSyncAiSettings={(nextAi) => setAiSettings(nextAi)}
+          onNotify={(msg) => setAiNotice(msg)}
           models={aiModels}
           liveTicketId={execution?.status === 'running' ? execution.runningTicketId : null}
           liveTicketTitle={
@@ -2347,6 +2496,25 @@ function AppContent() {
           connectionTest={connectionTest}
           connectionTestBusy={connectionTestBusy}
           onTestConnections={handleTestConnections}
+          onSyncRustrak={handleSyncRustrak}
+          onSaveRustrakConfig={async (floor: 1 | 2, payload: { baseUrl?: string; publicUrl?: string; rrwebPublicUrl?: string; projectIds?: string; apiToken?: string; autoSync?: boolean }) => {
+            if (!workerOnline) {
+              setSyncNotice('Worker backend belum aktif.');
+              return { ok: false, message: 'Worker backend belum aktif.' };
+            }
+            try {
+              const res = await callWorker('/api/rustrak/config', { floor, ...payload });
+              if (res?.rustrak) setIntegrations((prev) => (prev ? { ...prev, rustrak: res.rustrak } : prev));
+              const flConn = res?.connection?.floors?.[String(floor)];
+              const msg = flConn?.message ? `Rustrak Lt.${floor} disimpan (${flConn.message}).` : `Pengaturan Rustrak Lt.${floor} berhasil disimpan.`;
+              setSyncNotice(msg);
+              return { ok: Boolean(res?.ok), message: msg };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'Gagal menyimpan pengaturan Rustrak.';
+              setSyncNotice(msg);
+              return { ok: false, message: msg };
+            }
+          }}
           onSaveAmoraToken={async (floor: 1 | 2, token: string) => {
             if (!workerOnline) {
               setSyncNotice('Worker backend belum aktif.');
@@ -2451,6 +2619,9 @@ function AppContent() {
               return { ok: false, message: msg };
             }
           }}
+          onTelegramUpdated={(nextTg) => {
+            setIntegrations((prev) => (prev ? { ...prev, telegram: nextTg } : prev));
+          }}
           skills={skills}
           skillsBusy={skillsBusy}
           skillsNotice={skillsNotice}
@@ -2527,6 +2698,8 @@ function AppContent() {
           onCancelLogin={cancelLogin}
           onLogoutAccount={logoutAccount}
           onSaveAccount={savePoolAccount}
+          onTestAccount={testPoolAccount}
+          onSaveFloorOverride={saveFloorAiOverride}
           onActivateAccount={activatePoolAccount}
           onDeleteAccount={deletePoolAccount}
           onUpdateAutoSwap={updateAutoSwapPolicy}

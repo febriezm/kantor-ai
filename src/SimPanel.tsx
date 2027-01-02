@@ -39,6 +39,40 @@ export interface AmoraFloorTestResult {
   message: string;
 }
 
+export interface RustrakFloorStatus {
+  floor: number;
+  appKey: string;
+  configured: boolean;
+  autoSync: boolean;
+  baseUrl: string;
+  publicUrl: string;
+  rrwebBaseUrl: string;
+  rrwebPublicUrl: string;
+  projectIds: number[];
+  tokenConfigured: boolean;
+  tokenSource?: string;
+}
+
+export interface RustrakIntegrationStatus {
+  configured: boolean;
+  webhookSecretConfigured: boolean;
+  webhookPath: string;
+  floors: Record<string, RustrakFloorStatus>;
+}
+
+export interface RustrakFloorTestResult {
+  floor: number;
+  appKey: string;
+  configured: boolean;
+  ok: boolean;
+  rustrakOk?: boolean;
+  rrwebOk?: boolean;
+  rrwebFiles?: number;
+  protocol?: string;
+  projectIds?: number[];
+  message: string;
+}
+
 export interface ConnectionTestResult {
   ok: boolean;
   allOk: boolean;
@@ -46,6 +80,7 @@ export interface ConnectionTestResult {
   mcpInventori: ConnectionCheckItem;
   mcpAkuntansi: ConnectionCheckItem;
   amora: ConnectionCheckItem & { mode?: string; activeTasks?: number; floors?: Record<string, AmoraFloorTestResult> };
+  rustrak?: { ok: boolean; configured: boolean; message: string; floors?: Record<string, RustrakFloorTestResult> };
   skills: { ok: boolean; count: number; activeCount: number; message: string };
 }
 
@@ -169,6 +204,52 @@ export interface EmailIntegrationStatus {
   } | null;
 }
 
+export interface TelegramFloorStatus {
+  floor: number;
+  configured: boolean;
+  hasOwnToken: boolean;
+  tokenMask: string | null;
+  tokenSource: string;
+  usingGlobalFallback: boolean;
+  botUsername: string | null;
+  chatText: string;
+  chatCount: number;
+}
+
+export interface TelegramIntegrationStatus {
+  enabled: boolean;
+  interactiveEnabled: boolean;
+  configured: boolean;
+  events: {
+    newAmoraTask: boolean;
+    rustrakBug: boolean;
+    pmClarify: boolean;
+    taskDone: boolean;
+    anomalyAudit: boolean;
+  };
+  global: {
+    hasToken: boolean;
+    tokenMask: string | null;
+    tokenSource: string;
+    botUsername: string | null;
+    chatText: string;
+    chatCount: number;
+  };
+  floors: Record<string, TelegramFloorStatus>;
+  poller?: {
+    activeBots: number;
+    running: boolean;
+    lastError: string | null;
+  } | null;
+  updatedAt?: string | null;
+  lastStatus?: {
+    at: string;
+    ok: boolean;
+    scope: string;
+    message: string;
+  } | null;
+}
+
 export interface IntegrationStatus {
   amora: {
     configured: boolean;
@@ -198,6 +279,8 @@ export interface IntegrationStatus {
     floors: Record<string, GitFloorCredentialsStatus>;
   };
   email?: EmailIntegrationStatus;
+  telegram?: TelegramIntegrationStatus;
+  rustrak?: RustrakIntegrationStatus;
   skills?: SkillsSummary;
 }
 
@@ -263,6 +346,7 @@ interface Props {
   onClarifyTicket: (ticketId: string, clarification: string) => void;
   onConfirmDb: (ticketId?: string) => void;
   onTriggerAnomali: (appKey?: string) => void;
+  onResolveRustrakIssue?: (ticketId: string) => void;
   onReset: () => void;
   activeFloor?: 1 | 2 | 'all';
 }
@@ -298,6 +382,7 @@ export default function SimPanel({
   onClarifyTicket,
   onConfirmDb,
   onTriggerAnomali,
+  onResolveRustrakIssue,
   onReset,
   activeFloor = 1,
 }: Props) {
@@ -617,7 +702,11 @@ export default function SimPanel({
                     <p>{active.title}</p>
                     <div className="ko-sim-meta-row">
                       <span>{activeApp.nama}</span>
-                      <span>{active.externalId ? 'Amora' : active.source === 'whatsapp_amora' ? 'WA → Amora' : 'Manual · Kantor AI'}</span>
+                      {active.source === 'rustrak' ? (
+                        <span className="ko-rustrak-pill">Rustrak · Anomali → PM</span>
+                      ) : (
+                        <span>{active.externalId ? 'Amora' : active.source === 'whatsapp_amora' ? 'WA → Amora' : 'Manual · Kantor AI'}</span>
+                      )}
                       {active.categories?.map((c) => (
                         <code key={c}>{c}</code>
                       ))}
@@ -635,6 +724,85 @@ export default function SimPanel({
                         </code>
                       )}
                     </div>
+                    {active.observability && (() => {
+                      const obs = active.observability;
+                      const reportLabel =
+                        obs.reportType === 'user_report'
+                          ? 'Laporan User'
+                          : obs.reportType === 'php_error'
+                            ? 'PHP 500'
+                            : obs.reportType === 'ux_symptom'
+                              ? 'UX Symptom'
+                              : 'JS Error';
+                      return (
+                        <div className="ko-rustrak-box">
+                          <div className="ko-rustrak-head">
+                            <b>
+                              <IconLabel icon="alert" size={13} gap={5}>
+                                {`${obs.triagedBy || 'Anomali'} → PM · ${reportLabel}`}
+                              </IconLabel>
+                            </b>
+                            <span className="ko-rustrak-id">
+                              {`Project #${obs.projectId} · #${obs.issueId}`}
+                              {obs.eventCount && obs.eventCount > 1 ? ` · ${obs.eventCount}x` : ''}
+                            </span>
+                          </div>
+                          <div className="ko-rustrak-meta">
+                            {obs.moduleAction && <span>Modul: <code>{obs.moduleAction}</code></span>}
+                            {obs.operator && <span>Operator: <b>{obs.operator}</b></span>}
+                            {obs.requestId && <span>ID: <code>{obs.requestId}</code></span>}
+                          </div>
+                          {obs.userReport && (
+                            <blockquote className="ko-rustrak-quote">
+                              &ldquo;{obs.userReport}&rdquo;
+                            </blockquote>
+                          )}
+                          <div className="ko-rustrak-actions">
+                            {obs.replayUrl ? (
+                              <a href={obs.replayUrl} target="_blank" rel="noreferrer" className="ko-rustrak-btn primary">
+                                <IconLabel icon="play" size={12} gap={4}>Tonton Replay (rrweb)</IconLabel>
+                              </a>
+                            ) : (
+                              <span className="ko-rustrak-muted">Replay belum tersedia</span>
+                            )}
+                            {obs.rustrakUrl && (
+                              <a href={obs.rustrakUrl} target="_blank" rel="noreferrer" className="ko-rustrak-btn">
+                                <IconLabel icon="globe" size={12} gap={4}>Buka Rustrak</IconLabel>
+                              </a>
+                            )}
+                            {onResolveRustrakIssue && (
+                              obs.resolvedInRustrak ? (
+                                <span className="ko-rustrak-resolved">
+                                  <IconLabel icon="check-circle" size={12} gap={4}>Resolved di Rustrak</IconLabel>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="ko-rustrak-btn"
+                                  disabled={actionBlocked}
+                                  onClick={() => onResolveRustrakIssue(active.id)}
+                                  title="Tandai issue ini resolved di server Rustrak"
+                                >
+                                  <IconLabel icon="check" size={12} gap={4}>Resolve Rustrak</IconLabel>
+                                </button>
+                              )
+                            )}
+                          </div>
+                          {obs.replaySummary && (
+                            <details className="ko-rustrak-details">
+                              <summary>Ringkasan Kronologi Replay (≤60 baris · dibaca AI)</summary>
+                              <pre className="ko-rustrak-pre">{obs.replaySummary}</pre>
+                            </details>
+                          )}
+                          {obs.stacktrace && (
+                            <details className="ko-rustrak-details">
+                              <summary>Stacktrace &amp; Payload Tersensor</summary>
+                              <pre className="ko-rustrak-pre">{obs.stacktrace}</pre>
+                            </details>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {active.attachments && active.attachments.length > 0 && (
                       <div className="ko-sim-att-list">
                         {active.attachments.map((att, idx) => {
@@ -711,14 +879,14 @@ export default function SimPanel({
                               <IconLabel icon="search" size={13}>Diff Kode</IconLabel>
                             </button>
                           )}
-                          {!active.externalId ? (
+                          {(!active.externalId || active.source === 'rustrak') ? (
                             onDeleteTicket && (
                               <button
                                 type="button"
                                 className="ko-sim-del-btn"
                                 disabled={actionBlocked || isRunningThis}
                                 onClick={() => onDeleteTicket(active.id)}
-                                title={floorKeyLocked ? `Butuh Key Lantai ${targetFloorNum}` : 'Hapus task manual (+ Buat Task)'}
+                                title={floorKeyLocked ? `Butuh Key Lantai ${targetFloorNum}` : active.source === 'rustrak' ? 'Hapus / abaikan laporan Rustrak ini' : 'Hapus task manual (+ Buat Task)'}
                               >
                                 <IconLabel icon="trash" size={13}>{hasDiff ? 'Hapus' : 'Hapus Task'}</IconLabel>
                               </button>

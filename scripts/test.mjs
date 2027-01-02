@@ -1658,10 +1658,14 @@ try {
     assert.equal(parsedJsonUsage[1].remainingPct, 75.1);
 
     // Uji Pool Akun via HTTP API /api/ai/accounts* & rahasia AES-256-GCM terenkripsi di SQLite
+    const prevPoolFk1 = process.env.FLOOR_KEY_1;
+    const prevPoolFk2 = process.env.FLOOR_KEY_2;
     process.env.AUTH_ENABLED = 'false';
     process.env.API_AUTH_TOKEN = '';
     process.env.AUTH_PASSWORD = '';
     process.env.AUTH_USERNAME = '';
+    process.env.FLOOR_KEY_1 = '';
+    process.env.FLOOR_KEY_2 = '';
     const poolSrv = httpMod.createServer(
       createApiHandler({
         db: db2,
@@ -1737,6 +1741,8 @@ try {
       const delPoolRes = await (await fetch(`${poolBase}/api/ai/accounts?id=${encodeURIComponent(savedBackup.id)}`, { method: 'DELETE' })).json();
       assert.equal(delPoolRes.ok, true);
     } finally {
+      if (prevPoolFk1 === undefined) delete process.env.FLOOR_KEY_1; else process.env.FLOOR_KEY_1 = prevPoolFk1;
+      if (prevPoolFk2 === undefined) delete process.env.FLOOR_KEY_2; else process.env.FLOOR_KEY_2 = prevPoolFk2;
       await new Promise((r) => poolSrv.close(r));
     }
 
@@ -4108,4 +4114,854 @@ await t('task Amora yang diedit di aplikasi Amora otomatis tersinkron ke Kantor 
     }
   }
 });
+await (async () => { // Rustrak Observability test
+  const R = await import(pathToFileURL(path.join(root, 'server/rustrak.mjs')).href);
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+
+  // 1. Replay summarizer: non-password visible, password masked, MouseMove/CSS dibuang, <= 60 baris
+  const fakeEvents = [
+    { type: 4, timestamp: 1000, data: { href: 'https://sukapura.erpsystempdam.com/akuntansi/panel/dhhd', width: 1440, height: 900 } },
+    {
+      type: 2,
+      timestamp: 1010,
+      data: {
+        node: {
+          id: 1, tagName: 'div', attributes: {}, childNodes: [
+            { id: 10, tagName: 'input', attributes: { name: 'kode_voucher', id: 'kode_voucher', type: 'text' } },
+            { id: 11, tagName: 'input', attributes: { name: 'user_password', id: 'pwd', type: 'password' } },
+            { id: 12, tagName: 'button', attributes: { id: 'btn-simpan', class: 'btn btn-primary' }, childNodes: [{ id: 13, type: 3, textContent: 'Simpan DHHD' }] },
+            { id: 14, tagName: 'div', attributes: { class: 'notyf__message' }, childNodes: [{ id: 15, type: 3, textContent: 'Terjadi kesalahan sistem: SQLSTATE[42000] parameter SP tidak cocok' }] },
+          ],
+        },
+      },
+    },
+    { type: 3, timestamp: 1500, data: { source: 1, positions: [{ x: 10, y: 20 }] } }, // MouseMove -> dibuang
+    { type: 3, timestamp: 1600, data: { source: 15, adds: [] } }, // CSS -> dibuang
+    { type: 3, timestamp: 2000, data: { source: 5, id: 10, text: 'DHHD-2026-001' } },
+    { type: 3, timestamp: 2500, data: { source: 5, id: 11, text: 'Rahasia123!' } },
+    { type: 3, timestamp: 3000, data: { source: 2, id: 12 } },
+    { type: 3, timestamp: 3400, data: { source: 2, id: 12 } }, // klik berulang digabung x2
+  ];
+  const summary = R.summarizeRrwebEvents(fakeEvents, 'rep_20270102_abc');
+  assert.ok(summary.includes('REPLAY rep_20270102_abc'));
+  assert.ok(summary.includes('DHHD-2026-001'), 'Input non-password harus terlihat jelas');
+  assert.ok(!summary.includes('Rahasia123!'), 'Password wajib disensor');
+  assert.ok(summary.includes('[disensor]'));
+  assert.ok(summary.includes('x2'), 'Klik berulang harus digabung');
+  assert.ok(summary.includes('SQLSTATE[42000]'));
+  assert.ok(summary.split('\n').length <= 60, 'Ringkasan replay maksimal 60 baris');
+
+  // 2. Anomali membaca isu Rustrak -> lapor ke PM (handoff 3D anomali_ak -> pm_ak) & korelasi request_id
+  let s = W.createInitialSimState();
+  const r1 = W.reportRustrakBugToPm(s, {
+    externalId: 'RST-1-42',
+    appKey: 'akuntansi',
+    title: '[Lapor User] TransJurnal/Dhhd: Simpan DHHD error 500',
+    observability: {
+      provider: 'rustrak',
+      projectId: 1,
+      issueId: '42',
+      requestId: 'rep_20270102_abc',
+      reportType: 'user_report',
+      operator: 'budi_akuntansi',
+      userReport: 'Pas klik simpan DHHD muncul error 500',
+      replayUrl: 'https://replay.aurora-ai-rnd.web.id/player?id=rep_20270102_abc',
+      replayAvailable: true,
+      replaySummary: summary,
+      rustrakUrl: 'https://rustrak.aurora-ai-rnd.web.id/projects/1/issues/42',
+    },
+    time: '09:15',
+  });
+  assert.equal(r1.action, 'created');
+  assert.equal(r1.ticket.source, 'rustrak');
+  assert.equal(r1.ticket.stage, 'intake_pm');
+  assert.equal(r1.state.handoff?.from, 'anomali_ak');
+  assert.equal(r1.state.handoff?.to, 'pm_ak');
+  assert.equal(r1.state.anomalies[0].source, 'rustrak');
+  assert.equal(r1.state.anomalies[0].ticketId, r1.ticket.id);
+
+  // Korelasi Backend /2 dengan request_id identik -> digabung ke tiket yang sama (bukan duplikat)
+  const r2 = W.reportRustrakBugToPm(r1.state, {
+    externalId: 'RST-2-99',
+    appKey: 'akuntansi',
+    title: '[PHP 500] TransJurnal/Dhhd :: saveDataOrUpdate: DatabaseSPException',
+    observability: {
+      provider: 'rustrak',
+      projectId: 2,
+      issueId: '99',
+      requestId: 'rep_20270102_abc',
+      reportType: 'php_error',
+      moduleAction: 'TransJurnal/Dhhd :: saveDataOrUpdate',
+      stacktrace: 'DatabaseSPException at app/Modules/Defaults/TransJurnal/Dhhd/Controller.php:142',
+      rustrakUrl: 'https://rustrak.aurora-ai-rnd.web.id/projects/2/issues/99',
+    },
+    time: '09:15',
+  });
+  assert.equal(r2.action, 'merged');
+  assert.equal(r2.state.tickets.length, 1, 'Frontend /1 + Backend /2 dengan request_id sama wajib jadi 1 tiket');
+  assert.equal(r2.ticket.id, r1.ticket.id);
+  assert.deepEqual(r2.ticket.observability.correlatedProjectIds.sort(), [1, 2]);
+  assert.ok(r2.ticket.observability.replaySummary.includes('DHHD-2026-001'));
+  assert.ok(r2.ticket.observability.stacktrace.includes('Dhhd/Controller.php:142'));
+
+  // 3. Executor prompt menyuntikkan ringkasan replay & guardrail, branch fix/rustrak-..., dan bisa dihapus lokal
+  const prompt = E.buildExecutionPrompt(r2.ticket, 'http://127.0.0.1:3001', root);
+  assert.ok(prompt.includes('LAPORAN BUG OBSERVABILITY'));
+  assert.ok(prompt.includes('fix/rustrak-'));
+  assert.ok(prompt.includes('DHHD-2026-001'));
+  assert.ok(prompt.includes('SentryBootstrap::captureException'));
+  const delOut = W.deleteManualTicket(r2.state, r2.ticket.id, '09:20');
+  assert.equal(delOut.deleted, true, 'Tiket Rustrak harus bisa dihapus/diabaikan secara lokal');
+  n++;
+})();
+await (async () => { // Multi-Engine AI (Claude CLI, OpenAI-Compat / CipRouter, & Per-Floor Override) test
+  const A = await import(pathToFileURL(path.join(root, 'server/accounts.mjs')).href);
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+  const OA = await import(pathToFileURL(path.join(root, 'server/openai-agent.mjs')).href);
+  const fsMod = await import('node:fs');
+
+  // 1. Per-floor override: Lt.2 memilih OpenAI-Compat CipRouter walau agy belum login; Lt.1 tetap Antigravity
+  const pool = [
+    A.normalizeAccountRecord({ id: 'agy-1', label: 'Google Febri', kind: 'antigravity_oauth', email: 'febri@pdam.test' }),
+    A.normalizeAccountRecord({ id: 'ciprouter', label: 'CipRouter (Hermes VPS)', kind: 'openai_compat', baseUrl: 'https://ciprouter.com/v1', preferredModel: 'deepseek-v4.1-flash-1017-uncen', hasSecret: true }),
+    A.normalizeAccountRecord({ id: 'claude-1', label: 'Claude Code CLI', kind: 'claude_cli', preferredModel: 'claude-sonnet-4-5', hasSecret: true }),
+  ];
+  const selLt2 = A.selectBestExecutionCandidate({
+    accounts: pool,
+    activeAccountId: 'agy-1',
+    cachedAccount: { signedIn: false },
+    floorOverride: { accountId: 'ciprouter', model: '' },
+    readSecret: (id) => (id === 'ciprouter' ? 'sk-cip-test' : ''),
+  });
+  assert.equal(selLt2.ok, true);
+  assert.equal(selLt2.target.kind, 'openai_compat');
+  assert.equal(selLt2.target.baseUrl, 'https://ciprouter.com/v1');
+  assert.equal(selLt2.target.model, 'deepseek-v4.1-flash-1017-uncen');
+  assert.equal(selLt2.target.apiKey, 'sk-cip-test');
+
+  // 2. Claude Code CLI spawn args
+  const claudeCfg = E.buildClaudeSpawnConfig({ prompt: 'Fix bug #1', app: W.findApp('akuntansi'), model: 'claude-sonnet-4-5' });
+  assert.ok(claudeCfg.args.includes('-p'));
+  assert.ok(claudeCfg.args.includes('stream-json'));
+  assert.ok(claudeCfg.args.includes('--dangerously-skip-permissions'));
+  assert.ok(claudeCfg.args.includes('claude-sonnet-4-5'));
+
+  // 3. Sandboxed coding tools (read_file, edit_file, path-jail, .env guard, git push guard)
+  const tmpWs = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-oa-'));
+  try {
+    fsMod.writeFileSync(path.join(tmpWs, 'demo.php'), '<?php\necho "halo";\n');
+    fsMod.writeFileSync(path.join(tmpWs, '.env'), 'SECRET=123\n');
+    const rOk = await OA.executeAgentTool('read_file', { path: 'demo.php' }, { cwd: tmpWs });
+    assert.equal(rOk.ok, true);
+    assert.ok(rOk.content.includes('echo "halo"'));
+    const rEnv = await OA.executeAgentTool('read_file', { path: '.env' }, { cwd: tmpWs });
+    assert.equal(rEnv.ok, false, '.env wajib diblokir');
+    const eOk = await OA.executeAgentTool('edit_file', { path: 'demo.php', old_string: 'echo "halo";', new_string: 'echo "fixed";' }, { cwd: tmpWs });
+    assert.equal(eOk.ok, true);
+    assert.ok(fsMod.readFileSync(path.join(tmpWs, 'demo.php'), 'utf8').includes('echo "fixed";'));
+    const badCmd = await OA.executeAgentTool('run_shell', { command: 'git push origin main' }, { cwd: tmpWs });
+    assert.equal(badCmd.ok, false, 'git push wajib diblokir guardrail');
+  } finally {
+    fsMod.rmSync(tmpWs, { recursive: true, force: true });
+  }
+  n++;
+})();
+await (async () => { // Hermes-Parity Providers Manager (Paste Import, Key Pool 429 Rotation, Fallback Chain, Duplicate, Export/Import) test
+  const P = await import(pathToFileURL(path.join(root, 'server/providers.mjs')).href);
+  const A = await import(pathToFileURL(path.join(root, 'server/accounts.mjs')).href);
+  const AS = await import(pathToFileURL(path.join(root, 'server/ai-settings.mjs')).href);
+  const OA = await import(pathToFileURL(path.join(root, 'server/openai-agent.mjs')).href);
+  const httpMod = await import('node:http');
+  const fsMod = await import('node:fs');
+
+  // 1. Paste Import (curl + Bearer + custom header + model)
+  const parsed = await P.parsePastedImport(
+    `curl https://api.deepseek.com/v1/chat/completions -H "Authorization: Bearer sk-demo-1234567890" -H "X-Title: Kantor AI" -d '{"model":"deepseek-chat"}'`,
+    { probe: false },
+  );
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.endpoint.baseUrl, 'https://api.deepseek.com/v1');
+  assert.equal(parsed.endpoint.apiKey, 'sk-demo-1234567890');
+  assert.equal(parsed.endpoint.model, 'deepseek-chat');
+  assert.equal(parsed.endpoint.apiMode, 'chat_completions');
+  assert.equal(parsed.endpoint.headers['X-Title'], 'Kantor AI');
+
+  // 2. Sanitize headers & extra_body
+  const cleanH = P.sanitizeCustomHeaders({ 'X-Test': 'ok\r\nEvil', Host: 'evil.com', 'Content-Length': '99' });
+  assert.equal(cleanH['X-Test'], 'okEvil');
+  assert.equal(cleanH.Host, undefined);
+  const cleanB = P.sanitizeExtraBody({ temperature: 0.3, messages: [{ role: 'user', content: 'hack' }], tools: [] });
+  assert.equal(cleanB.temperature, 0.3);
+  assert.equal(cleanB.messages, undefined);
+  assert.equal(cleanB.tools, undefined);
+
+  // 3. Key Pool terenkripsi + Duplicate + Export tanpa secret + Fallback Chain ordering
+  const tmpDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-prov-'));
+  try {
+    const storeAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai.json') });
+    const u1 = storeAi.upsertAccount({
+      id: 'prov-a',
+      label: 'Provider A',
+      kind: 'openai_compat',
+      baseUrl: 'https://prov-a.example/v1',
+      apiKey: 'sk-primary-aaaa1111',
+      preferredModel: 'model-a',
+      headers: { 'X-App': 'Kantor' },
+      extraBody: { temperature: 0.2 },
+      timeoutSec: 45,
+    });
+    assert.equal(u1.ok, true);
+    const u2 = storeAi.upsertAccount({
+      id: 'prov-b',
+      label: 'Provider B',
+      kind: 'openai_compat',
+      baseUrl: 'https://prov-b.example/v1',
+      apiKey: 'sk-second-bbbb2222',
+      preferredModel: 'model-b',
+    });
+    assert.equal(u2.ok, true);
+    const u3 = storeAi.upsertAccount({
+      id: 'prov-c',
+      label: 'Provider C',
+      kind: 'anthropic_api',
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-ant-cccc3333',
+      preferredModel: 'claude-sonnet-4-5',
+    });
+    assert.equal(u3.ok, true);
+
+    // Tambah key cadangan ke Key Pool prov-a
+    const kpAdd = storeAi.addProviderPoolKey('prov-a', { label: 'Cadangan 1', apiKey: 'sk-backup-99998888' });
+    assert.equal(kpAdd.ok, true);
+    const kpInfo = storeAi.getProviderKeyPool('prov-a');
+    assert.equal(kpInfo.totalKeys, 2);
+    assert.ok(!JSON.stringify(kpInfo).includes('sk-backup-99998888'), 'Key Pool JSON tidak boleh membocorkan plaintext');
+    assert.deepEqual(storeAi.readAccountKeyList('prov-a'), ['sk-primary-aaaa1111', 'sk-backup-99998888']);
+
+    // Duplicate provider harus menyalin key terenkripsi tanpa membocorkan plaintext
+    const dup = storeAi.duplicateProvider('prov-a');
+    assert.equal(dup.ok, true);
+    assert.notEqual(dup.accountRecord.id, 'prov-a');
+    assert.deepEqual(storeAi.readAccountKeyList(dup.accountRecord.id), ['sk-primary-aaaa1111', 'sk-backup-99998888']);
+
+    // Export JSON aman (tanpa plaintext secret)
+    const exp = storeAi.exportProvidersSafe();
+    assert.equal(exp.ok, true);
+    assert.ok(!JSON.stringify(exp).includes('sk-primary-aaaa1111'));
+    assert.ok(!JSON.stringify(exp).includes('sk-backup-99998888'));
+
+    // Fallback Chain: urutkan prov-c (#1) lalu prov-b (#2) -> saat floor override prov-a gagal, wajib pilih prov-c dulu!
+    storeAi.updateFallbackChain({ action: 'add', id: 'prov-b' });
+    storeAi.updateFallbackChain({ action: 'add', id: 'prov-c' });
+    const reord = storeAi.updateFallbackChain({ action: 'reorder', ids: ['prov-c', 'prov-b'] });
+    assert.equal(reord.ok, true);
+    assert.deepEqual(reord.chain.map((x) => x.id), ['prov-c', 'prov-b']);
+    storeAi.setFloorOverride(2, { accountId: 'prov-a', model: '' });
+    const selFb = storeAi.selectExecutionCandidate({
+      floor: 2,
+      failedAttempts: ['prov-a:*'],
+      cachedAccountOverride: { signedIn: true, email: 'febri@pdam.test' },
+    });
+    assert.equal(selFb.ok, true);
+    assert.equal(selFb.target.accountId, 'prov-c', 'Fallback Chain #1 harus diprioritaskan sebelum OAuth');
+    assert.ok(selFb.target.swappedReason.includes('Fallback Chain #1'));
+
+    // 4. Rotasi Key Pool otomatis saat HTTP 429 pada runApiCodingAgent
+    const seenAuth = [];
+    const mockSrv = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        seenAuth.push({ auth: req.headers.authorization, xApp: req.headers['x-app'], body: JSON.parse(body || '{}') });
+        if (req.headers.authorization === 'Bearer sk-key-1') {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Siap selesai' } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+      });
+    });
+    await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+    const port = mockSrv.address().port;
+    try {
+      const agentOut = await OA.runApiCodingAgent({
+        apiFormat: 'openai',
+        apiMode: 'chat_completions',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKeys: ['sk-key-1', 'sk-key-2'],
+        headers: { 'X-App': 'KantorAI-Test' },
+        extraBody: { temperature: 0.25 },
+        timeoutSec: 15,
+        model: 'test-model',
+        prompt: 'Halo',
+        cwd: tmpDir,
+      });
+      assert.equal(agentOut.ok, true);
+      assert.equal(agentOut.output, 'Siap selesai');
+      assert.equal(seenAuth.length, 2, 'Key #1 429 harus otomatis rotasi ke Key #2');
+      assert.equal(seenAuth[0].auth, 'Bearer sk-key-1');
+      assert.equal(seenAuth[1].auth, 'Bearer sk-key-2');
+      assert.equal(seenAuth[1].xApp, 'KantorAI-Test');
+      assert.equal(seenAuth[1].body.temperature, 0.25);
+    } finally {
+      await new Promise((r) => mockSrv.close(r));
+    }
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  n++;
+})();
+await (async () => { // Per-Role Engine & Model Override + Smart Handoff Multi-Model Pipeline test
+  const AS = await import(pathToFileURL(path.join(root, 'server/ai-settings.mjs')).href);
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+  const { EventEmitter } = await import('node:events');
+  const fsMod = await import('node:fs');
+
+  const tmpDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-role-pipe-'));
+  const repoDir = path.join(tmpDir, 'repo');
+  fsMod.mkdirSync(repoDir, { recursive: true });
+  try {
+    const roleAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai.json') });
+    roleAi.upsertAccount({ id: 'agy-utama', label: 'Antigravity Utama', kind: 'antigravity_oauth', email: 'utama@pdam.test' });
+    roleAi.upsertAccount({ id: 'ciprouter', label: 'CipRouter (Hermes VPS)', kind: 'openai_compat', baseUrl: 'https://ciprouter.com/v1', apiKey: 'sk-cip-123456', preferredModel: 'deepseek-v4.1-flash-1017-uncen' });
+    roleAi.upsertAccount({ id: 'claude-qa', label: 'Claude Code CLI', kind: 'claude_cli', customBin: 'claude', preferredModel: 'claude-sonnet-4-5' });
+
+    // Default sebelum role override: mode tunggal (hasDistinctRoleOverrides = false)
+    assert.equal(roleAi.hasDistinctRoleOverrides(2), false);
+
+    // Atur Floor 2 default CipRouter, tapi PM = Antigravity Gemini Neon, Tester = Claude CLI, Dev & TechWriter = CipRouter DeepSeek
+    roleAi.setFloorOverride(2, { accountId: 'ciprouter', model: 'deepseek-v4.1-flash-1017-uncen' });
+    const roRes = roleAi.setFloorRoleOverrides(2, {
+      pm: { accountId: 'agy-utama', model: 'gemini-4-neon-medium' },
+      developer: { accountId: 'ciprouter', model: 'deepseek-v4.1-flash-1017-uncen' },
+      tester: { accountId: 'claude-qa', model: 'claude-sonnet-4-5' },
+      techwriter: { accountId: 'ciprouter', model: 'deepseek-v4.1-flash-1017-uncen' },
+    });
+    assert.equal(roRes.ok, true);
+    assert.equal(roleAi.hasDistinctRoleOverrides(2), true);
+    assert.equal(roleAi.hasDistinctRoleOverrides(1), false, 'Lantai 1 harus tetap tidak terpengaruh');
+
+    // Pastikan PM tidak mewarisi model DeepSeek dari Floor 2 ketika hanya ganti accountId
+    const pmIso = roleAi.resolveRoleOverride(2, 'pm');
+    assert.equal(pmIso.accountId, 'agy-utama');
+    assert.equal(pmIso.model, 'gemini-4-neon-medium');
+
+    // Jalankan simulasi Estafet Penuh 4 Role + 1x QA Rework (PM[agy] -> Dev[API] -> Tester[claude] -> Rework Dev[API] -> Tester[claude] -> TechWriter[API] -> DONE)
+    const ticketState = {
+      id: 'AMR-900',
+      pdam: 'PDAM Tirta Sukapura',
+      appKey: 'akuntansi',
+      kind: 'bug',
+      title: 'Fix rounding neraca SAKEP',
+      stage: 'intake_pm',
+      reworkCount: 0,
+      qaNotes: [],
+    };
+    const fakeStore = { get: () => ({ tickets: [ticketState] }) };
+    const origSel = roleAi.selectExecutionCandidate;
+    roleAi.selectExecutionCandidate = (arg) => origSel({ ...arg, cachedAccountOverride: { signedIn: true, email: 'utama@pdam.test' } });
+
+    const hops = [];
+    let qaCalls = 0;
+
+    const mockSpawn = (bin, args) => {
+      const ee = new EventEmitter();
+      ee.stdout = new EventEmitter();
+      ee.stderr = new EventEmitter();
+      ee.pid = 77700 + hops.length;
+      const mIdx = args.indexOf('--model');
+      const model = mIdx >= 0 ? args[mIdx + 1] : '';
+      const promptArg = args[args.indexOf('-p') + 1] || '';
+      setTimeout(() => {
+        if (ticketState.stage === 'intake_pm') {
+          hops.push(`pm:${bin}:${model}`);
+          assert.ok(promptArg.includes('TUGAS KHUSUS ROLE PM'));
+          ticketState.stage = 'dev_work';
+          ee.stdout.emit('data', `${JSON.stringify({ event: 'result', result: { status: 'OK', response: 'Brief PM: perbaiki pembulatan di NeracaController.php' } })}\n`);
+        } else if (ticketState.stage === 'qa_test') {
+          qaCalls++;
+          hops.push(`tester:${bin}:${model}`);
+          assert.ok(promptArg.includes('TUGAS KHUSUS ROLE TESTER QA'));
+          assert.ok(promptArg.includes('RINGKASAN ESTAFET DARI ROLE SEBELUMNYA'));
+          if (qaCalls === 1) {
+            ticketState.stage = 'qa_rework';
+            ticketState.reworkCount = 1;
+            ticketState.qaNotes.push('Tambahkan pembulatan di subtotal juga.');
+          } else {
+            ticketState.stage = 'tech_doc';
+          }
+          ee.stdout.emit('data', `${JSON.stringify({ event: 'result', result: { status: 'OK', response: qaCalls === 1 ? 'QA fail: subtotal belum dibulatkan' : 'QA lulus 100%' } })}\n`);
+        }
+        ee.emit('close', 0);
+      }, 15);
+      return ee;
+    };
+
+    const mockApiAgent = async ({ model, prompt }) => {
+      if (ticketState.stage === 'dev_work' || ticketState.stage === 'qa_rework') {
+        hops.push(`developer:api:${model}`);
+        assert.ok(prompt.includes('TUGAS KHUSUS ROLE DEVELOPER'));
+        assert.ok(prompt.includes('Brief PM: perbaiki pembulatan'));
+        ticketState.stage = 'qa_test';
+        return { ok: true, output: 'Commit abc123 selesai edit NeracaController.php', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+      }
+      if (ticketState.stage === 'tech_doc') {
+        hops.push(`techwriter:api:${model}`);
+        assert.ok(prompt.includes('TUGAS KHUSUS ROLE TECHNICAL WRITER'));
+        assert.ok(prompt.includes('QA lulus 100%'));
+        ticketState.stage = 'done';
+        return { ok: true, output: 'Laporan selesai dikirim ke PM.', usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 } };
+      }
+      return { ok: true, output: 'done', usage: { totalTokens: 1 } };
+    };
+
+    const pipeExec = E.createTicketExecutor(root, roleAi, {
+      logsDir: path.join(tmpDir, 'logs'),
+      spawnFn: mockSpawn,
+      runApiAgentFn: mockApiAgent,
+      findAppFn: () => ({ key: 'akuntansi', nama: 'Aplikasi Akuntansi', floor: 2, knowledgeFile: 'knowledge/akuntansi.md', mcpDb: 'mcp', repoPath: repoDir }),
+      prepareBranchFn: async () => ({ prepared: true, branch: 'fix/amr-900-akuntansi' }),
+      discoverCandidatesFn: () => [],
+      killFn: () => {},
+    });
+
+    const stRes = await pipeExec.startExecution(ticketState, 'http://127.0.0.1:3001', fakeStore);
+    assert.equal(stRes.ok, true);
+    await new Promise((r) => setTimeout(r, 350));
+    const endSt = pipeExec.getStatus();
+    assert.equal(endSt.status, 'done');
+    assert.equal(ticketState.stage, 'done');
+    assert.equal(hops.length, 6, `Harus terjadi 6 estafet termasuk 1x QA rework, aktual: ${JSON.stringify(hops)}`);
+    assert.ok(hops[0].startsWith('pm:') && hops[0].endsWith(':gemini-4-neon-medium'));
+    assert.equal(hops[1], 'developer:api:deepseek-v4.1-flash-1017-uncen');
+    assert.equal(hops[2], 'tester:claude:claude-sonnet-4-5');
+    assert.equal(hops[3], 'developer:api:deepseek-v4.1-flash-1017-uncen');
+    assert.equal(hops[4], 'tester:claude:claude-sonnet-4-5');
+    assert.equal(hops[5], 'techwriter:api:deepseek-v4.1-flash-1017-uncen');
+    assert.ok(endSt.feed.some((f) => f.title.includes('Estafet Role: PM ➔ Developer')));
+
+    // Reset role overrides kembali ke mode tunggal
+    roleAi.setFloorRoleOverrides(2, {}, { reset: true });
+    assert.equal(roleAi.hasDistinctRoleOverrides(2), false);
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  n++;
+})();
+await (async () => { // Hardening & Regression Suite (Audit 9 Bugs: Claude stream-json, DeepSeek reasoning/SSE/bad-JSON, SSRF+FloorGuard, failQa reason, multi-issue Rustrak, redactSecrets, fail-fast)
+  const E = await import(pathToFileURL(path.join(root, 'server/executor.mjs')).href);
+  const OA = await import(pathToFileURL(path.join(root, 'server/openai-agent.mjs')).href);
+  const P = await import(pathToFileURL(path.join(root, 'server/providers.mjs')).href);
+  const SEC = await import(pathToFileURL(path.join(root, 'server/security.mjs')).href);
+  const AS = await import(pathToFileURL(path.join(root, 'server/ai-settings.mjs')).href);
+  const httpMod = await import('node:http');
+  const fsMod = await import('node:fs');
+
+  // 1. Claude Code CLI stream-json: init, success (string result + top-level usage), & is_error=true
+  const cInit = E.parseAgyStreamEvents(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-claude-1', model: 'claude-sonnet-4-5' }));
+  assert.equal(cInit[0].kind, 'init');
+  assert.equal(cInit[0].conversationId, 'sess-claude-1');
+  const cOk = E.parseAgyStreamEvents(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Perbaikan selesai di DhhdController.php', num_turns: 4, duration_ms: 9200, usage: { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 80 } }));
+  assert.equal(cOk[0].kind, 'result_ok');
+  assert.equal(cOk[0].response, 'Perbaikan selesai di DhhdController.php');
+  assert.equal(cOk[0].usage.input_tokens, 120);
+  const cErr = E.parseAgyStreamEvents(JSON.stringify({ type: 'result', subtype: 'error_max_turns', is_error: true, result: 'API key invalid' }));
+  assert.equal(cErr[0].kind, 'result_error');
+  assert.ok(cErr[0].error.includes('API key invalid'));
+
+  // 2. Anti-SSRF URL validation
+  assert.equal(P.assertSafeProviderUrl('http://169.254.169.254/latest/meta-data').ok, false);
+  assert.equal(P.assertSafeProviderUrl('http://127.0.0.1:3001/api/state').ok, false);
+  assert.equal(P.assertSafeProviderUrl('http://127.0.0.1:8090/api/projects').ok, false);
+  assert.equal(P.assertSafeProviderUrl('http://127.0.0.1:11434/v1').ok, true, 'Ollama lokal wajib tetap diizinkan');
+  assert.equal(P.assertSafeProviderUrl('https://ciprouter.com/v1').ok, true);
+
+  // 3. failQa: true mempertahankan reason spesifik dari Tester
+  let simQa = W.createInitialSimState();
+  simQa = W.createTicket(simQa, { appKey: 'akuntansi', kind: 'bug', title: 'Test failQa reason' });
+  const qaTid = simQa.tickets[0].id;
+  simQa = W.advanceSimulation(simQa, { ticketId: qaTid, toStage: 'qa_test' });
+  simQa = W.advanceSimulation(simQa, { ticketId: qaTid, failQa: true, reason: 'Query lupa filter deleted_at IS NULL' });
+  const qaTk = simQa.tickets.find((t) => t.id === qaTid);
+  assert.equal(qaTk.stage, 'qa_rework');
+  assert.ok(qaTk.qaNotes[0].includes('Query lupa filter deleted_at IS NULL'));
+
+  // 4. Korelasi Rustrak menyimpan semua pasangan correlatedIssues (Frontend /1 + Backend /2)
+  let simRst = W.createInitialSimState();
+  const rA = W.reportRustrakBugToPm(simRst, {
+    externalId: 'RST-1-10',
+    appKey: 'akuntansi',
+    title: 'Frontend Error',
+    observability: { provider: 'rustrak', projectId: 1, issueId: '10', requestId: 'req_corr_99', reportType: 'js_error' },
+  });
+  const rB = W.reportRustrakBugToPm(rA.state, {
+    externalId: 'RST-2-25',
+    appKey: 'akuntansi',
+    title: 'Backend PHP 500',
+    observability: { provider: 'rustrak', projectId: 2, issueId: '25', requestId: 'req_corr_99', reportType: 'php_error' },
+  });
+  assert.equal(rB.ticket.observability.correlatedIssues.length, 2);
+  assert.deepEqual(
+    rB.ticket.observability.correlatedIssues.map((x) => `${x.projectId}:${x.issueId}`).sort(),
+    ['1:10', '2:25'],
+  );
+
+  // 5. redactSecrets men-sensor prefix router modern (tip_, or-, gsk_, xai-, sk-ant-)
+  const redacted = SEC.redactSecrets('err tip_abc1234567890 or-xyz1234567890 gsk_qqq1234567890 xai-aaa1234567890');
+  assert.ok(!redacted.includes('tip_abc1234567890'));
+  assert.ok(!redacted.includes('or-xyz1234567890'));
+  assert.ok(!redacted.includes('gsk_qqq1234567890'));
+  assert.ok(!redacted.includes('xai-aaa1234567890'));
+
+  // 6. openai-agent: strip stream=true, handle reasoning_content + bad tool JSON self-correction
+  const tmpDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-hard-'));
+  try {
+    let reqIdx = 0;
+    const seenBodies = [];
+    const srv = httpMod.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body || '{}');
+        seenBodies.push(parsed);
+        reqIdx++;
+        if (reqIdx === 1) {
+          // Turn 1: model kirim reasoning_content + tool_call dengan JSON rusak -> harus dibalas error JSON, bukan eksekusi {}
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: null,
+                reasoning_content: 'Saya cek dulu file target...',
+                tool_calls: [{ id: 'tc_bad', type: 'function', function: { name: 'read_file', arguments: '{broken_json' } }],
+              },
+            }],
+          }));
+        }
+        // Turn 2: pastikan assistant message membawa reasoning_content & tool error dikembalikan; lalu balas SSE fallback!
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('data: {"choices":[{"delta":{"reasoning_content":"Oke fix."}}]}\n\ndata: {"choices":[{"delta":{"content":"Selesai aman"}}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      const out = await OA.runApiCodingAgent({
+        apiFormat: 'openai',
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        apiKey: 'sk-test-hard',
+        extraBody: { stream: true, temperature: 0.2 },
+        model: 'deepseek-reasoner',
+        prompt: 'Cek',
+        cwd: tmpDir,
+      });
+      assert.equal(seenBodies[0].stream, false, 'extraBody.stream=true wajib dibuang dan dipaksa false');
+      assert.equal(seenBodies[1].messages.some((m) => m.role === 'assistant' && m.reasoning_content === 'Saya cek dulu file target...'), true);
+      assert.equal(seenBodies[1].messages.some((m) => m.role === 'tool' && String(m.content).includes('tidak valid')), true);
+      assert.equal(out.ok, true);
+      assert.equal(out.output, 'Selesai aman');
+    } finally {
+      await new Promise((r) => srv.close(r));
+    }
+
+    // 7. startExecution fail-fast saat initialSel.ok === false (tidak memaksa spawn agy)
+    const emptyAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai-empty.json') });
+    emptyAi.updateAutoSwap({ enabled: false });
+    let spawnedCount = 0;
+    const ffExec = E.createTicketExecutor(root, emptyAi, {
+      logsDir: path.join(tmpDir, 'logs'),
+      spawnFn: () => { spawnedCount++; throw new Error('Tidak boleh spawn'); },
+      findAppFn: () => ({ key: 'inventori', nama: 'Inventori', floor: 1, knowledgeFile: 'knowledge/inventori.md', mcpDb: 'mcp', repoPath: tmpDir }),
+      prepareBranchFn: async () => ({ prepared: true, branch: 'fix/x' }),
+      discoverCandidatesFn: () => [],
+    });
+    const ffRes = await ffExec.startExecution({ id: 'AMR-FF', pdam: 'PDAM', appKey: 'inventori', kind: 'bug', title: 'Test FF', stage: 'intake_pm' }, 'http://127.0.0.1:3001', { get: () => ({ tickets: [] }) });
+    assert.equal(ffRes.ok, false);
+    assert.equal(spawnedCount, 0, 'Fail-fast wajib mencegah spawn CLI saat tidak ada provider siap');
+
+    // 8. Guard Key Lantai pada /api/ai/accounts & /api/ai/providers/* (403 jika terkunci / lintas lantai)
+    const { createApiHandler } = await import(pathToFileURL(path.join(root, 'server/index.mjs')).href);
+    const guardAi = AS.createAiSettingsStore(tmpDir, { settingsFile: path.join(tmpDir, 'ai-guard.json') });
+    guardAi.upsertAccount({ id: 'prov-lt2', label: 'CipRouter Lt2', kind: 'openai_compat', baseUrl: 'https://ciprouter.com/v1', apiKey: 'tip_secret999999' });
+    guardAi.setFloorOverride(2, { accountId: 'prov-lt2', model: 'deepseek-chat' });
+    const prevAuthG = process.env.AUTH_ENABLED;
+    const prevFk1G = process.env.FLOOR_KEY_1;
+    const prevFk2G = process.env.FLOOR_KEY_2;
+    process.env.AUTH_ENABLED = 'false';
+    process.env.FLOOR_KEY_1 = 'kunci-f1-test';
+    process.env.FLOOR_KEY_2 = 'kunci-f2-test';
+    const guardSrv = httpMod.createServer(createApiHandler({ stateFile: path.join(tmpDir, 'st-guard.json'), aiStore: guardAi }));
+    await new Promise((r) => guardSrv.listen(0, '127.0.0.1', r));
+    const gBase = `http://127.0.0.1:${guardSrv.address().port}`;
+    try {
+      // Tanpa cookie lantai -> DELETE provider Lt.2 wajib 403
+      const rLocked = await fetch(`${gBase}/api/ai/accounts?id=prov-lt2`, { method: 'DELETE' });
+      assert.equal(rLocked.status, 403);
+      // Buka Key Lt.1 saja -> tetap 403 saat mencoba hapus provider milik Lt.2!
+      const u1 = await fetch(`${gBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 1, key: 'kunci-f1-test' }) });
+      const c1 = (u1.headers.get('set-cookie') || '').split(';')[0];
+      const rCross = await fetch(`${gBase}/api/ai/accounts?id=prov-lt2`, { method: 'DELETE', headers: { Cookie: c1 } });
+      assert.equal(rCross.status, 403, 'Operator Lt.1 tidak boleh menghapus provider yang dipakai Lt.2');
+      // Buka Key Lt.2 -> boleh hapus provider Lt.2 (200)
+      const u2 = await fetch(`${gBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 2, key: 'kunci-f2-test' }) });
+      const c2 = (u2.headers.get('set-cookie') || '').split(';')[0];
+      const rOwn = await fetch(`${gBase}/api/ai/accounts?id=prov-lt2`, { method: 'DELETE', headers: { Cookie: c2 } });
+      assert.equal(rOwn.status, 200);
+    } finally {
+      if (prevAuthG === undefined) delete process.env.AUTH_ENABLED; else process.env.AUTH_ENABLED = prevAuthG;
+      if (prevFk1G === undefined) delete process.env.FLOOR_KEY_1; else process.env.FLOOR_KEY_1 = prevFk1G;
+      if (prevFk2G === undefined) delete process.env.FLOOR_KEY_2; else process.env.FLOOR_KEY_2 = prevFk2G;
+      await new Promise((r) => guardSrv.close(r));
+    }
+  } finally {
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  n++;
+})();
+
+// Uji Telegram Bot 2-Arah: parser target, enkripsi token per lantai & global, redaksi, notifikasi keluar,
+// perintah 2-arah (/status, /tasks, callback exec, reply-to-clarify, whitelist), dan guard Key Lantai
+await (async () => {
+  const os = await import('node:os');
+  const fsMod = await import('node:fs');
+  const httpMod = await import('node:http');
+  const TG = await import(pathToFileURL(path.join(root, 'server/telegram.mjs')).href);
+  const SEC = await import(pathToFileURL(path.join(root, 'server/security.mjs')).href);
+  const DB = await import(pathToFileURL(path.join(root, 'server/storage.mjs')).href);
+  const W = await import(pathToFileURL(path.join(root, 'src/workflow.ts')).href);
+  const { createApiHandler } = await import(pathToFileURL(path.join(root, 'server/index.mjs')).href);
+
+  // 1. parseTelegramTargets (personal, group, forum topic, dedup)
+  const parsedTargets = TG.parseTelegramTargets('123456789, -1001234567890:42, -1001234567890/42, invalid_abc, -99887766');
+  assert.equal(parsedTargets.length, 3);
+  assert.equal(parsedTargets[0].chatId, '123456789');
+  assert.equal(parsedTargets[0].threadId, null);
+  assert.equal(parsedTargets[1].chatId, '-1001234567890');
+  assert.equal(parsedTargets[1].threadId, 42);
+  assert.equal(parsedTargets[2].chatId, '-99887766');
+
+  // 2. redactSecrets men-sensor Telegram Bot Token
+  const fakeTok1 = '7123456789:AAHdemoTokenFloor1SecretValue_123456';
+  const fakeTok2 = '8234567890:BBIdemoTokenFloor2SecretValue_654321';
+  const maskedLog = SEC.redactSecrets(`curl https://api.telegram.org/bot${fakeTok1}/sendMessage`);
+  assert.ok(!maskedLog.includes(fakeTok1), 'Telegram bot token wajib tersensor di log');
+  assert.ok(maskedLog.includes('[REDACTED]'));
+
+  const tmpTgDir = fsMod.mkdtempSync(path.join(os.tmpdir(), 'kantor-tg-'));
+  const tgDb = DB.createAppDatabase(tmpTgDir, { dbPath: path.join(tmpTgDir, 'tg.sqlite') });
+  try {
+    const sentCalls = [];
+    let nextMsgId = 500;
+    const mockFetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      const body = init.body ? JSON.parse(init.body) : null;
+      if (urlStr.includes('/getMe')) {
+        const isF2 = urlStr.includes(encodeURIComponent(fakeTok2));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: { id: isF2 ? 222 : 111, username: isF2 ? 'akuntansi_bot' : 'inventori_bot', first_name: isF2 ? 'Bot Lt2' : 'Bot Lt1' } }),
+        };
+      }
+      if (urlStr.includes('/sendMessage') || urlStr.includes('/answerCallbackQuery')) {
+        sentCalls.push({ url: urlStr, body });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, result: { message_id: ++nextMsgId } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+    };
+
+    // 3. saveTelegramConfig (AES-256-GCM per lantai) & zero plaintext leak
+    const saved = await TG.saveTelegramConfig(
+      tgDb,
+      {
+        enabled: true,
+        interactiveEnabled: true,
+        botToken1: fakeTok1,
+        chatFloor1: '111000111',
+        botToken2: fakeTok2,
+        chatFloor2: '222000222, -100777888:9',
+      },
+      {},
+      { fetchFn: mockFetch },
+    );
+    assert.equal(saved.ok, true);
+    assert.equal(saved.telegram.floors['1'].botUsername, '@inventori_bot');
+    assert.equal(saved.telegram.floors['2'].botUsername, '@akuntansi_bot');
+    const serializedStatus = JSON.stringify(saved.telegram);
+    assert.ok(!serializedStatus.includes(fakeTok1), 'Status publik dilarang membocorkan token Lt.1');
+    assert.ok(!serializedStatus.includes(fakeTok2), 'Status publik dilarang membocorkan token Lt.2');
+    assert.equal(tgDb.getSecret('telegram_bot_token_2'), fakeTok2);
+
+    // 4. Outgoing Notifiers: Rustrak Bug + PM Clarify (reply track) + Task Done (Resolve button)
+    const rstTicket = {
+      id: 'RST-901',
+      appKey: 'akuntansi',
+      source: 'rustrak',
+      title: 'SQLSTATE 42S22 pada Jurnal Umum',
+      stage: 'intake_pm',
+      reporter: 'Anomali (Rustrak)',
+      observability: {
+        provider: 'rustrak',
+        projectId: 2,
+        issueId: '901',
+        replayUrl: 'https://replay.aurora-ai-rnd.web.id/player?id=req_901',
+        rustrakUrl: 'https://rustrak.aurora-ai-rnd.web.id/projects/2/issues/901',
+      },
+    };
+    const outNew = await TG.notifyTelegramNewTasks({ env: {}, db: tgDb, tickets: [rstTicket], origin: 'rustrak', fetchFn: mockFetch });
+    assert.equal(outNew.sent, 2, 'Harus mengirim ke kedua target Chat ID Lt.2 (personal + group:topic)');
+    const rstMsg = sentCalls.find((c) => c.body?.text?.includes('RST-901'));
+    assert.ok(rstMsg.body.text.includes('replay.aurora-ai-rnd.web.id/player?id=req_901'));
+    assert.equal(rstMsg.body.reply_markup.inline_keyboard[0][0].callback_data, 'exec:RST-901');
+
+    // 5. 2-Way Interactive Bot Manager: unauthorized block, /status, callback exec, direct Reply-to-Clarify
+    let simState = W.createInitialSimState();
+    simState = W.createTicket(simState, {
+      source: 'amora',
+      pdam: 'PDAM Tirta Sukapura',
+      appKey: 'akuntansi',
+      kind: 'bug',
+      title: 'Fix Neraca Saldo',
+    });
+    const t2Id = simState.tickets[0].id;
+    let clarifiedPayload = null;
+    const execCalls = [];
+    const fakeStore = {
+      get: () => simState,
+      selectTicket: () => {},
+      clarify: (p) => { clarifiedPayload = p; },
+    };
+    const fakeAiStore = {
+      get: () => ({ floorReadiness: { '1': { ready: true, label: 'Antigravity' }, '2': { ready: true, label: 'DeepSeek' } } }),
+    };
+    const fakeExec = {
+      getStatus: () => ({ status: 'idle', runningTicketId: null }),
+      startExecution: async (tk) => { execCalls.push(tk.id); return { ok: true }; },
+      stopExecution: () => ({ status: 'idle' }),
+    };
+    const mgr = TG.createTelegramBotManager({
+      env: {},
+      db: tgDb,
+      store: fakeStore,
+      aiStore: fakeAiStore,
+      executor: fakeExec,
+      fetchFn: mockFetch,
+    });
+
+    // Notify PM Clarify -> catat messageId untuk Direct Reply
+    const clTicket = { ...simState.tickets[0], stage: 'pm_clarify', pmNotes: ['Kolom mana yang dijumlahkan?'] };
+    let trackedMid = null;
+    await TG.notifyTelegramPmClarify({
+      env: {},
+      db: tgDb,
+      ticket: clTicket,
+      onMessageSent: (cid, mid, tid) => {
+        if (cid === '222000222') trackedMid = mid;
+        mgr.rememberClarifyMessage(cid, mid, tid);
+      },
+      fetchFn: mockFetch,
+    });
+    assert.ok(trackedMid, 'Message ID klarifikasi harus tercatat');
+
+    const allowedChats = new Map([['222000222', new Set([2])]]);
+    // Unauthorized chat ditolak
+    const unauthOut = await mgr.handleIncomingUpdate(
+      { message: { chat: { id: 999999999 }, text: '/status' } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(unauthOut.unauthorized, true);
+
+    // /status dari chat sah -> balas status Lt.2
+    const statusOut = await mgr.handleIncomingUpdate(
+      { message: { chat: { id: 222000222 }, text: '/status' } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(statusOut.handled, true);
+    assert.equal(statusOut.action, 'status');
+
+    // Inline callback exec -> jalankan executor
+    const cbOut = await mgr.handleIncomingUpdate(
+      { callback_query: { id: 'cq1', data: `exec:${t2Id}`, message: { chat: { id: 222000222 } } } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(cbOut.action, 'exec');
+    assert.equal(execCalls.includes(t2Id), true);
+
+    // Direct Reply pada pesan PM Clarify -> submit klarifikasi + auto-resume eksekusi!
+    const replyOut = await mgr.handleIncomingUpdate(
+      { message: { chat: { id: 222000222 }, text: 'Jumlahkan kolom debet saja', reply_to_message: { message_id: trackedMid } } },
+      { token: fakeTok2, allowedChats },
+    );
+    assert.equal(replyOut.action, 'reply_clarify');
+    assert.equal(clarifiedPayload?.ticketId, t2Id);
+    assert.equal(clarifiedPayload?.clarification, 'Jumlahkan kolom debet saja');
+
+    // Task Done Rustrak menyertakan tombol Resolve Issue di Rustrak
+    sentCalls.length = 0;
+    await TG.notifyTelegramTaskDone({ env: {}, db: tgDb, ticket: { ...rstTicket, stage: 'done', devBranch: 'fix/rst-901' }, durationSec: 45, branchPushed: true, fetchFn: mockFetch });
+    const doneCall = sentCalls.find((c) => c.body?.text?.includes('Task Selesai'));
+    assert.ok(doneCall);
+    assert.equal(doneCall.body.reply_markup.inline_keyboard[0][0].callback_data, 'resolve_rst:RST-901');
+
+    // 6. Guard Key Lantai pada /api/telegram/config (Lt.1 tidak bisa ubah bot Lt.2, Lt.2 bisa)
+    const prevAuthT = process.env.AUTH_ENABLED;
+    const prevFk1T = process.env.FLOOR_KEY_1;
+    const prevFk2T = process.env.FLOOR_KEY_2;
+    process.env.AUTH_ENABLED = 'false';
+    process.env.FLOOR_KEY_1 = 'tg-kunci-lt1';
+    process.env.FLOOR_KEY_2 = 'tg-kunci-lt2';
+    const tgSrv = httpMod.createServer(
+      createApiHandler({
+        db: tgDb,
+        stateFile: path.join(tmpTgDir, 'tg-state.json'),
+        telegramFetchFn: mockFetch,
+      }),
+    );
+    await new Promise((r) => tgSrv.listen(0, '127.0.0.1', r));
+    const tgBase = `http://127.0.0.1:${tgSrv.address().port}`;
+    try {
+      const rNoCookie = await fetch(`${tgBase}/api/telegram/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ botToken2: fakeTok2, chatFloor2: '222000222' }),
+      });
+      assert.equal(rNoCookie.status, 403);
+
+      const u1 = await fetch(`${tgBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 1, key: 'tg-kunci-lt1' }) });
+      const c1 = (u1.headers.get('set-cookie') || '').split(';')[0];
+      const rCrossTg = await fetch(`${tgBase}/api/telegram/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: c1 },
+        body: JSON.stringify({ botToken2: fakeTok2 }),
+      });
+      assert.equal(rCrossTg.status, 403, 'Operator Lt.1 dilarang mengubah Bot Token Lt.2');
+
+      const u2 = await fetch(`${tgBase}/api/floors/unlock`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ floor: 2, key: 'tg-kunci-lt2' }) });
+      const c2 = (u2.headers.get('set-cookie') || '').split(';')[0];
+      const rOwnTg = await fetch(`${tgBase}/api/telegram/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: c2 },
+        body: JSON.stringify({ botToken2: fakeTok2, chatFloor2: '222000222' }),
+      });
+      assert.equal(rOwnTg.status, 200);
+      const rOwnJson = await rOwnTg.json();
+      assert.equal(rOwnJson.ok, true);
+      assert.ok(!JSON.stringify(rOwnJson).includes(fakeTok2), 'Respons /api/telegram/config dilarang membocorkan token');
+    } finally {
+      if (prevAuthT === undefined) delete process.env.AUTH_ENABLED; else process.env.AUTH_ENABLED = prevAuthT;
+      if (prevFk1T === undefined) delete process.env.FLOOR_KEY_1; else process.env.FLOOR_KEY_1 = prevFk1T;
+      if (prevFk2T === undefined) delete process.env.FLOOR_KEY_2; else process.env.FLOOR_KEY_2 = prevFk2T;
+      await new Promise((r) => tgSrv.close(r));
+    }
+  } finally {
+    tgDb.close?.();
+    fsMod.rmSync(tmpTgDir, { recursive: true, force: true });
+  }
+  n++;
+})();
 console.log(`${n} tes lulus`);

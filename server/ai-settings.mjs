@@ -3,19 +3,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
+  AI_PROVIDER_PRESETS,
   DEFAULT_AUTO_SWAP,
+  PIPELINE_EXEC_ROLES,
+  WORKFLOW_ROLES,
+  createEmptyRoleOverrides,
   decryptAccountSecret,
   encryptAccountSecret,
   findGroupResetAt,
   getModelQuotaGroup,
+  isNonOAuthAccountKind,
   maskSecretValue,
   normalizeAccountRecord,
   normalizeAutoSwapConfig,
+  normalizeFloorRoleOverrides,
   parseAgyUsageOutput,
   recoverExpiredCooldowns,
   selectBestExecutionCandidate,
   slugifyAccountId,
 } from './accounts.mjs';
+import { fetchProviderModels, normalizeProviderBaseUrl } from './openai-agent.mjs';
+import { parsePastedImport, probeEndpoint, testEndpointChat } from './providers.mjs';
 import { resolveMasterKey } from './security.mjs';
 import { getClockPartsInZone } from '../src/workflow.ts';
 
@@ -183,6 +191,12 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     const accounts = Array.isArray(parsed.accounts) ? parsed.accounts.map(normalizeAccountRecord) : [];
     const encryptedSecrets =
       parsed.encryptedSecrets && typeof parsed.encryptedSecrets === 'object' ? { ...parsed.encryptedSecrets } : {};
+    const rawFo = parsed.floorOverrides && typeof parsed.floorOverrides === 'object' ? parsed.floorOverrides : {};
+    const normFo = (k) => ({
+      accountId: typeof rawFo[k]?.accountId === 'string' ? rawFo[k].accountId.trim() : '',
+      model: typeof rawFo[k]?.model === 'string' ? rawFo[k].model.trim() : '',
+    });
+    const rawRo = parsed.roleOverrides && typeof parsed.roleOverrides === 'object' ? parsed.roleOverrides : {};
 
     return {
       model: typeof parsed.model === 'string' ? parsed.model : '',
@@ -192,6 +206,11 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       autoSwap: normalizeAutoSwapConfig(parsed.autoSwap),
       activeAccountId: typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : accounts[0]?.id || null,
       accounts,
+      floorOverrides: { '1': normFo('1'), '2': normFo('2') },
+      roleOverrides: {
+        '1': normalizeFloorRoleOverrides(rawRo['1']),
+        '2': normalizeFloorRoleOverrides(rawRo['2']),
+      },
       encryptedSecrets,
       dailyByDate,
       tasksByDate,
@@ -208,6 +227,8 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       autoSwap: { ...DEFAULT_AUTO_SWAP },
       activeAccountId: null,
       accounts: [],
+      floorOverrides: { '1': { accountId: '', model: '' }, '2': { accountId: '', model: '' } },
+      roleOverrides: { '1': createEmptyRoleOverrides(), '2': createEmptyRoleOverrides() },
       encryptedSecrets: {},
       dailyByDate: { [today]: emptyDaily(today) },
       tasksByDate: { [today]: {} },
@@ -295,6 +316,11 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
         autoSwap: data.autoSwap || DEFAULT_AUTO_SWAP,
         activeAccountId: data.activeAccountId || null,
         accounts: Array.isArray(data.accounts) ? data.accounts : [],
+        floorOverrides: data.floorOverrides || { '1': { accountId: '', model: '' }, '2': { accountId: '', model: '' } },
+        roleOverrides: {
+          '1': normalizeFloorRoleOverrides(data.roleOverrides?.['1']),
+          '2': normalizeFloorRoleOverrides(data.roleOverrides?.['2']),
+        },
         encryptedSecrets: data.encryptedSecrets || {},
         daily: data.dailyByDate[today] || emptyDaily(today),
         byTask: legacyByTask,
@@ -348,6 +374,59 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       account: { ...cachedAccount },
       accounts: (data.accounts || []).map((a) => ({ ...a })),
       activeAccountId: data.activeAccountId || null,
+      floorOverrides: {
+        '1': { accountId: data.floorOverrides?.['1']?.accountId || '', model: data.floorOverrides?.['1']?.model || '' },
+        '2': { accountId: data.floorOverrides?.['2']?.accountId || '', model: data.floorOverrides?.['2']?.model || '' },
+      },
+      roleOverrides: {
+        '1': normalizeFloorRoleOverrides(data.roleOverrides?.['1']),
+        '2': normalizeFloorRoleOverrides(data.roleOverrides?.['2']),
+      },
+      floorReadiness: (() => {
+        const out = {};
+        const accs = data.accounts || [];
+        const isTargetReady = (ov) => {
+          const chosen = (ov?.accountId ? accs.find((a) => a.id === ov.accountId) : null) || accs.find((a) => a.id === data.activeAccountId);
+          if (chosen && isNonOAuthAccountKind(chosen.kind) && chosen.enabled) {
+            return {
+              ready: true,
+              kind: chosen.kind,
+              accountId: chosen.id,
+              label: chosen.label,
+              model: ov?.model || chosen.preferredModel || data.model || '',
+            };
+          }
+          return {
+            ready: Boolean(cachedAccount.signedIn && !loginSession.active),
+            kind: 'antigravity_oauth',
+            accountId: chosen?.id || data.activeAccountId || null,
+            label: chosen?.label || cachedAccount.email || 'Antigravity (agy)',
+            model: ov?.model || data.model || '',
+          };
+        };
+        for (const fl of ['1', '2']) {
+          const baseOv = data.floorOverrides?.[fl] || { accountId: '', model: '' };
+          const baseInfo = isTargetReady(baseOv);
+          const roleMap = normalizeFloorRoleOverrides(data.roleOverrides?.[fl]);
+          const roleEffective = PIPELINE_EXEC_ROLES.map((r) => {
+            const ro = roleMap[r];
+            const effAccId = ro.accountId || baseOv.accountId || '';
+            const effModel = ro.accountId ? ro.model : (ro.model || baseOv.model || '');
+            return { role: r, info: isTargetReady({ accountId: effAccId, model: effModel }) };
+          });
+          const distinctSigs = new Set(roleEffective.map((x) => `${x.info.accountId || ''}|${x.info.model || ''}`));
+          const allRolesReady = roleEffective.every((x) => x.info.ready);
+          const anyCustomRole = WORKFLOW_ROLES.some((r) => Boolean(roleMap[r].accountId || roleMap[r].model));
+          out[fl] = {
+            ...baseInfo,
+            ready: anyCustomRole ? allRolesReady : baseInfo.ready,
+            multiRoleActive: distinctSigs.size > 1,
+            label: distinctSigs.size > 1 ? `Estafet Per-Role (${distinctSigs.size} engine/model)` : baseInfo.label,
+          };
+        }
+        return out;
+      })(),
+      providerPresets: AI_PROVIDER_PRESETS,
       autoSwap: { ...(data.autoSwap || DEFAULT_AUTO_SWAP) },
       loginSession: { ...loginSession },
       quota: cachedQuota,
@@ -408,7 +487,7 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     const inputTokens = Math.max(0, Number(usage.input_tokens ?? usage.inputTokens ?? 0) || 0);
     const outputTokens = Math.max(0, Number(usage.output_tokens ?? usage.outputTokens ?? 0) || 0);
     const thinkingTokens = Math.max(0, Number(usage.thinking_tokens ?? usage.thinkingTokens ?? 0) || 0);
-    const cacheReadTokens = Math.max(0, Number(usage.cache_read_tokens ?? usage.cacheReadTokens ?? 0) || 0);
+    const cacheReadTokens = Math.max(0, Number(usage.cache_read_tokens ?? usage.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0) || 0);
     const computedTotal = inputTokens + outputTokens + thinkingTokens;
     const totalTokens = Math.max(0, Number(usage.total_tokens ?? usage.totalTokens ?? computedTotal) || computedTotal);
 
@@ -818,6 +897,59 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     }
   };
 
+  const writePoolKeySecret = (accountId, keyId, plainSecret) => {
+    const clean = String(plainSecret || '').trim();
+    if (!clean) return '';
+    const dbKey = `ai_account_poolkey_${accountId}_${keyId}`;
+    if (db) {
+      db.setSecret(dbKey, clean);
+    } else {
+      data = {
+        ...data,
+        encryptedSecrets: {
+          ...(data.encryptedSecrets || {}),
+          [`pool:${accountId}:${keyId}`]: encryptAccountSecret(clean, masterKey),
+        },
+      };
+    }
+    return maskSecretValue(clean);
+  };
+
+  const readPoolKeySecret = (accountId, keyId) => {
+    if (!accountId || !keyId) return '';
+    if (db) return db.getSecret(`ai_account_poolkey_${accountId}_${keyId}`);
+    return decryptAccountSecret(data.encryptedSecrets?.[`pool:${accountId}:${keyId}`], masterKey);
+  };
+
+  const removePoolKeySecret = (accountId, keyId) => {
+    if (!accountId || !keyId) return;
+    if (db) {
+      db.deleteKey?.(`ai_account_poolkey_${accountId}_${keyId}`);
+    } else if (data.encryptedSecrets) {
+      const k = `pool:${accountId}:${keyId}`;
+      if (k in data.encryptedSecrets) {
+        const nextSec = { ...data.encryptedSecrets };
+        delete nextSec[k];
+        data = { ...data, encryptedSecrets: nextSec };
+      }
+    }
+  };
+
+  const readAccountKeyList = (accountId) => {
+    const acc = (data.accounts || []).find((a) => a.id === accountId);
+    if (!acc) return [];
+    const out = [];
+    if (acc.hasSecret) {
+      const primary = readAccountSecret(accountId);
+      if (primary) out.push(primary);
+    }
+    for (const kp of acc.keyPool || []) {
+      const sec = readPoolKeySecret(accountId, kp.id);
+      if (sec && !out.includes(sec)) out.push(sec);
+    }
+    return out;
+  };
+
   const upsertAccount = (payload = {}) => {
     const id = slugifyAccountId(payload.id || payload.email || payload.label);
     const list = [...(data.accounts || [])];
@@ -844,6 +976,12 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     if (record.kind === 'custom_cli' && !record.customBin) {
       return { ok: false, error: 'Path/perintah CLI custom wajib diisi untuk profil CLI cadangan.', ai: get() };
     }
+    if (record.kind === 'openai_compat' && !record.baseUrl) {
+      return { ok: false, error: 'Base URL (mis. https://ciprouter.com/v1) wajib diisi untuk profil OpenAI-Compatible.', ai: get() };
+    }
+    if (record.kind === 'anthropic_api' && !record.baseUrl) {
+      record.baseUrl = 'https://api.anthropic.com';
+    }
     if (record.kind === 'antigravity_oauth' && !record.email) {
       return { ok: false, error: 'Alamat email Google wajib diisi untuk profil Akun OAuth Antigravity.', ai: get() };
     }
@@ -859,13 +997,27 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
 
   const deleteAccount = (id) => {
     const cleanId = slugifyAccountId(id);
+    const target = (data.accounts || []).find((a) => a.id === cleanId);
     const list = (data.accounts || []).filter((a) => a.id !== cleanId);
-    if (list.length === (data.accounts || []).length) {
+    if (!target) {
       return { ok: false, error: `Profil akun "${id}" tidak ditemukan.`, ai: get() };
     }
     removeAccountSecret(cleanId);
+    for (const kp of target.keyPool || []) removePoolKeySecret(cleanId, kp.id);
+    const nextFo = {
+      '1': data.floorOverrides?.['1']?.accountId === cleanId ? { accountId: '', model: '' } : data.floorOverrides?.['1'] || { accountId: '', model: '' },
+      '2': data.floorOverrides?.['2']?.accountId === cleanId ? { accountId: '', model: '' } : data.floorOverrides?.['2'] || { accountId: '', model: '' },
+    };
+    const scrubRoles = (fl) => {
+      const cur = normalizeFloorRoleOverrides(data.roleOverrides?.[fl]);
+      for (const r of WORKFLOW_ROLES) {
+        if (cur[r].accountId === cleanId) cur[r] = { accountId: '', model: '' };
+      }
+      return cur;
+    };
+    const nextRo = { '1': scrubRoles('1'), '2': scrubRoles('2') };
     const nextActive = data.activeAccountId === cleanId ? list[0]?.id || null : data.activeAccountId;
-    const nextAi = save({ ...data, accounts: list, activeAccountId: nextActive });
+    const nextAi = save({ ...data, accounts: list, activeAccountId: nextActive, floorOverrides: nextFo, roleOverrides: nextRo });
     db?.logSecurityEvent?.('ai-accounts', 'delete_account', cleanId);
     return { ok: true, deletedId: cleanId, ai: nextAi };
   };
@@ -873,6 +1025,453 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
   const updateAutoSwap = (patch = {}) => {
     const merged = normalizeAutoSwapConfig({ ...(data.autoSwap || DEFAULT_AUTO_SWAP), ...patch });
     return save({ ...data, autoSwap: merged });
+  };
+
+  const setFloorOverride = (floor, patch = {}) => {
+    const key = String(floor) === '2' || String(floor).toLowerCase() === 'akuntansi' ? '2' : '1';
+    const accountId = typeof patch.accountId === 'string' ? patch.accountId.trim() : '';
+    const model = typeof patch.model === 'string' ? patch.model.trim() : '';
+    const nextFo = {
+      '1': data.floorOverrides?.['1'] || { accountId: '', model: '' },
+      '2': data.floorOverrides?.['2'] || { accountId: '', model: '' },
+      [key]: { accountId, model },
+    };
+    const nextAi = save({ ...data, floorOverrides: nextFo });
+    db?.logSecurityEvent?.('ai-accounts', 'floor_override', `Lt.${key} -> ${accountId || 'global'} (${model || 'default'})`);
+    return { ok: true, floor: Number(key), ai: nextAi };
+  };
+
+  const resolveFloorKey = (floor) =>
+    floor === 2 || String(floor) === '2' || String(floor).toLowerCase() === 'akuntansi'
+      ? '2'
+      : floor === 1 || String(floor) === '1' || String(floor).toLowerCase() === 'inventori'
+        ? '1'
+        : null;
+
+  const resolveRoleOverride = (floor, role = null) => {
+    const flKey = resolveFloorKey(floor);
+    if (!flKey) return null;
+    const baseOv = data.floorOverrides?.[flKey] || { accountId: '', model: '' };
+    const cleanRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
+    if (!cleanRole || !WORKFLOW_ROLES.includes(cleanRole)) return baseOv;
+    const roleMap = normalizeFloorRoleOverrides(data.roleOverrides?.[flKey]);
+    const ro = roleMap[cleanRole];
+    if (!ro.accountId && !ro.model) return baseOv;
+    return {
+      accountId: ro.accountId || baseOv.accountId || '',
+      // Jika role pindah provider (accountId eksplisit), jangan warisi nama model dari provider lantai
+      model: ro.accountId ? ro.model : (ro.model || baseOv.model || ''),
+    };
+  };
+
+  const hasDistinctRoleOverrides = (floor) => {
+    const flKey = resolveFloorKey(floor);
+    if (!flKey) return false;
+    const sigs = new Set();
+    for (const r of PIPELINE_EXEC_ROLES) {
+      const ov = resolveRoleOverride(flKey, r) || { accountId: '', model: '' };
+      sigs.add(`${ov.accountId || ''}|${ov.model || ''}`);
+    }
+    return sigs.size > 1;
+  };
+
+  const setFloorRoleOverrides = (floor, rolesPatch = {}, { reset = false } = {}) => {
+    const key = resolveFloorKey(floor) || '1';
+    const curMap = reset ? createEmptyRoleOverrides() : normalizeFloorRoleOverrides(data.roleOverrides?.[key]);
+    if (!reset && rolesPatch && typeof rolesPatch === 'object') {
+      for (const role of WORKFLOW_ROLES) {
+        if (rolesPatch[role] && typeof rolesPatch[role] === 'object') {
+          curMap[role] = {
+            accountId: typeof rolesPatch[role].accountId === 'string' ? rolesPatch[role].accountId.trim() : '',
+            model: typeof rolesPatch[role].model === 'string' ? rolesPatch[role].model.trim() : '',
+          };
+        }
+      }
+    }
+    const nextRo = {
+      '1': normalizeFloorRoleOverrides(data.roleOverrides?.['1']),
+      '2': normalizeFloorRoleOverrides(data.roleOverrides?.['2']),
+      [key]: curMap,
+    };
+    const nextAi = save({ ...data, roleOverrides: nextRo });
+    db?.logSecurityEvent?.(
+      'ai-accounts',
+      reset ? 'reset_floor_role_overrides' : 'set_floor_role_overrides',
+      `Lt.${key}${reset ? ' (reset default)' : ''}`,
+    );
+    return { ok: true, floor: Number(key), roleOverrides: curMap, multiRoleActive: hasDistinctRoleOverrides(key), ai: nextAi };
+  };
+
+  const probeProvider = async (idOrPayload = {}) => {
+    const payload = typeof idOrPayload === 'string' ? { id: idOrPayload } : idOrPayload || {};
+    const existing = payload.id ? (data.accounts || []).find((a) => a.id === slugifyAccountId(payload.id)) : null;
+    const kind = payload.kind || existing?.kind || 'openai_compat';
+
+    if (kind === 'claude_cli') {
+      const bin = String(payload.customBin || existing?.customBin || 'claude').trim() || 'claude';
+      const t0 = Date.now();
+      try {
+        const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 8000, windowsHide: true });
+        const latencyMs = Math.max(1, Date.now() - t0);
+        const ver = String(stdout || '').trim() || 'Claude Code CLI aktif';
+        const models = existing?.cachedModels?.length ? existing.cachedModels : ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5'];
+        const health = { status: 'up', httpStatus: 200, latencyMs, checkedAt: new Date().toISOString(), error: null, modelCount: models.length };
+        if (existing) {
+          const updated = (data.accounts || []).map((a) =>
+            a.id === existing.id ? { ...a, cachedModels: models, lastHealth: health, status: 'ready', lastError: null } : a,
+          );
+          save({ ...data, accounts: updated });
+        }
+        return { ok: true, kind, health, models, message: `UP · ${latencyMs}ms · ${ver}`, ai: get() };
+      } catch (err) {
+        const latencyMs = Math.max(1, Date.now() - t0);
+        const errMsg = err instanceof Error ? err.message : `CLI '${bin}' tidak ditemukan`;
+        const health = { status: 'down', httpStatus: 0, latencyMs, checkedAt: new Date().toISOString(), error: errMsg.slice(0, 220), modelCount: 0 };
+        if (existing) {
+          const updated = (data.accounts || []).map((a) =>
+            a.id === existing.id ? { ...a, lastHealth: health, lastError: errMsg.slice(0, 200) } : a,
+          );
+          save({ ...data, accounts: updated });
+        }
+        return { ok: false, kind, health, models: [], error: errMsg, ai: get() };
+      }
+    }
+
+    const baseUrl = String(payload.baseUrl || existing?.baseUrl || '').trim();
+    const apiMode = payload.apiMode !== undefined ? payload.apiMode : existing?.apiMode || '';
+    const customHeaders = payload.headers !== undefined ? payload.headers : existing?.headers || {};
+    const keys = String(payload.apiKey || '').trim()
+      ? [String(payload.apiKey).trim()]
+      : existing
+        ? readAccountKeyList(existing.id)
+        : [];
+    const timeoutMs = Number(payload.timeoutSec ?? existing?.timeoutSec) >= 5 ? Math.min(60, Number(payload.timeoutSec ?? existing?.timeoutSec)) * 1000 : 15_000;
+
+    let res = await probeEndpoint({ baseUrl, apiMode, kind, apiKey: keys[0] || '', headers: customHeaders, timeoutMs });
+    if (!res.ok && (res.httpStatus === 401 || res.httpStatus === 429) && keys.length > 1) {
+      for (let i = 1; i < keys.length; i++) {
+        const retryRes = await probeEndpoint({ baseUrl, apiMode, kind, apiKey: keys[i], headers: customHeaders, timeoutMs });
+        if (retryRes.ok) {
+          res = retryRes;
+          break;
+        }
+      }
+    }
+
+    const health = {
+      status: res.ok ? 'up' : 'down',
+      httpStatus: res.httpStatus || 0,
+      latencyMs: res.latencyMs || 0,
+      checkedAt: res.checkedAt,
+      error: res.ok ? null : res.error || null,
+      modelCount: res.modelCount || 0,
+    };
+
+    if (existing) {
+      const mergedModels = res.ok && res.models.length > 0
+        ? (existing.cachedModels?.length ? [...existing.cachedModels, ...res.models.filter((m) => !existing.cachedModels.includes(m))].slice(0, 250) : res.models)
+        : existing.cachedModels || [];
+      const mergedMeta = { ...(existing.modelMeta || {}), ...(res.modelMeta || {}) };
+      const updated = (data.accounts || []).map((a) =>
+        a.id === existing.id
+          ? {
+              ...a,
+              cachedModels: mergedModels,
+              modelMeta: mergedMeta,
+              lastHealth: health,
+              status: res.ok ? 'ready' : a.status,
+              lastError: res.ok ? null : res.error || a.lastError,
+            }
+          : a,
+      );
+      save({ ...data, accounts: updated });
+    }
+    return { ...res, kind, health, ai: get() };
+  };
+
+  const refreshProviderModels = async (id) => {
+    const cleanId = slugifyAccountId(id);
+    const existing = (data.accounts || []).find((a) => a.id === cleanId);
+    if (!existing) return { ok: false, error: `Provider "${id}" tidak ditemukan.`, ai: get() };
+    const beforeSet = new Set(existing.cachedModels || []);
+    const pr = await probeProvider(cleanId);
+    if (!pr.ok) return pr;
+    const afterAcc = (data.accounts || []).find((a) => a.id === cleanId);
+    const afterModels = afterAcc?.cachedModels || [];
+    const added = afterModels.filter((m) => !beforeSet.has(m)).length;
+    return {
+      ok: true,
+      added,
+      total: afterModels.length,
+      models: afterModels,
+      health: pr.health,
+      message: added > 0 ? `Refresh sukses: +${added} model baru (total ${afterModels.length})` : `Refresh sukses: ${afterModels.length} model (semua up-to-date)`,
+      ai: get(),
+    };
+  };
+
+  const testProviderChat = async (idOrPayload = {}, optsTest = {}) => {
+    const payload = typeof idOrPayload === 'string' ? { id: idOrPayload, ...optsTest } : { ...idOrPayload, ...optsTest };
+    const existing = payload.id ? (data.accounts || []).find((a) => a.id === slugifyAccountId(payload.id)) : null;
+    const kind = payload.kind || existing?.kind || 'openai_compat';
+    if (kind === 'claude_cli') {
+      return probeProvider(payload.id || payload);
+    }
+    const baseUrl = String(payload.baseUrl || existing?.baseUrl || '').trim();
+    const apiMode = payload.apiMode !== undefined ? payload.apiMode : existing?.apiMode || '';
+    const customHeaders = payload.headers !== undefined ? payload.headers : existing?.headers || {};
+    const extraBody = payload.extraBody !== undefined ? payload.extraBody : existing?.extraBody || {};
+    const model = String(payload.model || existing?.preferredModel || existing?.cachedModels?.[0] || '').trim();
+    const keys = String(payload.apiKey || '').trim()
+      ? [String(payload.apiKey).trim()]
+      : existing
+        ? readAccountKeyList(existing.id)
+        : [];
+    const keyList = keys.length > 0 ? keys : [''];
+    const timeoutMs = Number(payload.timeoutSec ?? existing?.timeoutSec) >= 5 ? Math.min(120, Number(payload.timeoutSec ?? existing?.timeoutSec)) * 1000 : 30_000;
+
+    let lastOut = null;
+    for (let i = 0; i < keyList.length; i++) {
+      const res = await testEndpointChat({
+        baseUrl,
+        apiMode,
+        kind,
+        apiKey: keyList[i],
+        headers: customHeaders,
+        extraBody,
+        model,
+        maxTokens: Number(payload.maxTokens) || 48,
+        timeoutMs,
+      });
+      lastOut = { ...res, keyUsedIndex: i + 1 };
+      if (res.ok || (res.httpStatus !== 401 && res.httpStatus !== 429)) break;
+    }
+    return lastOut;
+  };
+
+  const duplicateProvider = (id, customLabel = '') => {
+    const cleanId = slugifyAccountId(id);
+    const src = (data.accounts || []).find((a) => a.id === cleanId);
+    if (!src) return { ok: false, error: `Provider "${id}" tidak ditemukan.`, ai: get() };
+    const baseLabel = String(customLabel || '').trim() || `${src.label} (Copy)`;
+    let newId = slugifyAccountId(baseLabel);
+    const existingIds = new Set((data.accounts || []).map((a) => a.id));
+    let n = 2;
+    while (existingIds.has(newId)) {
+      newId = slugifyAccountId(`${baseLabel}-${n++}`);
+    }
+    const primarySec = src.hasSecret ? readAccountSecret(src.id) : '';
+    let secretMeta = { hasSecret: false, secretMask: '' };
+    if (primarySec) secretMeta = writeAccountSecret(newId, primarySec);
+    const clonedKeyPool = [];
+    for (const kp of src.keyPool || []) {
+      const pSec = readPoolKeySecret(src.id, kp.id);
+      if (pSec) {
+        const mask = writePoolKeySecret(newId, kp.id, pSec);
+        clonedKeyPool.push({ ...kp, mask });
+      }
+    }
+    const cloned = normalizeAccountRecord({
+      ...src,
+      id: newId,
+      label: baseLabel.slice(0, 60),
+      ...secretMeta,
+      keyPool: clonedKeyPool,
+      inFallbackChain: false,
+      fallbackOrder: 999,
+      lastHealth: null,
+      status: 'ready',
+      cooldownUntil: null,
+      lastError: null,
+    });
+    const nextAi = save({ ...data, accounts: [...(data.accounts || []), cloned] });
+    db?.logSecurityEvent?.('ai-accounts', 'duplicate_provider', `${src.id} -> ${cloned.id}`);
+    return { ok: true, accountRecord: cloned, ai: nextAi };
+  };
+
+  const getFallbackChain = () =>
+    (data.accounts || [])
+      .filter((a) => a.inFallbackChain && isNonOAuthAccountKind(a.kind))
+      .sort((a, b) => a.fallbackOrder - b.fallbackOrder || b.priority - a.priority)
+      .map((a, idx) => ({ id: a.id, label: a.label, kind: a.kind, model: a.preferredModel || a.cachedModels?.[0] || '', order: idx + 1 }));
+
+  const updateFallbackChain = ({ action = '', id = '', ids = [] } = {}) => {
+    const list = [...(data.accounts || [])];
+    const currentChain = list
+      .filter((a) => a.inFallbackChain && isNonOAuthAccountKind(a.kind))
+      .sort((a, b) => a.fallbackOrder - b.fallbackOrder)
+      .map((a) => a.id);
+
+    let nextOrderIds = [...currentChain];
+    const cleanId = id ? slugifyAccountId(id) : '';
+    if (action === 'add' && cleanId) {
+      if (!list.some((a) => a.id === cleanId)) return { ok: false, error: `Provider "${id}" tidak ditemukan.`, ai: get() };
+      if (!nextOrderIds.includes(cleanId)) nextOrderIds.push(cleanId);
+    } else if (action === 'remove' && cleanId) {
+      nextOrderIds = nextOrderIds.filter((x) => x !== cleanId);
+    } else if (action === 'reorder' && Array.isArray(ids)) {
+      const validIds = new Set(list.filter((a) => isNonOAuthAccountKind(a.kind)).map((a) => a.id));
+      nextOrderIds = [...new Set(ids.map((x) => slugifyAccountId(x)).filter((x) => validIds.has(x)))];
+    } else {
+      return { ok: false, error: 'Aksi fallback tidak valid (add / remove / reorder).', ai: get() };
+    }
+
+    const orderMap = new Map(nextOrderIds.map((x, idx) => [x, idx + 1]));
+    const updated = list.map((a) =>
+      orderMap.has(a.id)
+        ? { ...a, inFallbackChain: true, fallbackOrder: orderMap.get(a.id) }
+        : { ...a, inFallbackChain: false, fallbackOrder: 999 },
+    );
+    const nextAi = save({ ...data, accounts: updated });
+    db?.logSecurityEvent?.('ai-accounts', 'fallback_chain', nextOrderIds.join(' -> ') || '(kosong)');
+    return { ok: true, chain: getFallbackChain(), ai: nextAi };
+  };
+
+  const getProviderKeyPool = (id) => {
+    const cleanId = slugifyAccountId(id);
+    const acc = (data.accounts || []).find((a) => a.id === cleanId);
+    if (!acc) return { ok: false, error: `Provider "${id}" tidak ditemukan.` };
+    return {
+      ok: true,
+      id: acc.id,
+      primary: { configured: Boolean(acc.hasSecret), mask: acc.secretMask || '' },
+      pool: acc.keyPool || [],
+      totalKeys: (acc.hasSecret ? 1 : 0) + (acc.keyPool?.length || 0),
+    };
+  };
+
+  const addProviderPoolKey = (id, { label = '', apiKey = '' } = {}) => {
+    const cleanId = slugifyAccountId(id);
+    const acc = (data.accounts || []).find((a) => a.id === cleanId);
+    if (!acc) return { ok: false, error: `Provider "${id}" tidak ditemukan.`, ai: get() };
+    const cleanSecret = String(apiKey || '').trim();
+    if (!cleanSecret) return { ok: false, error: 'API Key cadangan wajib diisi.', ai: get() };
+    const curPool = Array.isArray(acc.keyPool) ? [...acc.keyPool] : [];
+    if (curPool.length >= 20) return { ok: false, error: 'Maksimal 20 cadangan key dalam 1 pool.', ai: get() };
+    const keyId = `kp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const mask = writePoolKeySecret(cleanId, keyId, cleanSecret);
+    const entry = {
+      id: keyId,
+      label: String(label || '').trim().slice(0, 48) || `Key Cadangan #${curPool.length + 1}`,
+      mask,
+      addedAt: new Date().toISOString(),
+    };
+    const updated = (data.accounts || []).map((a) => (a.id === cleanId ? { ...a, keyPool: [...curPool, entry] } : a));
+    const nextAi = save({ ...data, accounts: updated });
+    db?.logSecurityEvent?.('ai-accounts', 'add_pool_key', `${cleanId}/${keyId}`);
+    return { ok: true, entry, pool: [...curPool, entry], ai: nextAi };
+  };
+
+  const removeProviderPoolKey = (id, keyId) => {
+    const cleanId = slugifyAccountId(id);
+    const acc = (data.accounts || []).find((a) => a.id === cleanId);
+    if (!acc) return { ok: false, error: `Provider "${id}" tidak ditemukan.`, ai: get() };
+    const cleanKeyId = slugifyAccountId(keyId);
+    const nextPool = (acc.keyPool || []).filter((k) => k.id !== cleanKeyId);
+    if (nextPool.length === (acc.keyPool || []).length) {
+      return { ok: false, error: 'Key cadangan tidak ditemukan di pool.', ai: get() };
+    }
+    removePoolKeySecret(cleanId, cleanKeyId);
+    const updated = (data.accounts || []).map((a) => (a.id === cleanId ? { ...a, keyPool: nextPool } : a));
+    const nextAi = save({ ...data, accounts: updated });
+    db?.logSecurityEvent?.('ai-accounts', 'remove_pool_key', `${cleanId}/${cleanKeyId}`);
+    return { ok: true, pool: nextPool, ai: nextAi };
+  };
+
+  const updateProviderModels = (id, { models, preferredModel, modelMeta } = {}) => {
+    const cleanId = slugifyAccountId(id);
+    const acc = (data.accounts || []).find((a) => a.id === cleanId);
+    if (!acc) return { ok: false, error: `Provider "${id}" tidak ditemukan.`, ai: get() };
+    const nextModels = Array.isArray(models)
+      ? [...new Set(models.map((m) => String(m || '').trim()).filter(Boolean))].slice(0, 250)
+      : acc.cachedModels || [];
+    const nextPref = typeof preferredModel === 'string' ? preferredModel.trim() : acc.preferredModel;
+    const nextMeta = modelMeta && typeof modelMeta === 'object' ? { ...(acc.modelMeta || {}), ...modelMeta } : acc.modelMeta || {};
+    const updated = (data.accounts || []).map((a) =>
+      a.id === cleanId ? normalizeAccountRecord({ ...a, cachedModels: nextModels, preferredModel: nextPref, modelMeta: nextMeta }) : a,
+    );
+    const nextAi = save({ ...data, accounts: updated });
+    return { ok: true, models: nextModels, ai: nextAi };
+  };
+
+  const exportProvidersSafe = () => {
+    const endpoints = (data.accounts || [])
+      .filter((a) => isNonOAuthAccountKind(a.kind))
+      .map((a) => ({
+        id: a.id,
+        label: a.label,
+        kind: a.kind,
+        baseUrl: a.baseUrl || '',
+        customBin: a.customBin || '',
+        presetKey: a.presetKey || '',
+        apiMode: a.apiMode || '',
+        preferredModel: a.preferredModel || '',
+        cachedModels: a.cachedModels || [],
+        modelMeta: a.modelMeta || {},
+        headers: a.headers || {},
+        extraBody: a.extraBody || {},
+        timeoutSec: a.timeoutSec ?? null,
+        priority: a.priority,
+        inFallbackChain: Boolean(a.inFallbackChain),
+        fallbackOrder: a.fallbackOrder ?? 999,
+      }));
+    return {
+      ok: true,
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      note: 'API Key sengaja dikecualikan demi keamanan (enkripsi lokal AES-256-GCM).',
+      endpoints,
+    };
+  };
+
+  const importProvidersSafe = (rawList = []) => {
+    const items = Array.isArray(rawList) ? rawList : Array.isArray(rawList?.endpoints) ? rawList.endpoints : [];
+    if (items.length === 0) return { ok: false, error: 'Daftar endpoints JSON kosong atau format tidak dikenali.', ai: get() };
+    let importedCount = 0;
+    let updatedCount = 0;
+    const errors = [];
+    for (const item of items.slice(0, 50)) {
+      if (!item || typeof item !== 'object') continue;
+      const mapped = {
+        id: item.id || item.name || item.label,
+        label: item.label || item.name || item.id,
+        kind: item.kind || (String(item.apiMode || item.api_mode || '').includes('anthropic') ? 'anthropic_api' : 'openai_compat'),
+        baseUrl: item.baseUrl || item.base_url || '',
+        customBin: item.customBin || '',
+        presetKey: item.presetKey || '',
+        apiMode: item.apiMode || item.api_mode || '',
+        preferredModel: item.preferredModel || item.model || (Array.isArray(item.models) ? item.models[0] : '') || '',
+        cachedModels: Array.isArray(item.cachedModels) ? item.cachedModels : Array.isArray(item.models) ? item.models : [],
+        modelMeta: item.modelMeta || {},
+        headers: item.headers || {},
+        extraBody: item.extraBody || item.extra_body || {},
+        timeoutSec: item.timeoutSec ?? item.timeout ?? null,
+        priority: item.priority,
+        inFallbackChain: Boolean(item.inFallbackChain),
+        fallbackOrder: item.fallbackOrder,
+        ...(typeof item.apiKey === 'string' && item.apiKey.trim() ? { apiKey: item.apiKey.trim() } : {}),
+      };
+      const existed = (data.accounts || []).some((a) => a.id === slugifyAccountId(mapped.id || mapped.label));
+      const res = upsertAccount(mapped);
+      if (res.ok) {
+        if (existed) updatedCount++;
+        else importedCount++;
+      } else {
+        errors.push(`${mapped.label || 'endpoint'}: ${res.error}`);
+      }
+    }
+    return {
+      ok: importedCount + updatedCount > 0,
+      importedCount,
+      updatedCount,
+      errors,
+      message: `Import selesai: ${importedCount} baru, ${updatedCount} diperbarui${errors.length ? ` (${errors.length} dilewati)` : ''}.`,
+      ai: get(),
+    };
+  };
+
+  const testAccountConnection = async (payload = {}) => {
+    return probeProvider(payload);
   };
 
   const activateAccount = async (id, optsActivate = {}) => {
@@ -940,10 +1539,11 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     save({ ...data, accounts: nextAccounts });
   };
 
-  const selectExecutionCandidate = ({ requestedModel = '', profile = 'full', failedAttempts = [], cachedAccountOverride = null, cachedQuotaOverride = null } = {}) => {
+  const selectExecutionCandidate = ({ requestedModel = '', profile = 'full', failedAttempts = [], floor = null, role = null, cachedAccountOverride = null, cachedQuotaOverride = null } = {}) => {
     const curAi = get();
     const pool = cachedModels.length > 0 ? cachedModels : DEFAULT_AGY_MODELS;
     const effModel = requestedModel || resolveModelForProfile(profile);
+    const floorOverride = resolveRoleOverride(floor, role);
     return selectBestExecutionCandidate({
       accounts: curAi.accounts || [],
       activeAccountId: curAi.activeAccountId,
@@ -955,6 +1555,8 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
       profile,
       failedAttempts,
       readSecret: readAccountSecret,
+      readKeyList: readAccountKeyList,
+      floorOverride,
     });
   };
 
@@ -973,6 +1575,25 @@ export function createAiSettingsStore(rootDir, optsOrFile) {
     upsertAccount,
     deleteAccount,
     activateAccount,
+    setFloorOverride,
+    setFloorRoleOverrides,
+    resolveRoleOverride,
+    hasDistinctRoleOverrides,
+    testAccountConnection,
+    probeProvider,
+    refreshProviderModels,
+    testProviderChat,
+    duplicateProvider,
+    getFallbackChain,
+    updateFallbackChain,
+    getProviderKeyPool,
+    addProviderPoolKey,
+    removeProviderPoolKey,
+    updateProviderModels,
+    exportProvidersSafe,
+    importProvidersSafe,
+    parseImportText: (text, optsParse) => parsePastedImport(text, optsParse),
+    readAccountKeyList,
     updateAutoSwap,
     selectExecutionCandidate,
     markExecutionLimit,

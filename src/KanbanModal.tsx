@@ -644,7 +644,9 @@ export default function KanbanModal({
                             <div className="ko-kanban-card-ids">
                               <b>{tk.id}</b>
                               <span className={`ko-task-kind ${tk.kind}`}>{KIND_LABEL[tk.kind]}</span>
-                              <small>{tk.externalId ? 'Amora' : 'Manual'}</small>
+                              <small className={tk.source === 'rustrak' ? 'ko-rustrak-k-badge' : undefined}>
+                                {tk.source === 'rustrak' ? 'Rustrak' : tk.externalId ? 'Amora' : 'Manual'}
+                              </small>
                             </div>
                             <div className="ko-kanban-card-badges">
                               {isRunning && (
@@ -683,7 +685,7 @@ export default function KanbanModal({
                                         </button>
                                       );
                                     })}
-                                    {!tk.externalId && onDeleteTicket && (
+                                    {(!tk.externalId || tk.source === 'rustrak') && onDeleteTicket && (
                                       <button
                                         type="button"
                                         className="danger"
@@ -709,6 +711,11 @@ export default function KanbanModal({
                             <span>
                               Lt.{app.floor} · {app.nama}
                             </span>
+                            {tk.source === 'rustrak' && (
+                              <span className="ko-kanban-reporter-pill">
+                                {`Pelapor: ${tk.observability?.triagedBy || 'Anomali'}`}
+                              </span>
+                            )}
                             <span>{tk.pdam}</span>
                             {tk.categories?.slice(0, 3).map((cat) => (
                               <span key={cat} className="cat">
@@ -774,6 +781,18 @@ export default function KanbanModal({
                                   <AppIcon name="message" size={12} />
                                   <span>{(tk.amoraComments?.length ?? 0) > 0 ? tk.amoraComments!.length : 'Komen'}</span>
                                 </button>
+                              )}
+                              {tk.observability?.replayUrl && (
+                                <a
+                                  href={tk.observability.replayUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="ko-kanban-btn-replay ko-ico-label compact"
+                                  title="Tonton rekaman layar rrweb-hub"
+                                >
+                                  <AppIcon name="play" size={11} />
+                                  <span>Replay</span>
+                                </a>
                               )}
                               <button
                                 type="button"

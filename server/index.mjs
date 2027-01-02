@@ -26,11 +26,24 @@ import {
 } from './attachments.mjs';
 import { processAgentChat } from './chat.mjs';
 import { createAiSettingsStore } from './ai-settings.mjs';
+import { createProviderMonitor } from './providers.mjs';
 import { createTicketExecutor } from './executor.mjs';
 import { createSkillsStore } from './skills.mjs';
 import { createWorkflowStore } from './store.mjs';
 import { createAppDatabase } from './storage.mjs';
 import { createAmoraTaskNotifier } from './notifications.mjs';
+import {
+  getRustrakStatus,
+  ingestRustrakWebhookEvent,
+  resolveRustrakFloorConfig,
+  resolveRustrakIssue,
+  resolveRustrakWebhookSecret,
+  saveRustrakConfig,
+  summarizeRrwebReplay,
+  syncAllRustrakIssues,
+  syncRustrakIssuesForFloor,
+  testRustrakConnection,
+} from './rustrak.mjs';
 import {
   getEmailStatus,
   resolveEmailConfig,
@@ -40,6 +53,16 @@ import {
   sendTestEmail,
   verifySmtpConnection,
 } from './mailer.mjs';
+import {
+  createTelegramBotManager,
+  getTelegramStatus,
+  notifyTelegramAnomalyAudit,
+  notifyTelegramNewTasks,
+  notifyTelegramPmClarify,
+  notifyTelegramTaskDone,
+  saveTelegramConfig,
+  sendTelegramTest,
+} from './telegram.mjs';
 import {
   SECURITY_HEADERS,
   SESSION_COOKIE_NAME,
@@ -99,12 +122,52 @@ const internalApiToken = crypto.randomBytes(24).toString('hex');
 const defaultDb = createAppDatabase(rootDir);
 const defaultStore = createWorkflowStore(rootDir, { db: defaultDb });
 const defaultAiStore = createAiSettingsStore(rootDir, { db: defaultDb });
+const defaultProviderMonitor = createProviderMonitor(defaultAiStore, { db: defaultDb });
 const defaultSkillsStore = createSkillsStore(rootDir);
+let onTelegramClarifyMessageHook = () => {};
 const defaultExecutor = createTicketExecutor(rootDir, defaultAiStore, {
   skillsStore: defaultSkillsStore,
   internalToken: internalApiToken,
   db: defaultDb,
+  onTelegramClarifyMessage: (chatId, msgId, tid) => onTelegramClarifyMessageHook(chatId, msgId, tid),
 });
+const defaultTelegramManager = createTelegramBotManager({
+  env: process.env,
+  db: defaultDb,
+  store: defaultStore,
+  aiStore: defaultAiStore,
+  executor: defaultExecutor,
+  getBaseUrl: () => `http://127.0.0.1:${PORT}`,
+  runAuditFn: (appKey) => executeAudit(defaultStore, appKey),
+  runRustrakSyncFn: (fl) =>
+    syncRustrakIssuesForFloor(defaultStore, fl, process.env, {
+      db: defaultDb,
+      amoraNotifier: defaultAmoraNotifier,
+      origin: 'telegram_cmd',
+    }),
+  resolveRustrakFn: async (tk) => {
+    const flNum = floorOfApp(tk.appKey);
+    const cfg = resolveRustrakFloorConfig(flNum, process.env, { db: defaultDb });
+    const list =
+      Array.isArray(tk?.observability?.correlatedIssues) && tk.observability.correlatedIssues.length > 0
+        ? tk.observability.correlatedIssues
+        : tk?.observability?.projectId && tk?.observability?.issueId
+          ? [{ projectId: Number(tk.observability.projectId), issueId: String(tk.observability.issueId) }]
+          : [];
+    if (list.length === 0) return { ok: false, error: 'Issue Rustrak tidak tersedia pada tiket.' };
+    let okCount = 0;
+    let lastErr = '';
+    for (const pair of list) {
+      const r = await resolveRustrakIssue(cfg, pair.projectId, pair.issueId);
+      if (r.ok) okCount++;
+      else lastErr = r.error || 'gagal';
+    }
+    if (okCount > 0) defaultStore.markRustrakResolved(tk.id);
+    return { ok: okCount > 0 && !lastErr, error: lastErr || undefined };
+  },
+});
+onTelegramClarifyMessageHook = (chatId, msgId, tid) =>
+  defaultTelegramManager.rememberClarifyMessage(chatId, msgId, tid);
 defaultAiStore
   .getAccountStatus?.(false)
   .then((acct) => {
@@ -318,8 +381,11 @@ export function createApiHandler(opts = {}) {
   const distDir = opts.distDir ?? path.join(rootDir, 'dist');
   const store = opts.stateFile ? createWorkflowStore(rootDir, { stateFile: opts.stateFile, db }) : db && db !== defaultDb ? createWorkflowStore(rootDir, { db }) : defaultStore;
   const aiStore = opts.aiStore ?? (db && db !== defaultDb ? createAiSettingsStore(rootDir, { db }) : defaultAiStore);
+  const providerMonitor =
+    opts.providerMonitor ?? (aiStore === defaultAiStore ? defaultProviderMonitor : createProviderMonitor(aiStore, { db }));
   const skillsStore = opts.skillsStore ?? defaultSkillsStore;
   const executor = opts.executor ?? defaultExecutor;
+  const telegramManager = opts.telegramManager ?? (db === defaultDb ? defaultTelegramManager : null);
   const coordinator = opts.coordinator ?? createDeskCoordinator();
   const amoraNotifier =
     opts.amoraNotifier ?? (opts.stateFile || opts.dbPath || opts.db ? createAmoraTaskNotifier() : defaultAmoraNotifier);
@@ -355,6 +421,46 @@ export function createApiHandler(opts = {}) {
           floorLocked: true,
           floor: denied.floor,
           error: `Akses Lantai ${denied.floor} terkunci. Masukkan Key Lantai ${denied.floor} terlebih dahulu.`,
+          floorAccess: toPublicFloorAccess(fa),
+        });
+        return { ok: false, floorAccess: fa };
+      }
+      return { ok: true, floorAccess: fa };
+    };
+    const checkProviderAccess = (r, rs, authObj, accountId = '') => {
+      const fa = resolveFloorAccess(r, authObj);
+      if (!fa.anyRequired) return { ok: true, floorAccess: fa };
+      const cleanId = String(accountId || '').trim().toLowerCase();
+      const aiSnap = aiStore.get?.() || {};
+      const boundFloors = [];
+      if (cleanId) {
+        for (const fl of ['1', '2']) {
+          const usedByFloor = aiSnap.floorOverrides?.[fl]?.accountId === cleanId;
+          const usedByRole = Object.values(aiSnap.roleOverrides?.[fl] || {}).some((ro) => ro?.accountId === cleanId);
+          if (usedByFloor || usedByRole) boundFloors.push(fl);
+        }
+      }
+      for (const fl of boundFloors) {
+        const flInfo = fa.floors[fl];
+        if (flInfo?.required && !flInfo.unlocked) {
+          db?.logSecurityEvent?.('floor', 'provider_access_denied', `Lt.${fl} ${r.method} ${p} (${cleanId})`);
+          json(rs, 403, {
+            ok: false,
+            floorLocked: true,
+            floor: Number(fl),
+            error: `Provider ini dipakai oleh Lantai ${fl}. Buka Key Lantai ${fl} terlebih dahulu untuk mengubahnya.`,
+            floorAccess: toPublicFloorAccess(fa),
+          });
+          return { ok: false, floorAccess: fa };
+        }
+      }
+      const anyUnlocked = Object.values(fa.floors).some((f) => f.unlocked);
+      if (!anyUnlocked) {
+        db?.logSecurityEvent?.('floor', 'provider_access_denied', `all_locked ${r.method} ${p}`);
+        json(rs, 403, {
+          ok: false,
+          floorLocked: true,
+          error: 'Semua lantai masih terkunci. Buka minimal satu Key Lantai terlebih dahulu untuk mengelola provider AI.',
           floorAccess: toPublicFloorAccess(fa),
         });
         return { ok: false, floorAccess: fa };
@@ -620,6 +726,8 @@ export function createApiHandler(opts = {}) {
           mcp: getMcpConfigStatus(process.env),
           git: getGitCredentialsStatus(process.env, { db }),
           email: getEmailStatus(process.env, { db }),
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+          rustrak: getRustrakStatus(process.env, { db }),
           skills: skillsStore.getSummary(),
           knowledgeCount: readKnowledgeDocs(rootDir).length,
           auditDailyTime: process.env.AUDIT_DAILY_TIME || '09:00',
@@ -659,6 +767,8 @@ export function createApiHandler(opts = {}) {
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
             email: getEmailStatus(process.env, { db }),
+            telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+            rustrak: getRustrakStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
           execution: execStatus,
@@ -704,18 +814,21 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/ai/accounts') {
         const body = await readBody(req);
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         const out = aiStore.upsertAccount?.(body) ?? { ok: false, error: 'Pool akun belum didukung.', ai: aiStore.get() };
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'DELETE' && p === '/api/ai/accounts') {
         const id = url.searchParams.get('id') || '';
+        if (!checkProviderAccess(req, res, auth, id).ok) return;
         const out = aiStore.deleteAccount?.(id) ?? { ok: false, error: 'Pool akun belum didukung.', ai: aiStore.get() };
         return json(res, out.ok ? 200 : 400, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/accounts/activate') {
         const body = await readBody(req);
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
         executor.stopExecution?.();
         const out = await (aiStore.activateAccount?.(body.id, { mode: body.mode }) ?? {
           ok: false,
@@ -726,10 +839,143 @@ export function createApiHandler(opts = {}) {
         return json(res, out.ok ? 200 : 400, { ...out, models });
       }
 
+      if (req.method === 'POST' && p === '/api/ai/accounts/test') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out = await (aiStore.testAccountConnection?.(body) ?? Promise.resolve({ ok: false, error: 'Tes provider belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/floor-override') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const out = aiStore.setFloorOverride?.(floorNum, { accountId: body.accountId || '', model: body.model || '' }) ?? { ok: false, error: 'Override lantai belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/floor-role-overrides') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const out = aiStore.setFloorRoleOverrides?.(floorNum, body.roles || {}, { reset: Boolean(body.reset) }) ?? {
+          ok: false,
+          error: 'Override engine per role belum didukung.',
+        };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
       if (req.method === 'POST' && p === '/api/ai/accounts/auto-swap') {
         const body = await readBody(req);
+        if (!checkProviderAccess(req, res, auth).ok) return;
         const ai = aiStore.updateAutoSwap?.(body) ?? aiStore.get();
         return json(res, 200, { ok: true, autoSwap: ai.autoSwap, ai });
+      }
+
+      // ─── Hermes-Parity Providers Manager API (`/api/ai/providers/*`) ────────
+      if (req.method === 'POST' && p === '/api/ai/providers/probe') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        if (body.all) {
+          const out = await providerMonitor.runCheck(true);
+          return json(res, 200, out);
+        }
+        const out = await (aiStore.probeProvider?.(body) ?? Promise.resolve({ ok: false, error: 'Probe provider belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/refresh-models') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out = await (aiStore.refreshProviderModels?.(body.id) ?? Promise.resolve({ ok: false, error: 'Refresh model belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/test-chat') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out = await (aiStore.testProviderChat?.(body) ?? Promise.resolve({ ok: false, error: 'Test Chat belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/parse-import') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth).ok) return;
+        const out = await (aiStore.parseImportText?.(body.text || '', { probe: body.probe !== false }) ?? Promise.resolve({ ok: false, message: 'Parse import belum didukung.' }));
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/duplicate') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out = aiStore.duplicateProvider?.(body.id, body.label) ?? { ok: false, error: 'Duplikasi provider belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/fallback') {
+        return json(res, 200, { ok: true, chain: aiStore.getFallbackChain?.() || [], ai: aiStore.get() });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/fallback') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out = aiStore.updateFallbackChain?.(body) ?? { ok: false, error: 'Fallback chain belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/pool') {
+        const id = url.searchParams.get('id') || '';
+        const out = aiStore.getProviderKeyPool?.(id) ?? { ok: false, error: 'Key pool belum didukung.' };
+        return json(res, out.ok ? 200 : 404, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/pool') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out =
+          body.action === 'remove'
+            ? (aiStore.removeProviderPoolKey?.(body.id, body.keyId) ?? { ok: false, error: 'Key pool belum didukung.' })
+            : (aiStore.addProviderPoolKey?.(body.id, { label: body.label, apiKey: body.apiKey }) ?? { ok: false, error: 'Key pool belum didukung.' });
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/models') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth, body.id || '').ok) return;
+        const out = aiStore.updateProviderModels?.(body.id, {
+          models: body.models,
+          preferredModel: body.preferredModel,
+          modelMeta: body.modelMeta,
+        }) ?? { ok: false, error: 'Update model list belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/export') {
+        const out = aiStore.exportProvidersSafe?.() ?? { ok: true, version: 1, endpoints: [] };
+        return json(res, 200, out);
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/import') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth).ok) return;
+        const out = aiStore.importProvidersSafe?.(body.endpoints ?? body) ?? { ok: false, error: 'Import provider belum didukung.' };
+        return json(res, out.ok ? 200 : 400, out);
+      }
+
+      if (req.method === 'GET' && p === '/api/ai/providers/monitor') {
+        return json(res, 200, { ok: true, monitor: providerMonitor.getConfig() });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/monitor') {
+        const body = await readBody(req).catch(() => ({}));
+        if (!checkProviderAccess(req, res, auth).ok) return;
+        return json(res, 200, { ok: true, monitor: providerMonitor.saveConfig(body) });
+      }
+
+      if (req.method === 'POST' && p === '/api/ai/providers/monitor/test') {
+        if (!checkProviderAccess(req, res, auth).ok) return;
+        const out = await providerMonitor.runCheck(true);
+        return json(res, 200, out);
       }
 
       if (req.method === 'POST' && p === '/api/ai/account/login') {
@@ -971,6 +1217,7 @@ export function createApiHandler(opts = {}) {
               transportFactory: opts.emailTransportFactory,
             }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
           }
+          notifyTelegramTaskDone({ env: process.env, db, ticket: movedTk }).catch(() => undefined);
         }
         return json(res, 200, {
           ok: true,
@@ -1071,7 +1318,7 @@ export function createApiHandler(opts = {}) {
         }
         executor.notifyStageProgress?.(tk, 'advance');
         const managedByExecutorDone = Boolean(tk?.stage === 'done' && executor.getStatus?.()?.runningTicketId === tk.id);
-        if (tk?.externalId && !managedByExecutorDone) {
+        if (tk?.externalId && tk.source !== 'rustrak' && !managedByExecutorDone) {
           syncTicketProgressToAmora(process.env, tk, { db, rootDir, appKey: tk.appKey }).catch(() => undefined);
         }
         let emailNotify = null;
@@ -1087,6 +1334,15 @@ export function createApiHandler(opts = {}) {
               transportFactory: opts.emailTransportFactory,
             }).catch((e) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
           }
+          notifyTelegramTaskDone({ env: process.env, db, ticket: tk }).catch(() => undefined);
+        }
+        if (tk?.stage === 'pm_clarify' && prevStage !== 'pm_clarify' && !managedByExecutorDone) {
+          notifyTelegramPmClarify({
+            env: process.env,
+            db,
+            ticket: tk,
+            onMessageSent: (cid, mid, tid) => telegramManager?.rememberClarifyMessage?.(cid, mid, tid),
+          }).catch(() => undefined);
         }
         let qaResult = null;
         if (body.autoQa && tk) {
@@ -1134,18 +1390,21 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/execute') {
         const body = await readBody(req);
+        let curState = store.get();
+        const targetId = String(body.ticketId || curState.activeTicketId || '');
+        let ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
+        const targetFloorKey = ticket ? String(floorOfApp(ticket.appKey)) : '1';
         const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
-        if (!acct?.signedIn || aiStore.get().loginSession?.active) {
+        const aiSnap = aiStore.get();
+        const floorReady = Boolean(aiSnap?.floorReadiness?.[targetFloorKey]?.ready);
+        if (!floorReady && (!acct?.signedIn || aiSnap?.loginSession?.active)) {
           return json(res, 400, {
             ok: false,
-            error: 'Akun Antigravity belum login atau sedang ganti akun. Login terlebih dahulu di Setting AI.',
+            error: 'Engine AI belum siap (login Antigravity atau pilih profil Claude / OpenAI-Compatible di Setting AI).',
             execution: executor.getStatus(),
             state: store.get(),
           });
         }
-        let curState = store.get();
-        const targetId = String(body.ticketId || curState.activeTicketId || '');
-        let ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
         if (ticket) {
           const fc = checkFloorAccess(req, res, auth, floorOfApp(ticket.appKey));
           if (!fc.ok) return;
@@ -1360,12 +1619,15 @@ export function createApiHandler(opts = {}) {
       if (req.method === 'POST' && p === '/api/anomalies/audit') {
         const body = await readBody(req);
         const appKey = body.appKey === 'akuntansi' ? 'akuntansi' : 'inventori';
+        const auditFloorKey = String(floorOfApp(appKey));
         if (!checkFloorAccess(req, res, auth, floorOfApp(appKey)).ok) return;
         const acct = await (aiStore.getAccountStatus?.(false) ?? Promise.resolve({ signedIn: true }));
-        if (!acct?.signedIn || aiStore.get().loginSession?.active) {
+        const aiSnap = aiStore.get();
+        const floorReady = Boolean(aiSnap?.floorReadiness?.[auditFloorKey]?.ready);
+        if (!floorReady && (!acct?.signedIn || aiSnap.loginSession?.active)) {
           return json(res, 400, {
             ok: false,
-            error: 'Akun Antigravity belum login atau sedang ganti akun. Cek anomali dinonaktifkan sementara.',
+            error: 'Engine AI lantai ini belum siap. Login Antigravity atau pilih provider di Setting → Providers.',
             state: store.get(),
           });
         }
@@ -1398,6 +1660,7 @@ export function createApiHandler(opts = {}) {
           nextWebhookState?.tickets?.[0] ??
           norm;
         amoraNotifier.recordNewTasks([createdWebhookTk], 'webhook');
+        notifyTelegramNewTasks({ env: process.env, db, tickets: [createdWebhookTk], origin: 'amora_webhook' }).catch(() => undefined);
         return json(res, 201, { ok: true, state: nextWebhookState });
       }
 
@@ -1585,10 +1848,77 @@ export function createApiHandler(opts = {}) {
           timeLabel: clock.hm,
           transportFactory: opts.emailTransportFactory,
         });
+        notifyTelegramAnomalyAudit({
+          env: process.env,
+          db,
+          floorReports,
+          dateLabel: clock.indoDate,
+          timeLabel: clock.hm,
+        }).catch(() => undefined);
         return json(res, sendOut.ok || sendOut.partialOk ? 200 : 400, {
           ...sendOut,
           state: store.get(),
           email: getEmailStatus(process.env, { db }),
+        });
+      }
+
+      // ─── Notifikasi & Bot Telegram 2-Arah (`/api/telegram/*`) ───────────────
+      if (req.method === 'GET' && p === '/api/telegram/status') {
+        reloadMcpEnv(rootDir);
+        return json(res, 200, {
+          ok: true,
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/telegram/config') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const touchesF1 = ['botToken1', 'clearToken1', 'chatFloor1'].some((k) => k in body);
+        const touchesF2 = ['botToken2', 'clearToken2', 'chatFloor2'].some((k) => k in body);
+        const touchesGlobal = ['botTokenGlobal', 'clearTokenGlobal', 'chatGlobal', 'enabled', 'interactiveEnabled', 'events'].some(
+          (k) => k in body,
+        );
+        if (touchesF1 && !checkFloorAccess(req, res, auth, 1).ok) return;
+        if (touchesF2 && !checkFloorAccess(req, res, auth, 2).ok) return;
+        if ((touchesGlobal || (!touchesF1 && !touchesF2)) && !touchesF1 && !touchesF2) {
+          if (!checkProviderAccess(req, res, auth).ok) return;
+        }
+        if (!db) {
+          return json(res, 500, { ok: false, error: 'Penyimpanan terenkripsi tidak tersedia pada mode ini.' });
+        }
+        const out = await saveTelegramConfig(db, body, process.env, {
+          verify: body.verify !== false,
+          ...(opts.telegramFetchFn ? { fetchFn: opts.telegramFetchFn } : {}),
+        });
+        telegramManager?.syncPollers?.();
+        return json(res, 200, {
+          ...out,
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+        });
+      }
+
+      if (req.method === 'POST' && p === '/api/telegram/test') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const scope = body.scope === 'floor1' || body.scope === 'floor2' ? body.scope : 'global';
+        if (scope === 'floor1') {
+          if (!checkFloorAccess(req, res, auth, 1).ok) return;
+        } else if (scope === 'floor2') {
+          if (!checkFloorAccess(req, res, auth, 2).ok) return;
+        } else {
+          if (!checkProviderAccess(req, res, auth).ok) return;
+        }
+        const out = await sendTelegramTest({
+          env: process.env,
+          db,
+          scope,
+          ...(opts.telegramFetchFn ? { fetchFn: opts.telegramFetchFn } : {}),
+        });
+        telegramManager?.syncPollers?.();
+        return json(res, out.ok ? 200 : 400, {
+          ...out,
+          telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
         });
       }
 
@@ -1668,11 +1998,120 @@ export function createApiHandler(opts = {}) {
         return json(res, 200, { ...result, state: store.get() });
       }
 
+      if (req.method === 'POST' && p === '/api/rustrak/webhook') {
+        const expected = resolveRustrakWebhookSecret(process.env, { db });
+        const provided = String(req.headers['x-webhook-secret'] || url.searchParams.get('secret') || '').trim();
+        if (expected) {
+          const a = Buffer.from(provided);
+          const b = Buffer.from(expected);
+          if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            return json(res, 401, { ok: false, error: 'Webhook secret Rustrak tidak sesuai.' });
+          }
+        }
+        const body = await readBody(req).catch(() => ({}));
+        const out = await ingestRustrakWebhookEvent(store, body, url.searchParams, process.env, { db, amoraNotifier });
+        if (out?.action === 'created' && out.ticket) {
+          notifyTelegramNewTasks({ env: process.env, db, tickets: [out.ticket], origin: 'rustrak_webhook' }).catch(() => undefined);
+        }
+        return json(res, out?.action === 'created' ? 201 : 200, { ...out, state: store.get() });
+      }
+
+      if (req.method === 'GET' && p === '/api/rustrak/status') {
+        reloadMcpEnv(rootDir);
+        return json(res, 200, { ok: true, rustrak: getRustrakStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/config') {
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : 1;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        if (!db) return json(res, 500, { ok: false, error: 'Penyimpanan database tidak tersedia.' });
+        const rustrak = saveRustrakConfig(db, { ...body, floor: floorNum }, process.env);
+        const connection = await testRustrakConnection(process.env, { db }, floorNum).catch(() => null);
+        return json(res, 200, { ok: true, floor: floorNum, rustrak, connection });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/test') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor ? (Number(body.floor) === 2 ? 2 : 1) : body.appKey === 'akuntansi' ? 2 : body.appKey === 'inventori' ? 1 : null;
+        const result = await testRustrakConnection(process.env, { db }, floorNum);
+        return json(res, 200, { ...result, rustrak: getRustrakStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/sync') {
+        reloadMcpEnv(rootDir);
+        const body = await readBody(req).catch(() => ({}));
+        const floorNum = body.floor === 2 || String(body.floor) === '2' || body.appKey === 'akuntansi' ? 2 : body.floor === 1 || String(body.floor) === '1' || body.appKey === 'inventori' ? 1 : null;
+        if (floorNum && !checkFloorAccess(req, res, auth, floorNum).ok) return;
+        if (!floorNum && !checkFloorAccess(req, res, auth, 'all').ok) return;
+        if (floorNum) {
+          const appKey = floorNum === 2 ? 'akuntansi' : 'inventori';
+          const anomKey = roleKeyForApp('anomali', appKey);
+          if (coordinator.isUiActive() && coordinator.getPhases()[anomKey] !== 'ready') {
+            await coordinator.waitForReady(anomKey, 4500);
+          }
+          const out = await syncRustrakIssuesForFloor(store, floorNum, process.env, { db, amoraNotifier, origin: 'rustrak_manual' });
+          if (out?.newTickets?.length > 0) {
+            notifyTelegramNewTasks({ env: process.env, db, tickets: out.newTickets, origin: 'rustrak_sync' }).catch(() => undefined);
+          }
+          return json(res, 200, { ...out, state: store.get(), rustrak: getRustrakStatus(process.env, { db }) });
+        }
+        const out = await syncAllRustrakIssues(store, process.env, { db, amoraNotifier, origin: 'rustrak_manual' });
+        if (out?.newTickets?.length > 0) {
+          notifyTelegramNewTasks({ env: process.env, db, tickets: out.newTickets, origin: 'rustrak_sync' }).catch(() => undefined);
+        }
+        return json(res, 200, { ...out, state: store.get(), rustrak: getRustrakStatus(process.env, { db }) });
+      }
+
+      if (req.method === 'GET' && p === '/api/rustrak/replay-summary') {
+        const reqId = String(url.searchParams.get('id') || url.searchParams.get('requestId') || '').trim();
+        const floorNum = url.searchParams.get('floor') === '1' ? 1 : 2;
+        const cfg = resolveRustrakFloorConfig(floorNum, process.env, { db });
+        const out = await summarizeRrwebReplay(reqId, cfg);
+        return json(res, out.ok ? 200 : 404, { ...out, replayUrl: reqId ? `${cfg.rrwebPublicUrl}/player?id=${encodeURIComponent(reqId)}` : '' });
+      }
+
+      if (req.method === 'POST' && p === '/api/rustrak/resolve') {
+        const body = await readBody(req).catch(() => ({}));
+        const ticketId = String(body.ticketId || '').trim();
+        const tk = ticketId ? store.get()?.tickets?.find((t) => t.id === ticketId) : null;
+        const floorNum = tk ? floorOfApp(tk.appKey) : body.floor === 1 ? 1 : 2;
+        if (!checkFloorAccess(req, res, auth, floorNum).ok) return;
+        const projectId = Number(body.projectId || tk?.observability?.projectId || 0);
+        const issueId = String(body.issueId || tk?.observability?.issueId || '').trim();
+        const correlatedList = Array.isArray(tk?.observability?.correlatedIssues) && tk.observability.correlatedIssues.length > 0
+          ? tk.observability.correlatedIssues
+          : projectId && issueId
+            ? [{ projectId, issueId }]
+            : [];
+        if (correlatedList.length === 0) {
+          return json(res, 400, { ok: false, error: 'Parameter projectId & issueId Rustrak wajib tersedia.' });
+        }
+        const cfg = resolveRustrakFloorConfig(floorNum, process.env, { db });
+        const resolvedIssues = [];
+        const errors = [];
+        for (const pair of correlatedList) {
+          const r = await resolveRustrakIssue(cfg, pair.projectId, pair.issueId);
+          if (r.ok) resolvedIssues.push(pair);
+          else errors.push(`#${pair.projectId}/${pair.issueId}: ${r.error || 'gagal'}`);
+        }
+        const ok = resolvedIssues.length > 0 && errors.length === 0;
+        if (resolvedIssues.length > 0 && tk) store.markRustrakResolved(tk.id);
+        return json(res, resolvedIssues.length > 0 ? 200 : 502, {
+          ok,
+          resolvedIssues,
+          ...(errors.length ? { errors, error: errors.join('; ') } : {}),
+          state: store.get(),
+        });
+      }
+
       if (req.method === 'POST' && p === '/api/connections/test') {
         reloadMcpEnv(rootDir);
-        const [mcpRes, amoraRes] = await Promise.all([
+        const [mcpRes, amoraRes, rustrakRes] = await Promise.all([
           testMcpConnections(process.env),
           testAmoraConnection(process.env, { db, rootDir }),
+          testRustrakConnection(process.env, { db }),
         ]);
         let skillsOk = true;
         let skillsSummary = skillsStore.getSummary();
@@ -1691,6 +2130,7 @@ export function createApiHandler(opts = {}) {
           mcpRes.inventori.ok &&
           mcpRes.akuntansi.ok &&
           amoraRes.ok &&
+          (!rustrakRes.configured || rustrakRes.ok) &&
           skillsOk;
         return json(res, 200, {
           ok: true,
@@ -1699,6 +2139,7 @@ export function createApiHandler(opts = {}) {
           mcpInventori: mcpRes.inventori,
           mcpAkuntansi: mcpRes.akuntansi,
           amora: amoraRes,
+          rustrak: rustrakRes,
           skills: {
             ok: skillsOk,
             count: skillsSummary.count ?? 0,
@@ -1741,6 +2182,8 @@ export function createApiHandler(opts = {}) {
             mcp: getMcpConfigStatus(process.env),
             git: getGitCredentialsStatus(process.env, { db }),
             email: getEmailStatus(process.env, { db }),
+            telegram: getTelegramStatus(process.env, { db, pollerStats: telegramManager?.getPollerStats?.() }),
+            rustrak: getRustrakStatus(process.env, { db }),
             skills: skillsStore.getSummary(),
           },
           floorAccess: toPublicFloorAccess(resolveFloorAccess(req, auth)),
@@ -2015,15 +2458,22 @@ export function createAuditSchedulerRunner(targetStore = defaultStore, coord = d
         let emailResult = null;
         try {
           reloadMcpEnv(rootDir);
+          const floorReports = buildAnomalyEmailFloorReports({
+            invResult: invRes,
+            akResult: akRes,
+            storeState: targetStore.get?.(),
+            mcpStatus,
+            clock,
+          });
+          notifyTelegramAnomalyAudit({
+            env: opts.env || process.env,
+            db,
+            floorReports,
+            dateLabel: clock.indoDate,
+            timeLabel: clock.hm,
+          }).catch(() => undefined);
           const emailCfg = resolveEmailConfig(opts.env || process.env, { db });
           if (opts.sendEmailFn || emailCfg.configured) {
-            const floorReports = buildAnomalyEmailFloorReports({
-              invResult: invRes,
-              akResult: akRes,
-              storeState: targetStore.get?.(),
-              mcpStatus,
-              clock,
-            });
             emailResult = await sendEmailFn({
               env: opts.env || process.env,
               db,
@@ -2249,6 +2699,7 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
   if (newTickets.length > 0) {
     const notifier = opts.amoraNotifier === undefined ? (targetStore === defaultStore ? defaultAmoraNotifier : null) : opts.amoraNotifier;
     notifier?.recordNewTasks?.(newTickets, sync.querySource || 'amora_sync');
+    notifyTelegramNewTasks({ env, db: syncCtx.db, tickets: newTickets, origin: 'amora_sync' }).catch(() => undefined);
   }
   return {
     ok: true,
@@ -2319,6 +2770,53 @@ export function startAmoraSyncScheduler(targetStore = defaultStore, opts = {}) {
   }, intervalMs);
 }
 
+export function createRustrakSyncRunner(targetStore = defaultStore, opts = {}) {
+  let inFlight = false;
+  return async () => {
+    if (inFlight) return { ran: false, reason: 'in_flight' };
+    inFlight = true;
+    try {
+      const env = opts.env || process.env;
+      if (!opts.env && opts.reloadEnv !== false) reloadMcpEnv(rootDir);
+      const runDb = 'db' in opts ? opts.db : opts.env ? null : defaultDb;
+      const st = getRustrakStatus(env, { db: runDb });
+      if (!st.configured) return { ran: false, reason: 'not_configured' };
+      const res = await syncAllRustrakIssues(targetStore, env, {
+        db: runDb,
+        amoraNotifier: opts.amoraNotifier ?? defaultAmoraNotifier,
+        origin: 'rustrak_poll',
+        scheduled: true,
+      });
+      if (res.imported > 0 || res.merged > 0) {
+        console.log(`[Rustrak Auto-Sync] Anomali melaporkan ${res.imported} isu baru (+${res.merged} korelasi) ke PM`);
+      }
+      if (res.newTickets?.length > 0) {
+        notifyTelegramNewTasks({ env, db: runDb, tickets: res.newTickets, origin: 'rustrak_poll' }).catch(() => undefined);
+      }
+      return { ran: true, ...res };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Rustrak Auto-Sync gagal]', msg);
+      return { ran: false, reason: 'exception', error: msg };
+    } finally {
+      inFlight = false;
+    }
+  };
+}
+
+export function startRustrakSyncScheduler(targetStore = defaultStore, opts = {}) {
+  const runSync = createRustrakSyncRunner(targetStore, opts);
+  const rawMs = Number(process.env.RUSTRAK_SYNC_INTERVAL_MS || opts.intervalMs || 120_000);
+  const intervalMs = Number.isFinite(rawMs) && rawMs >= 15_000 ? rawMs : 120_000;
+  const bootTimer = setTimeout(() => {
+    runSync().catch((err) => console.error('[Rustrak Auto-Sync awal gagal]', err));
+  }, 8000);
+  bootTimer.unref?.();
+  return setInterval(() => {
+    runSync().catch((err) => console.error('[Rustrak Auto-Sync gagal]', err));
+  }, intervalMs);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const server = createWorkerServer({ coordinator: defaultCoordinator });
@@ -2326,6 +2824,9 @@ if (isMain) {
     console.log(`[Aurora Worker Tahap 2] Aktif di http://${WORKER_HOST}:${PORT}`);
   });
   defaultExecutor.startOrphanSweep?.();
+  defaultProviderMonitor.start?.();
+  defaultTelegramManager.start?.();
   startAuditScheduler(defaultStore, defaultCoordinator);
   startAmoraSyncScheduler(defaultStore);
+  startRustrakSyncScheduler(defaultStore);
 }

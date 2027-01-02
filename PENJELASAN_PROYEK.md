@@ -1,17 +1,23 @@
 # Penjelasan Lengkap Proyek **Kantor AI 3D** (`dev-kantor-ai`)
 
-Dokumentasi teknis ini merangkum arsitektur frontend **React 19 + TypeScript + Vite + Three.js** dan backend **Node.js Worker + SQLite WAL**, alur data, integrasi **Amora**, **HTTP MCP DB**, **eksekutor AI CLI**, **notifikasi real-time & email SMTP**, hingga sistem **17 gaya visual 3D** pada proyek **Kantor AI 3D** (**PT Aurora Tekno Global** — *Maintenance Aplikasi PDAM Tirta Sukapura*).
+Dokumentasi teknis ini merangkum arsitektur frontend **React 19 + TypeScript + Vite + Three.js** dan backend **Node.js Worker + SQLite WAL**, alur data, integrasi **Amora**, **HTTP MCP DB Read-Only**, **eksekutor AI multi-provider** (Antigravity CLI + OpenAI/Anthropic Native Agent), **observability Rustrak + rrweb-hub**, **notifikasi Email SMTP & Bot Telegram 2-arah**, hingga sistem **Mode CEO 3D** dan **17 gaya visual 3D** pada proyek **Kantor AI 3D** (**PT Aurora Tekno Global** — *Maintenance Aplikasi PDAM Tirta Sukapura*).
 
 ---
 
 ## 1. Gambaran Umum Proyek
 
-**Kantor AI 3D** menggabungkan visualisasi kantor isometrik 3D berkinerja ringan dengan orkestrator pekerjaan rekayasa perangkat lunak berbasis AI multi-agen pada **2 Lantai** (`22m × 17m` / `374 m²` per lantai):
+**Kantor AI 3D** menggabungkan visualisasi kantor isometrik 3D berkinerja ringan (lengkap dengan **Mode CEO 3D** interaktif) dengan orkestrator pekerjaan rekayasa perangkat lunak berbasis AI multi-agen pada **2 Lantai** (`22m × 17m` / `374 m²` per lantai):
 
-- **Lantai 1 — Divisi Aplikasi Inventori (`db_inventori_sukapura`)**: 5 agen spesialis (`PM`, `Anomali`, `Developer`, `Tester`, `Technical Writer`).
-- **Lantai 2 — Divisi Aplikasi Akuntansi (`db_akuntansi_sukapura`)**: 5 agen spesialis (`PM Akuntansi`, `Anomali Akuntansi`, `Dev Akuntansi`, `Tester Akuntansi`, `Tech Writer Akuntansi`).
-- **Visualisasi 3D Tanpa Aset Eksternal**: Seluruh bangunan, furnitur, dan karakter agen dibangun dari geometri primitif Three.js (`BoxGeometry`, `SphereGeometry`, `CylinderGeometry`, `ConeGeometry`, `CapsuleGeometry`) + tekstur kanvas 2D dalam **17 gaya visual 3D**.
-- **Orkestrasi Task & Git Worktree End-to-End**: Sinkronisasi otomatis tiket Amora, Kanban Board 4 kolom (`To Do`, `In Progress`, `Review / QA`, `Done`), ekstraksi lampiran dokumen (`PDF`, `DOCX`, `XLSX`, teks/gambar), eksekusi kode pada worktree/branch Git terisolasi (`feat/amr-...`), QA otomatis, pelaporan diff + push branch per lantai, hingga audit anomali terjadwal (`09:00` WIB) dan notifikasi email SMTP.
+- **Lantai 1 — Divisi Aplikasi Inventori (`SIMENTOR`, `db_inventori_sukapura`)**: 5 agen spesialis (`PM`, `Anomali`, `Developer`, `Tester`, `Technical Writer`).
+- **Lantai 2 — Divisi Aplikasi Akuntansi (`AKSARA`, `db_akuntansi_sukapura`)**: 5 agen spesialis (`PM Akuntansi`, `Anomali Akuntansi`, `Dev Akuntansi`, `Tester Akuntansi`, `Tech Writer Akuntansi`).
+- **Visualisasi 3D Tanpa Aset Eksternal**: Seluruh bangunan, furnitur, tangga eksterior, dan karakter agen dibangun dari geometri primitif Three.js (`BoxGeometry`, `SphereGeometry`, `CylinderGeometry`, `ConeGeometry`, `CapsuleGeometry`) + tekstur kanvas 2D dalam **17 gaya visual 3D** dengan animasi, kolisi solid, dan ekspresi aktivitas aktor.
+- **Mode CEO 3D & Interaksi Aktor**: CEO dapat masuk langsung ke dalam gedung 3D (Third-Person / First-Person), berjalan lintas lantai lewat tangga tanpa menembus furnitur/aktor, duduk di seluruh meja/kursi, serta berinteraksi dan berdialog dengan setiap aktor lewat antarmuka bergaya *Harvest Moon*.
+- **Orkestrasi Task, Wajib Query SQL DB & Git Worktree End-to-End**:
+  - Sinkronisasi otomatis tiket Amora tiap 5 detik (task baru, penghapusan, maupun **edit judul/deskripsi/jenis/deadline/kategori/checklist/status/lantai**).
+  - Kanban Board 4 kolom (`To Do`, `In Progress`, `Review / QA`, `Done`), ekstraksi lampiran dokumen (`PDF`, `DOCX`, `XLSX`, teks/gambar), eksekusi kode pada worktree/branch Git terisolasi (`feat/amr-...`), Auto-QA (`php -l`, `node --check`, DB Write Guard), pelaporan diff + `Push Branch` per lantai.
+  - **Wajib SQL Eksekusi Manual (`dbQuery`)**: task yang menyentuh database wajib melampirkan query MySQL siap *copy-paste* (termasuk `INSERT INTO system_menu` & `system_menu_otorisasi` bila membuat module baru), ditampilkan dengan tombol **Salin Query**.
+  - **Revisi / Prompt Lanjutan**: task yang sudah berstatus `Done` tetap dapat diberi prompt baru dari **Maintenance PDAM** maupun tombol **Revisi** di Kanban tanpa mengulang dari nol.
+  - **Observability Rustrak, Audit Anomali `09:00 WIB`, Email SMTP & Bot Telegram 2-Arah**: integrasi isu error Rustrak + ringkasan rekaman `rrweb-hub`, audit anomali terjadwal, push email HTML & notifikasi/perintah interaktif Telegram.
 
 ---
 
@@ -19,13 +25,13 @@ Dokumentasi teknis ini merangkum arsitektur frontend **React 19 + TypeScript + V
 
 | Komponen | Paket / Versi | Peran |
 |---|---|---|
-| **UI Framework** | `react` & `react-dom` (`^19.3.0`) | Antarmuka HUD, modal Kanban/Setting/Diff/Komentar, Login AuthGate, notifikasi, dan overlay label 2D. |
-| **3D Engine** | `three` (`0.170.0`) + `@types/three` | Rendering WebGL `OrthographicCamera`, pencahayaan siang/malam, klik interaktif papan 3D, dan proyeksi koordinat ke HTML overlay. |
+| **UI Framework** | `react` & `react-dom` (`^19.3.0`) | Antarmuka HUD, modal Kanban/Setting/Diff/Komentar/SQL/Revisi, Chat Bot AI, AuthGate, Floating Toast, & dialog CEO. |
+| **3D Engine** | `three` (`0.170.0`) + `@types/three` | Rendering WebGL `OrthographicCamera` / kamera Mode CEO, pencahayaan siang/malam, klik interaktif papan 3D, & proyeksi koordinat. |
 | **Build Tool & Test Loader** | `vite` (`^8.3.1`), `@vitejs/plugin-react` (`^6.1.1`) | Dev server (`localhost:5173`), bundling produksi (`dist/`), dan `runnerImport` pada pengujian Node.js. |
 | **Bahasa** | `typescript` (`^7.0.2`) | Type-checking ketat (`tsc -b`, `strict: true`). |
-| **Parser Dokumen & Email** | `mammoth` (`^1.13.1`), `unpdf` (`^3.1.0`), `xlsx` (`^0.18.5`), `nodemailer` (`^11.1.0`) | Membaca lampiran task Word/PDF/Excel untuk konteks agen AI dan mengirim laporan email via SMTP. |
-| **Backend & Database** | Node.js HTTP server (`server/index.mjs`) + `node:sqlite` (WAL) | REST API/SSE worker, penyimpanan persisten SQLite WAL, enkripsi `AES-256-GCM`, MCP client, dan runner CLI. |
-| **Testing & Perekam Video** | `node:assert/strict`, Chrome CDP, `ffmpeg` | Pengujian otomatis 24 skenario (`scripts/test.mjs`) dan perekaman MP4 (`scripts/rekam.mjs`). |
+| **Parser Dokumen & Email** | `mammoth` (`^1.13.1`), `unpdf` (`^3.1.0`), `xlsx` (`^0.18.5`), `nodemailer` (`^11.1.0`) | Ekstraksi teks lampiran Word/PDF/Excel untuk konteks agen AI & Chat Bot, serta pengiriman email SMTP. |
+| **Backend & Database** | Node.js HTTP server (`server/index.mjs`) + `node:sqlite` (WAL) | REST API/SSE worker, penyimpanan persisten SQLite WAL, enkripsi `AES-256-GCM`, MCP client, Bot Telegram, Rustrak, & runner AI multi-provider. |
+| **Testing & Perekam Video** | `node:assert/strict`, Chrome CDP, `ffmpeg` | Pengujian otomatis **`35` skenario** (`scripts/test.mjs`) dan perekaman MP4 (`scripts/rekam.mjs`). |
 
 ---
 
@@ -47,23 +53,28 @@ dev-kantor-ai/
 │   └── akuntansi.md
 ├── scripts/
 │   ├── start-all.mjs                 # Menjalankan frontend Vite + backend worker bersamaan
-│   ├── test.mjs                      # 24 unit & integration test (office, workflow, API, mailer, AI)
+│   ├── test.mjs                      # 35 unit & integration test (office, workflow, SQL DB, Rustrak, Providers, Telegram, mailer)
 │   └── rekam.mjs                     # Perekam video MP4 frame-by-frame via Chrome CDP + FFmpeg
 ├── server/                           # Backend Worker Node.js (PORT 3001)
-│   ├── index.mjs                     # Router HTTP API, SSE streaming, scheduler 09:00 WIB & auto-sync 5 detik
+│   ├── index.mjs                     # Router HTTP API, SSE streaming, scheduler 09:00 WIB, auto-sync Amora/Rustrak, & Telegram poller
 │   ├── env.mjs                       # Pemuat .env + reload dinamis MCP/worker env
 │   ├── storage.mjs                   # Database SQLite WAL (`server/kantor-ai.db`) untuk state, logs, secrets, metrics
 │   ├── store.mjs                     # Inisialisasi state workflow & helper migrasi store
 │   ├── security.mjs                  # Enkripsi AES-256-GCM, autentikasi sesi AuthGate, & kunci akses per lantai
 │   ├── amora.mjs                     # Integrasi REST API Amora (JWT per lantai + Write-Back) & MCP fallback (`vw_tasks`)
 │   ├── mcp.mjs                       # Klien HTTP MCP DB Read-Only (Inventori & Akuntansi) + parser tabular SP anomali
-│   ├── attachments.mjs               # Manajemen upload/unduh & ekstraksi teks PDF/DOCX/XLSX/gambar lampiran task
-│   ├── executor.mjs                  # Runner Antigravity CLI, Fast-Track task ringan, auto-QA, & stream-json parser
-│   ├── repo-tools.mjs                # Manajemen Git worktree/branch (`feat/amr-...`), diff, push branch, & cleanup
-│   ├── accounts.mjs                  # Pool multi-akun Google OAuth & auto-swap saat limit/429
-│   ├── ai-settings.mjs               # Konfigurasi model AI, quota, limit harian, dan metrik penggunaan token
-│   ├── mailer.mjs                    # Layanan SMTP `nodemailer` untuk email Anomali 09:00 WIB & Task Selesai
+│   ├── attachments.mjs               # Manajemen upload/unduh & ekstraksi teks PDF/DOCX/XLSX/gambar lampiran task & chat
+│   ├── chat.mjs                      # Backend Chat Bot Agen AI general-purpose + konteks live Kantor AI & action command
+│   ├── executor.mjs                  # Runner Antigravity CLI & Native Agent, Fast-Track, wajib dbQuery/system_menu, & stream-json parser
+│   ├── openai-agent.mjs              # Native coding agent OpenAI-Compatible & Anthropic Messages (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`)
+│   ├── providers.mjs                 # Backend Providers Manager: probe `/models`, test chat, custom headers/extra_body, paste import, health monitor
+│   ├── repo-tools.mjs                # Manajemen Git worktree/branch (`feat/amr-...`), deteksi Model/Controller/SQL baru, diff, push branch, & cleanup
+│   ├── accounts.mjs                  # Pool multi-akun Google OAuth/API endpoint & auto-swap saat limit/429
+│   ├── ai-settings.mjs               # Konfigurasi model AI, quota, limit harian, override role/lantai, & metrik penggunaan token
+│   ├── mailer.mjs                    # Layanan SMTP `nodemailer` untuk email Anomali 09:00 WIB & Task Selesai (termasuk blok SQL)
 │   ├── notifications.mjs             # Antrean notifikasi real-time task baru Amora per lantai
+│   ├── rustrak.mjs                   # Integrasi observability Rustrak + rrweb-hub (REST/MCP, ringkasan replay <= 60 baris, korelasi request_id)
+│   ├── telegram.mjs                  # Layanan Bot Telegram 2-arah (alert per lantai/global, tombol inline, & perintah interaktif)
 │   ├── knowledge.mjs                 # Pembaca file `knowledge/*.md` untuk konteks eksekusi AI
 │   ├── skills.mjs                    # Manajemen & sinkronisasi skill agen AI (`SKILL.md`)
 │   ├── process-tools.mjs             # Utilitas proses anak & kontrol lifecycle eksekutor
@@ -73,23 +84,32 @@ dev-kantor-ai/
     ├── config.ts                     # Konfigurasi kantor, 4 zona ruangan, 10 agen (Lt. 1 & 2), jadwal, babak timelapse
     ├── laporan.json                  # Data ringkasan laporan agen untuk overlay 3D & Mission Board
     ├── office.ts                     # Logika murni jadwal WIB, `idleAt`, `lapseAt`, `officeDesks`, `missionBoard`
-    ├── workflow.ts                   # State machine 10 langkah, Kanban 4 kolom, formatter Jakarta WIB, anomali & merge state
-    ├── actorExpressions.ts           # Status ekspresi wajah/monitor aktor (bekerja, struggle/error, siap)
-    ├── App.tsx                       # Orkestrator UI utama, HUD, pemilih lantai/gaya, Mission Board, Anomali, & modal trigger
+    ├── workflow.ts                   # State machine 10 langkah, Kanban 4 kolom, validator SQL DB & module baru, sync edit Amora, formatter WIB
+    ├── actorExpressions.ts           # Status ekspresi & reaksi interaktif aktor (bekerja, menyemangati di game lounge, error/siap)
+    ├── ceoWalk.ts                    # Navigasi Mode CEO 3D, kolisi furnitur/aktor solid, kursi duduk, & pathfinding lantai 1–2
+    ├── HarvestMoonDialog.tsx         # Modal dialog interaksi langsung CEO ↔ Aktor di scene 3D beserta quick-prompts & potret
+    ├── AiChatWidget.tsx              # Widget Chat Bot Agen AI melayang (custom system prompt, temperature, regenerate, upload file & preview gambar)
+    ├── App.tsx                       # Orkestrator UI utama, HUD, Mode CEO, pemilih lantai/gaya, Mission Board, Anomali, & modal trigger
     ├── AuthGate.tsx                  # Layar login sesi (VPS publik) & verifikasi Key akses per lantai
-    ├── SimPanel.tsx                  # Panel samping kanan "Maintenance PDAM" (alur kerja, eksekusi AI, terminal log)
-    ├── KanbanModal.tsx               # Modal besar Kanban Board 4 kolom + modal chat komentar Amora
+    ├── SimPanel.tsx                  # Panel samping kanan "Maintenance PDAM" (eksekusi, terminal log, Rustrak replay, SQL Card, & Revisi)
+    ├── KanbanModal.tsx               # Modal besar Kanban Board 4 kolom + modal Komentar Amora + modal Query SQL + modal Revisi
     ├── CreateTaskModal.tsx           # Modal form "+ Buat Task Baru" + editor deskripsi, checklist, & lampiran
-    ├── DiffModal.tsx                 # Modal review perubahan kode, Push Branch ke origin, & Hapus Worktree
-    ├── AiSettingCard.tsx             # Modal besar "Setting Kantor AI" (4 tab: AI & Token, Koneksi, Skills, Knowledge)
-    ├── SkillsTab.tsx                 # Konten tab Skills di dalam modal Setting
-    ├── AmoraTaskAlerts.tsx           # Komponen notifikasi lonceng + toast alert + ping suara & Desktop Notification
+    ├── DiffModal.tsx                 # Modal review diff kode per file, kartu Query SQL, `Push Branch`, & `Hapus Worktree`
+    ├── SqlQueryCard.tsx              # Kartu terpadu penampil SQL siap *copy-paste* dengan tombol **Salin Query** & **Tandai Selesai**
+    ├── AiSettingCard.tsx             # Modal besar "Setting Kantor AI" 5 tab (`AI & Token`, `Providers`, `Koneksi`, `Skills`, `Knowledge`)
+    ├── ProvidersTab.tsx              # Tab `Providers` (manajemen endpoint custom OpenAI/Anthropic, test model, & role/lantai override)
+    ├── TelegramSettingCard.tsx       # Kartu konfigurasi Bot Telegram per lantai & Global di tab `Koneksi`
+    ├── SkillsTab.tsx                 # Konten tab `Skills` di dalam modal Setting
+    ├── AmoraTaskAlerts.tsx           # Komponen notifikasi lonceng + toast alert + Setup Awal Wajib per lantai + suara ping
     ├── amoraAlerts.ts                # Logika filter notifikasi, status baca/clear, dan Web Audio ping
+    ├── setupChecklist.ts             # Evaluasi kelengkapan pengaturan awal wajib per lantai (Worker, Amora, Git, MCP, Email)
+    ├── ToastContext.tsx              # Sistem global floating toast pojok kanan atas (auto-dismiss & pause on hover)
     ├── ConfirmDialog.tsx             # Dialog konfirmasi seragam untuk Reset, Delete, & Clear
-    ├── AutoNotice.tsx                # Banner pemberitahuan otomatis dengan timer tutup
-    ├── reportPrint.ts                # Utilitas pratinjau/cetak laporan task
-    ├── OfficeScene.tsx               # Mesin scene 3D Three.js 2 lantai, tangga eksterior, klik papan Kanban, kamera, & aktor
-    ├── styles.css                    # Styling terpadu (skala tipografi H1–H3, theme Hologram, malam, & responsif mobile)
+    ├── AutoNotice.tsx                # Komponen banner/toast pemberitahuan otomatis
+    ├── Icons.tsx                     # Pustaka ikon SVG terpusat seragam (`AppIcon` & `IconLabel`)
+    ├── reportPrint.ts                # Utilitas pratinjau/cetak laporan teknis ke PDF (termasuk blok SQL)
+    ├── OfficeScene.tsx               # Mesin scene 3D Three.js 2 lantai, tangga eksterior, Mode CEO, kamera First/Third-Person, & papan Kanban 3D
+    ├── styles.css                    # Styling terpadu (skala tipografi H1–H3, theme Hologram, malam, Mode CEO, & responsif multi-resolusi)
     └── gaya/                         # Sistem 17 gaya visual 3D
         ├── tipe.ts                   # Interface InfoGaya & PembangunGaya
         ├── daftar.ts                 # Metadata 17 gaya ringan untuk UI pemilih gaya
@@ -103,65 +123,57 @@ dev-kantor-ai/
 
 ## 4. Penjelasan Modul Frontend (`src/`)
 
-### 4.1. Konfigurasi & Logika Kantor (`src/config.ts`, `src/office.ts`, `src/laporan.json`)
-- **`src/config.ts`**:
-  - `KANTOR`: identitas **PT Aurora Tekno Global**.
-  - `RUANGAN`: 4 zona per lantai (`pm`, `meeting`, `kerja`, `santai`) seluas `22m × 17m`.
-  - `AGEN`: 10 agen terbagi menjadi **Lantai 1 (`inventori`)** (`pm`, `anomali`, `developer`, `tester`, `techwriter`) dan **Lantai 2 (`akuntansi`)** (`pm_ak`, `anomali_ak`, `developer_ak`, `tester_ak`, `techwriter_ak`).
-  - `JADWAL`, `JAM_KANTOR` (`07:30`–`18:00`), dan `BABAK` (4 babak timelapse total `30 detik`).
-- **`src/office.ts`**:
-  - Fungsi murni (`agentDoing`, `officeDesks`, `missionBoard`, `lapseAt`, `idleAt`, `params`) yang menghitung aktivitas saat ini, rotasi santai `16 detik` saat tidak bertugas (`siaga`), serta mode `?timelapse=1`, `?jam=...`, `?libur=1`, dan `?rekam=1`.
+### 4.1. Konfigurasi, Logika Kantor & Mode CEO 3D (`src/config.ts`, `src/office.ts`, `src/ceoWalk.ts`, `src/actorExpressions.ts`)
+- **`src/config.ts` & `src/office.ts`**: mendefinisikan identitas kantor (`PT Aurora Tekno Global`), 4 zona ruangan seluas `22m × 17m` per lantai, 10 agen (**Lantai 1 `inventori`** & **Lantai 2 `akuntansi`**), jadwal WIB, `idleAt`, `lapseAt`, `officeDesks`, `missionBoard`, dan 4 babak timelapse (`30 detik`).
+- **`src/ceoWalk.ts` & `src/HarvestMoonDialog.tsx`**: mengatur gerakan karakter CEO di Lantai 1 & Lantai 2 melalui tangga penghubung, deteksi kolisi benda solid/meja/kursi/aktor agar tidak tembus, daftar kursi duduk (`buildAllCeoSeats`, `stepOutOfSeat`), serta dialog interaksi berhadapan langsung dengan aktor (`E`).
+- **`src/actorExpressions.ts`**: mengelola ekspresi dan reaksi interaktif aktor saat bekerja maupun saat beraktivitas di area santai kedua lantai.
 
-### 4.2. Workflow Engine & Kanban (`src/workflow.ts`)
+### 4.2. Workflow Engine, Wajib SQL DB & Sinkronisasi Amora (`src/workflow.ts`)
 - **State Machine 10 Langkah (`STAGE_INFO`)**:
-  `intake_pm` → `pm_clarify` → `pm_assign` → `dev_work` → `db_pending` (opsional bila ada penyesuaian DB) → `qa_test` (dapat looping kembali ke `dev_work` jika QA menemukan bug) → `tech_doc` → `pm_approve` → `done`.
-- **Kanban 4 Kolom (`KANBAN_COLUMNS`)**: memetakan seluruh stage workflow ke kolom `todo`, `in_progress`, `review_qa`, dan `done` (`ticketKanbanColumn`, `moveTicketStage`).
-- **Standar Waktu Indonesia (`Asia/Jakarta`)**: seluruh tanggal, waktu task, audit anomali, dan timestamp komentar chat menggunakan formatter konsisten WIB (`formatJakartaDateTime`, `formatJakartaCommentDateTime`, `formatIndoDateInput`).
-- **Sinkronisasi Checklist & Amora**: `syncTicketChecklist`, `removeDeletedAmoraTickets`, `deleteManualTicket`, dan pembaruan status branch (`mergeTicketBranch`, `markTicketWorktreeCleaned`).
+  `intake_pm` → `pm_clarify` → `mapping_pm` → `dev_work` → `qa_test` (dapat looping ke `qa_rework`) → `tech_doc` → `pm_approve` → `done`.
+- **Kanban 4 Kolom (`KANBAN_COLUMNS`)**: memetakan stage ke kolom `todo`, `in_progress`, `review_qa`, dan `done` (`ticketKanbanColumn`, `moveTicketStage`).
+- **Validasi Wajib Query SQL & Module Baru**:
+  - `looksLikeSqlStatements`, `normalizeSqlQuery`, `extractSqlFromText`, `hasSystemMenuAndAuthSql`, dan `detectDbMigrationNeed` memastikan setiap task terkait database melampirkan query SQL lengkap di `dbQuery`, dan setiap task pembuatan **module baru** menyertakan `INSERT INTO system_menu` & `INSERT INTO system_menu_otorisasi`.
+- **Revisi Setelah Selesai (`clarifyTicket`)**: task `done` dapat menerima prompt lanjutan (`kind: 'followup'`) yang membuka kembali task ke `intake_pm` sambil tetap mempertahankan branch Git, laporan sebelumnya, dan `dbQuery`.
+- **Sinkronisasi Penuh Perubahan Amora (`syncTicketChecklist`)**: memperbarui seluruh perubahan dari aplikasi Amora pada task yang sudah masuk (`title` + sambungan `originalTitle`/`clarifications`, `description`, `kind`, `pdam`, `appKey`, `startDate`, `deadline`, `epic`, `categories`, `assignees`, `watchers`, `reporter`, `checklist`, `attachments`, `amoraComments`, serta `stage`) tanpa menduplikasi kartu dan tetap melindungi eksekusi yang sedang berjalan.
+- **Standar Waktu Indonesia (`Asia/Jakarta`)**: seluruh tanggal, waktu task, audit anomali, dan timestamp komentar memakai formatter WIB (`formatJakartaDateTime`, `formatJakartaCommentDateTime`, `formatIndoDateInput`).
 
-### 4.3. Antarmuka Pengguna & Standar Desain (`src/App.tsx` + Komponen UI + `src/styles.css`)
-- **HUD & Navigasi Lantai**: Switching mulus antar `Lt. 1 · Inventori`, `Lt. 2 · Akuntansi`, dan `Semua`, disertai status **Key** lantai dan panel kiri (**Temuan Anomali** & **Mission Board** dengan filter status).
-- **Kanban Board & Komentar (`KanbanModal.tsx`, `CreateTaskModal.tsx`)**: Modal 4 kolom interaktif lengkap dengan filter lantai, pengurutan, form pembuatan task baru, checklist, preview lampiran, serta modal komentar chat Amora.
-- **Maintenance PDAM & Diff Kode (`SimPanel.tsx`, `DiffModal.tsx`)**: Eksekusi AI per task atau per checklist, streaming log terminal real-time dari worker, peninjauan diff per file, tombol **`Push Branch`** (`feat/amr-...`), dan **`Hapus Worktree`**.
-- **Modal Besar Setting (`AiSettingCard.tsx`, `SkillsTab.tsx`)**: 4 tab (`AI & Token`, `Koneksi`, `Skills`, `Knowledge`) dalam layout grid 2 kolom presisi dengan badge status real-time (`Realtime · 5 dtk lalu`, `Terhubung`, `JWT Aktif`, `Tersimpan`, dll.).
-- **Standarisasi Tipografi & Tema (`src/styles.css`)**:
-  - Hierarki tipografi seragam seluruh proyek (`H1` modal `1.0625rem` 800, `H1` dialog/side panel `0.95rem` 800, `H2` header card `0.875rem` 700, `H3` sub-bagian/item `0.8rem` 700, body `0.75rem`, form label `0.73rem` 600, meta/badge `0.66rem–0.7rem`, tanpa `italic` yang tidak seragam).
-  - Dukungan penuh tema siang, malam (`[data-night]`), tema khusus **Hologram** (`[data-gaya='hologram']`), dan tata letak responsif mobile (`<= 960px`, `<= 767px`, `<= 680px`).
-
-### 4.4. Scene 3D & 17 Gaya Visual (`src/OfficeScene.tsx` & `src/gaya/`)
-- Membangun arsitektur berbeda antara Lantai 1 dan Lantai 2, tangga eksterior penghubung di sisi timur, serta papan tulis 3D interaktif yang memicu pembukaan **Kanban Board** saat diklik.
-- Sistem **desk-ready gate** & ekspresi aktor (`actorExpressions.ts`): agen berjalan ke meja saat mulai mengeksekusi task, menampilkan indikator mood/ekspresi kerja, serta kembali bersantai setelah selesai.
-- **17 Gaya Visual (`src/gaya/`)**: 1 bawaan (`asli`), 7 menyeluruh (`clay`, `felt`, `voxel`, `vinyl`, `diorama`, `kayu`, `stickman`), dan 9 paduan (`pulau`, `toko`, `menara`, `taman`, `gedung30`, `hologram`, `angkringan`, `pecellele`, `bakso`) yang semuanya kompatibel dengan mode 2 lantai.
+### 4.3. Antarmuka Pengguna, SQL Card, Chat Bot & Setting (`src/App.tsx` + Komponen UI)
+- **Kanban Board (`KanbanModal.tsx`)**: filter lantai, pencarian, pengurutan, form `+ Buat Task`, modal Komentar chat Amora (dengan upload/preview lampiran), modal **SQL** (untuk menyalin query DB & konfirmasi `Tandai Selesai`), tombol **Diff**, dan tombol **Revisi** pada kolom `Done`.
+- **Maintenance PDAM, SQL & Diff (`SimPanel.tsx`, `DiffModal.tsx`, `SqlQueryCard.tsx`, `reportPrint.ts`)**: streaming log eksekusi AI, panel detail isu & replay Rustrak, kartu `SqlQueryCard` siap *copy-paste*, form **Revisi / Tambah Prompt Lanjutan** pada task selesai, cetak PDF laporan, `Push Branch`, dan `Hapus Worktree`.
+- **Chat Bot Agen AI (`AiChatWidget.tsx`)**: widget obrolan global dengan *Custom System Prompt*, kontrol variasi/temperature (`Terukur`, `Seimbang`, `Kreatif`), tombol `Regenerate` & `Copy`, upload file (dengan preview gambar & pembersihan otomatis saat hapus riwayat), serta dukungan memicu aksi/menu Kantor AI langsung dari prompt.
+- **Setting Modal 5 Tab (`AiSettingCard.tsx`, `ProvidersTab.tsx`, `TelegramSettingCard.tsx`, `SkillsTab.tsx`)**:
+  - `AI & Token`: login OAuth Google Antigravity, pool multi-akun & auto-swap 429, model & Fast-Track, sisa kuota, dan pengeluaran token.
+  - `Providers`: kelola endpoint API eksternal (`OpenAI Chat Completions`, `Responses`, `Anthropic Messages`), probe model, test chat, paste import cURL/JSON, health monitor berkala, serta override akun/model per lantai & per role.
+  - `Koneksi`: ringkasan Setup Awal Wajib, konfigurasi **Penerima Email & Server SMTP**, **Bot Telegram**, **Rustrak + rrweb-hub**, **Amora (JWT Token Lantai 1 & 2)**, dan **Git Push per Lantai**.
+  - `Skills` & `Knowledge`: pengelolaan skill agen (`SKILL.md`), uji koneksi terpadu (MCP DB, Amora, Rustrak, Skills), serta panduan pengguna.
+- **Notifikasi & Tema (`ToastContext.tsx`, `AmoraTaskAlerts.tsx`, `Icons.tsx`, `styles.css`)**: global floating toast pojok kanan atas, lonceng notifikasi + Setup Awal Wajib per lantai + ping audio/desktop, ikon SVG terpusat, skala tipografi standar, tema Hologram & malam, serta responsif lintas desktop/tablet/mobile.
 
 ---
 
 ## 5. Penjelasan Backend Worker & Integrasi (`server/`)
 
-- **Database SQLite WAL & Keamanan (`storage.mjs`, `security.mjs`)**:
-  - State tiket, antrean, riwayat log, metrik token, histori pengiriman email, dan konfigurasi terenkripsi disimpan di `server/kantor-ai.db` dengan mode WAL.
-  - Kredensial sensitif (JWT Amora per lantai, `GIT_USERNAME`/`GIT_TOKEN` per lantai, password SMTP) dienkripsi menggunakan **AES-256-GCM** dengan kunci di `server/.aurora-master.key` / `AURORA_MASTER_KEY`.
-  - Mendukung autentikasi sesi `AuthGate` serta proteksi **Key akses per lantai** pada endpoint eksekusi dan perubahan konfigurasi.
-- **Integrasi Amora (`amora.mjs`) & Auto-Sync (`index.mjs`)**:
-  - Mode utama `rest` memakai JWT Token terpisah untuk Lantai 1 & Lantai 2, ditambah auto-sync periodik setiap `5 detik` (sinkronisasi task baru, penghapusan tiket yang hilang di Amora, write-back komentar & perubahan kolom status). Mode `mcp` (`vw_tasks`) tersedia sebagai opsi read-only.
-- **HTTP MCP DB Read-Only (`mcp.mjs`) & Audit 09:00 WIB**:
-  - Mengakses database Inventori (`db_inventori_sukapura`) dan Akuntansi (`db_akuntansi_sukapura`) dalam mode **Read-Only** untuk konteks developer dan audit anomali otomatis setiap pukul `09:00` WIB (`AUDIT_DAILY_TIME`).
-- **Lampiran Dokumen (`attachments.mjs`), Eksekutor CLI (`executor.mjs`) & Git Worktree (`repo-tools.mjs`)**:
-  - Mengunduh lampiran task dari Amora atau upload lokal dan mengekstrak isi PDF (`unpdf`), Word (`mammoth`), Excel (`xlsx`), serta berkas teks agar dapat dipahami langsung oleh agen AI.
-  - Menjalankan Antigravity CLI secara streaming dengan Fast-Track untuk task ringan, auto-QA, dan isolasi perubahan kode pada Git worktree/branch (`feat/amr-...`) sebelum di-push operator per lantai.
-- **Multi-Akun AI (`accounts.mjs`, `ai-settings.mjs`) & Notifikasi Email (`mailer.mjs`, `notifications.mjs`)**:
-  - Mengelola pool akun OAuth + auto-swap saat kuota 429 dan pencatatan pemakaian token.
-  - Mengirim email HTML via `nodemailer` ke penerima Global dan/atau per lantai untuk laporan **Temuan Anomali 09:00 WIB** dan **Task Selesai** (baik lewat selesainya alur AI maupun perpindahan ke kolom `Done` di Kanban) lengkap dengan tombol tautan ke `APP_PUBLIC_URL`.
+- **Database SQLite WAL & Keamanan (`storage.mjs`, `security.mjs`)**: menyimpan state workflow, metrik token, histori email, dan konfigurasi terenkripsi **AES-256-GCM** (JWT Amora, Git credentials, SMTP pass, API key provider, token Rustrak & Bot Telegram) di `server/kantor-ai.db`, lengkap dengan sesi `AuthGate` dan **Key akses per lantai**.
+- **Eksekutor Multi-Provider (`executor.mjs`, `openai-agent.mjs`, `providers.mjs`, `accounts.mjs`, `repo-tools.mjs`)**:
+  - Mendukung Google Antigravity CLI maupun native coding agent HTTP (`OpenAI-Compatible` & `Anthropic Messages`) di dalam Git worktree terisolasi (`feat/amr-...`), Fast-Track task ringan, dan Auto-QA.
+  - `inspectTicketDbDiffHints` memeriksa file `.sql`, `*Model.php` baru, dan `Controller.php` baru; `POST /api/advance` menolak penyelesaian `done` (`400`) jika task DB tidak melampirkan `dbQuery` atau module baru belum menyertakan `system_menu` & `system_menu_otorisasi`.
+- **Integrasi Amora (`amora.mjs`) & Auto-Sync (`index.mjs`)**: mode `rest` (JWT terpisah Lt. 1 & 2) + fallback `mcp` (`vw_tasks`), auto-sync tiap 5 detik (import baru, sinkronisasi hasil edit dari Amora, hapus task yang dihapus di Amora, & write-back komentar/checklist/status + blok SQL).
+- **Observability Rustrak + rrweb-hub (`rustrak.mjs`)**: menerima webhook (`POST /api/rustrak/webhook`) atau polling berkala per lantai, meringkas replay `.json.gz` secara lokal maksimal 60 baris dengan penyensoran kredensial, mengkorelasikan `request_id`, dan membuat tiket investigasi `Anomali → PM`.
+- **Bot Telegram 2-Arah (`telegram.mjs`) & Email SMTP (`mailer.mjs`)**:
+  - Bot Telegram mengirim alert HTML ber-tombol inline dan menerima perintah interaktif (`/status`, `/tasks`, `/exec`, `/stop`, `/anomali`, `/rustrak`, `/jawab`, serta balasan langsung pesan klarifikasi PM).
+  - Email `nodemailer` mengirim laporan **Temuan Anomali `09:00` WIB** dan **Task Selesai** (termasuk blok Query SQL manual bila ada) ke penerima Global/per lantai dengan tautan ke `APP_PUBLIC_URL`.
 
 ---
 
 ## 6. Pengujian & Perekaman Video (`scripts/`)
 
 ### 6.1. Pengujian Unit & Integrasi (`scripts/test.mjs`)
-Dijalankan lewat `npm test` (`24 tes lulus`), memverifikasi:
-1. Logika kantor (`office.ts`): jadwal kerja/rapat/laporan/belajar/libur, timelapse 4 babak, `idleAt`, `missionBoard`, parameter URL, dan kelengkapan `17 gaya`.
-2. Alur Maintenance PDAM 10 langkah, loop QA gagal, Kanban 4 kolom (`KANBAN_COLUMNS`, `moveTicketStage`), dan isolasi Key akses per lantai.
-3. Parser MCP (`sp_simentor_anomali`), parser stream-json Antigravity CLI, Fast-Track executor, & pelacakan token Setting AI.
-4. Auto-sync Amora (task baru & auto-clean task terhapus), audit otomatis 09:00 WIB, serta pengiriman email SMTP laporan anomali & task selesai sesuai ruang lingkup lantai.
+Dijalankan lewat `npm test` (**`35 tes lulus`**), mencakup:
+1. Logika kantor (`office.ts`), jadwal WIB, timelapse 4 babak, `17` gaya visual, serta navigasi/kolisi solid Mode CEO (`ceoWalk.ts`).
+2. Alur Maintenance PDAM 10 langkah, Kanban 4 kolom, kunci akses per lantai, serta fitur revisi lanjutan setelah task `done`.
+3. Wajib `dbQuery` SQL untuk task DB, wajib `INSERT INTO system_menu` & `system_menu_otorisasi` untuk module baru, serta penyertaan blok SQL di email selesai.
+4. Auto-sync Amora (import baru, **sinkronisasi seluruh perubahan saat task diedit di Amora**, auto-prune task terhapus, write-back), audit anomali `09:00 WIB`, & email SMTP.
+5. Providers Manager + OpenAI/Anthropic agent, observability Rustrak + ringkasan `rrweb-hub`, & Bot Telegram 2-arah.
 
 ### 6.2. Perekam Video MP4 (`scripts/rekam.mjs`)
 Dijalankan dengan `npm run rekam -- out.mp4` saat `npm run dev` aktif: memanfaatkan headless Chrome CDP (`window.__koFrame`) dan `ffmpeg` (`libx264`, `yuv420p`) untuk menghasilkan video timelapse deterministik tanpa dropping frame.
@@ -176,6 +188,6 @@ Dijalankan dengan `npm run rekam -- out.mp4` saat `npm run dev` aktif: memanfaat
 | `npm start` | Menjalankan frontend (`:5173`) dan backend worker (`:3001`) secara bersamaan. |
 | `npm run dev` | Menjalankan frontend Vite saja (`http://localhost:5173`). |
 | `npm run worker` | Menjalankan backend worker Node.js saja (`server/index.mjs`). |
-| `npm test` | Menjalankan `24` unit & integration test (`scripts/test.mjs`). |
+| `npm test` | Menjalankan `35` unit & integration test (`scripts/test.mjs`). |
 | `npm run build` | Melakukan pengecekan TypeScript `tsc -b` dan build produksi ke `dist/`. |
 | `npm run rekam -- out.mp4` | Merekam simulasi timelapse ke format video MP4. |
