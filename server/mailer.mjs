@@ -737,6 +737,7 @@ export function buildTaskCompletedEmailMessage({
   const checklist = Array.isArray(ticket?.checklist) ? ticket.checklist : [];
   const doneChecklistCount = checklist.filter((c) => c?.done).length;
   const summaryText = String(ticket?.reportSummary || '').trim();
+  const dbQueryText = String(ticket?.dbQuery || '').trim();
 
   const subject = `[Kantor AI] Task Selesai: ${ticketId} · ${shortTitle} (Lt. ${app.floor} ${app.nama})`;
 
@@ -758,6 +759,7 @@ export function buildTaskCompletedEmailMessage({
         ]
       : []),
     ...(summaryText ? [``, `Ringkasan Laporan:`, summaryText] : []),
+    ...(dbQueryText ? [``, `Query SQL Database (Eksekusi Manual oleh Operator di ${app.mcpDb}):`, dbQueryText] : []),
     ...(publicUrl ? [``, `Buka Dashboard Kantor AI: ${publicUrl}`] : []),
   ];
 
@@ -783,6 +785,13 @@ export function buildTaskCompletedEmailMessage({
     ? `<div style="margin-top:16px;">
         <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:6px;">Ringkasan Hasil Pekerjaan</div>
         <div style="padding:12px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#f8fafc;color:#1e293b;font-size:12px;line-height:1.55;white-space:pre-wrap;">${escapeHtml(summaryText)}</div>
+      </div>`
+    : '';
+
+  const dbQueryHtml = dbQueryText
+    ? `<div style="margin-top:16px;">
+        <div style="font-size:13px;font-weight:700;color:#92400e;margin-bottom:6px;">Query SQL Database (Eksekusi Manual · ${escapeHtml(app.mcpDb)})</div>
+        <pre style="margin:0;padding:12px 14px;border-radius:8px;border:1px solid #f59e0b;background:#0f172a;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-x:auto;">${escapeHtml(dbQueryText)}</pre>
       </div>`
     : '';
 
@@ -829,6 +838,7 @@ export function buildTaskCompletedEmailMessage({
 
       ${checklistHtml}
       ${summaryHtml}
+      ${dbQueryHtml}
       ${
         publicUrl
           ? `<div style="margin-top:20px;text-align:center;">

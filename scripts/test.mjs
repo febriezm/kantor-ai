@@ -3769,4 +3769,343 @@ try {
   assert.ok(f2Edge.x <= 10.75);
   n++;
 }
+
+await t('wajib lampirkan query SQL (dbQuery) untuk task yang berhubungan dengan database', async () => {
+  // 1. Deskripsi saja bukan statement SQL executable
+  assert.equal(W.looksLikeSqlStatements('tabel baru simentor_bon & simentor_bon_detail (perlu migrasi/pembuatan tabel di DB)'), false);
+  const sampleSql = [
+    'CREATE TABLE IF NOT EXISTS simentor_bon (',
+    '  id INT AUTO_INCREMENT PRIMARY KEY,',
+    '  id_cabang INT NOT NULL,',
+    '  tanggal DATE NOT NULL,',
+    '  keterangan TEXT NULL,',
+    '  status_ambil TINYINT(1) NOT NULL DEFAULT 0',
+    ') ENGINE=InnoDB;',
+    '',
+    'CREATE TABLE IF NOT EXISTS simentor_bon_detail (',
+    '  id INT AUTO_INCREMENT PRIMARY KEY,',
+    '  id_bon INT NOT NULL,',
+    '  id_barang INT NOT NULL,',
+    '  qty DECIMAL(12,2) NOT NULL DEFAULT 0',
+    ') ENGINE=InnoDB;',
+  ].join('\n');
+  assert.equal(W.looksLikeSqlStatements(sampleSql), true);
+  assert.equal(W.looksLikeSqlStatements('SELECT * FROM simentor_bon'), false);
+
+  // 2. Deteksi kebutuhan migrasi DB dari judul / klarifikasi / bagian DB laporan
+  const needFromProse = W.detectDbMigrationNeed({
+    title: '(BON) Module baru — Klarifikasi: dibuat tabel baru simentor_bon',
+    summary: 'Ringkasan: Tambah BON | DB: tabel baru simentor_bon & simentor_bon_detail (perlu migrasi/pembuatan tabel di DB)',
+  });
+  assert.equal(needFromProse.required, true);
+
+  const noNeed = W.detectDbMigrationNeed({
+    title: 'Ubah label tombol simpan pada form BON',
+    summary: 'Ringkasan: Ubah label tombol | DB: tanpa perubahan skema DB',
+  });
+  assert.equal(noNeed.required, false);
+
+  // 3. Prompt Fast-Track dan Standar Lengkap wajib menginstruksikan dbQuery
+  const dbTicket = {
+    id: 'AMR-124',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'request',
+    title: '(BON) Module pengingat BKP — Klarifikasi: dibuat tabel baru simentor_bon & simentor_bon_detail',
+    stage: 'intake_pm',
+  };
+  assert.equal(classifyExecutionProfile(dbTicket, 'auto'), 'full');
+  const fastPromptDb = buildExecutionPrompt(dbTicket, 'http://127.0.0.1:3001', root, { profile: 'fast' });
+  const fullPromptDb = buildExecutionPrompt(dbTicket, 'http://127.0.0.1:3001', root, { profile: 'full' });
+  assert.ok(fastPromptDb.includes('"dbQuery"'));
+  assert.ok(fullPromptDb.includes('"dbQuery"'));
+
+  // 4. advanceSimulation menyimpan dbQuery, menandai requiresDbWrite saat done, & parseReportSections mengurai bersih
+  let dbSim = W.createTicket(W.createInitialSimState(), {
+    source: 'amora',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'request',
+    title: dbTicket.title,
+    time: '10:15',
+  });
+  const tid = dbSim.tickets[0].id;
+  dbSim = W.advanceSimulation(dbSim, {
+    ticketId: tid,
+    toStage: 'done',
+    summary: `Ringkasan: Tambah modul BON | Branch: feat/${tid.toLowerCase()}-inventori (commit abc1234) | File: app/Modules/Defaults/Pengeluaran/Bon/BonModel.php (Model header) | DB: tabel baru simentor_bon & simentor_bon_detail | QA: php -l OK`,
+    dbQuery: sampleSql,
+    time: '10:18',
+  });
+  assert.equal(dbSim.tickets[0].stage, 'done');
+  assert.equal(dbSim.tickets[0].requiresDbWrite, true);
+  assert.equal(dbSim.tickets[0].dbAdjustedByUser, false);
+  assert.ok(dbSim.tickets[0].dbQuery.includes('CREATE TABLE IF NOT EXISTS simentor_bon_detail'));
+  const rep = W.parseReportSections(dbSim.tickets[0].reportSummary, dbSim.tickets[0]);
+  assert.ok(rep.dbQuery && rep.dbQuery.includes('CREATE TABLE IF NOT EXISTS simentor_bon'));
+  assert.equal(rep.files.length, 1);
+
+  dbSim = W.confirmDbAdjusted(dbSim, undefined, '10:25', tid);
+  assert.equal(dbSim.tickets[0].dbAdjustedByUser, true);
+
+  // 5. Email task selesai ikut melampirkan query SQL
+  const { buildTaskCompletedEmailMessage } = await import('../server/mailer.mjs');
+  const mailMsg = buildTaskCompletedEmailMessage({
+    ticket: dbSim.tickets[0],
+    dateLabel: '29 Des 2026',
+    timeLabel: '10:18',
+  });
+  assert.ok(mailMsg.text.includes('CREATE TABLE IF NOT EXISTS simentor_bon_detail'));
+  assert.ok(mailMsg.html.includes('Query SQL Database (Eksekusi Manual'));
+
+  // 6. Uji endpoint /api/advance menolak toStage=done untuk task DB tanpa SQL lalu menerima setelah dbQuery diisi
+  const fsSync = await import('node:fs');
+  const { createAppDatabase: createTmpDb } = await import('../server/storage.mjs');
+  const { createAiSettingsStore: createTmpAi } = await import('../server/ai-settings.mjs');
+  const { createApiHandler } = await import('../server/index.mjs');
+  const tmpDir = path.join(os.tmpdir(), `kantor-dbquery-${Date.now()}`);
+  fsSync.mkdirSync(tmpDir, { recursive: true });
+  const tmpDb = createTmpDb(root, { dbPath: path.join(tmpDir, 'test.db') });
+  const tmpAi = createTmpAi(tmpDir, { db: tmpDb });
+  const handler = createApiHandler({
+    db: tmpDb,
+    internalToken: 'tok-dbquery-int',
+    aiStore: tmpAi,
+  });
+  const invokeDbApi = (method, reqPath, bodyObj = null) =>
+    new Promise((resolve) => {
+      const res = {
+        statusCode: 200,
+        headers: {},
+        body: '',
+        writeHead(code, hdrs) {
+          this.statusCode = code;
+          this.headers = hdrs || {};
+        },
+        end(chunk) {
+          this.body = chunk ? String(chunk) : '';
+          resolve({ status: this.statusCode, data: JSON.parse(this.body || '{}') });
+        },
+      };
+      handler(
+        {
+          method,
+          url: reqPath,
+          headers: { host: '127.0.0.1:3001', authorization: 'Bearer tok-dbquery-int' },
+          socket: { remoteAddress: '127.0.0.1' },
+          ...(bodyObj !== null ? { __rawBody: JSON.stringify(bodyObj) } : {}),
+        },
+        res,
+      );
+    });
+  try {
+    const mk = await invokeDbApi('POST', '/api/tickets', {
+      appKey: 'inventori',
+      pdam: 'PDAM Tirta Sukapura',
+      kind: 'request',
+      title: 'Buat tabel baru simentor_bon dan simentor_bon_detail untuk modul BON',
+    });
+    assert.equal(mk.status, 201);
+    const apiTid = mk.data.state.tickets[0].id;
+
+    // Tanpa dbQuery -> 400
+    const badDone = await invokeDbApi('POST', '/api/advance', {
+      ticketId: apiTid,
+      toStage: 'done',
+      summary: 'Ringkasan: Tambah BON | DB: tabel baru simentor_bon & simentor_bon_detail (perlu migrasi/pembuatan tabel di DB) | QA: OK',
+    });
+    assert.equal(badDone.status, 400);
+    assert.equal(badDone.data.requiresDbQuery, true);
+
+    // Dengan dbQuery -> 200
+    const okDone = await invokeDbApi('POST', '/api/advance', {
+      ticketId: apiTid,
+      toStage: 'done',
+      summary: 'Ringkasan: Tambah BON | DB: tabel baru simentor_bon & simentor_bon_detail (query SQL terlampir) | QA: OK',
+      dbQuery: sampleSql,
+    });
+    assert.equal(okDone.status, 200);
+    const doneTk = okDone.data.state.tickets.find((t) => t.id === apiTid);
+    assert.equal(doneTk.stage, 'done');
+    assert.ok(doneTk.dbQuery.includes('simentor_bon_detail'));
+
+    const adjRes = await invokeDbApi('POST', '/api/tickets/db-adjusted', { ticketId: apiTid });
+    assert.equal(adjRes.status, 200);
+    assert.equal(adjRes.data.state.tickets.find((t) => t.id === apiTid).dbAdjustedByUser, true);
+
+    // 7. Module baru wajib menyertakan INSERT INTO system_menu & system_menu_otorisasi selain tabel baru
+    assert.equal(W.hasSystemMenuAndAuthSql(sampleSql), false);
+    const fullModuleSql = `${sampleSql}\n\nINSERT INTO system_menu (nama_menu, jenis, parent_menu, link_menu, icon, urutan, is_aktif, is_tampil, keterangan) VALUES ('BON Pengingat BKP', 0, 4, 'panel/pengeluaran/bon', 'clipboard', 99, 1, 1, 'BON');\nINSERT INTO system_menu_otorisasi (id_menu, id_role, hak_input, hak_ubah, hak_hapus, hak_cetak, hak_verifikasi, hak_unverifikasi) VALUES (LAST_INSERT_ID(), 1, 1, 1, 1, 1, 1, 0);`;
+    assert.equal(W.hasSystemMenuAndAuthSql(fullModuleSql), true);
+
+    const mkMod = await invokeDbApi('POST', '/api/tickets', {
+      appKey: 'inventori',
+      pdam: 'PDAM Tirta Sukapura',
+      kind: 'request',
+      title: '(BON) Penambahan module baru pengingat BKP — dibuat tabel baru simentor_bon & simentor_bon_detail',
+    });
+    assert.equal(mkMod.status, 201);
+    const modTid = mkMod.data.state.tickets[0].id;
+
+    // Module baru hanya dengan CREATE TABLE tanpa system_menu & system_menu_otorisasi -> 400
+    const missingMenuDone = await invokeDbApi('POST', '/api/advance', {
+      ticketId: modTid,
+      toStage: 'done',
+      summary: 'Ringkasan: Tambah module BON | DB: tabel baru simentor_bon & simentor_bon_detail | QA: OK',
+      dbQuery: sampleSql,
+    });
+    assert.equal(missingMenuDone.status, 400);
+    assert.equal(missingMenuDone.data.requiresMenuSql, true);
+
+    // Module baru dengan CREATE TABLE + system_menu + system_menu_otorisasi -> 200
+    const okModDone = await invokeDbApi('POST', '/api/advance', {
+      ticketId: modTid,
+      toStage: 'done',
+      summary: 'Ringkasan: Tambah module BON | DB: tabel baru simentor_bon, simentor_bon_detail, system_menu & system_menu_otorisasi | QA: OK',
+      dbQuery: fullModuleSql,
+    });
+    assert.equal(okModDone.status, 200);
+    const doneModTk = okModDone.data.state.tickets.find((t) => t.id === modTid);
+    assert.ok(doneModTk.dbQuery.includes('system_menu'));
+    assert.ok(doneModTk.dbQuery.includes('system_menu_otorisasi'));
+
+    // 8. Task yang sudah selesai (done) dapat ditambah prompt lanjutan (revisi) & dieksekusi ulang
+    const revRes = await invokeDbApi('POST', '/api/tickets/clarify', {
+      ticketId: modTid,
+      clarification: 'Ubah warna tombol Flag BKP menjadi hijau dan aktifkan filter Belum Dibuat BKP default',
+    });
+    assert.equal(revRes.status, 200);
+    const revTk = revRes.data.state.tickets.find((t) => t.id === modTid);
+    assert.equal(revTk.stage, 'intake_pm');
+    assert.equal(revTk.devBranch, doneModTk.devBranch);
+    assert.equal(revTk.clarifications.at(-1).kind, 'followup');
+    assert.ok(revTk.title.includes('Ubah warna tombol Flag BKP menjadi hijau'));
+
+    const revPrompt = buildExecutionPrompt(revTk, 'http://127.0.0.1:3001', root, { profile: 'full' });
+    assert.ok(revPrompt.includes('REVISI / PROMPT LANJUTAN USER SETELAH TASK SELESAI'));
+    assert.ok(revPrompt.includes('Ubah warna tombol Flag BKP menjadi hijau'));
+
+    // Revisi UI saja setelah task sebelumnya sudah punya dbQuery -> tetap 200 meski tanpa mengulang SQL
+    const revDone = await invokeDbApi('POST', '/api/advance', {
+      ticketId: modTid,
+      toStage: 'done',
+      summary: 'Ringkasan: Update warna tombol Flag BKP & default filter | DB: tanpa perubahan skema DB | QA: OK',
+    });
+    assert.equal(revDone.status, 200);
+    const revDoneTk = revDone.data.state.tickets.find((t) => t.id === modTid);
+    assert.equal(revDoneTk.stage, 'done');
+    assert.ok(revDoneTk.dbQuery.includes('system_menu'));
+  } finally {
+    try {
+      tmpDb.close?.();
+      fsSync.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* abaikan cleanup temp */
+    }
+  }
+});
+
+await t('task Amora yang diedit di aplikasi Amora otomatis tersinkron ke Kantor AI', async () => {
+  const { syncAndImportAmoraTasks } = await import('../server/index.mjs');
+  const { createAppDatabase: createSyncDb } = await import('../server/storage.mjs');
+  const { createWorkflowStore: createSyncStore } = await import('../server/store.mjs');
+  const fsSync = await import('node:fs');
+  const tmpSyncDir = path.join(os.tmpdir(), `kantor-amora-edit-${Date.now()}`);
+  fsSync.mkdirSync(tmpSyncDir, { recursive: true });
+  const syncDb = createSyncDb(root, { dbPath: path.join(tmpSyncDir, 'sync.db') });
+  const syncStore = createSyncStore(root, { db: syncDb, stateFile: path.join(tmpSyncDir, 'state.json') });
+
+  let remoteTask = {
+    externalId: '5501',
+    source: 'amora',
+    pdam: 'PDAM Tirta Sukapura',
+    appKey: 'inventori',
+    kind: 'request',
+    title: 'Laporan Mutasi Lama — Deskripsi awal',
+    description: 'Deskripsi awal',
+    stage: 'intake_pm',
+    deadline: '2026-12-30',
+    categories: ['Laporan'],
+    assignees: ['Andi'],
+    checklist: [{ id: 'c1', text: 'Cek A', done: false }],
+    attachments: [{ id: 'a1', name: 'lampiran-1.png', url: 'https://amora.test/a1.png', source: 'amora_comment' }],
+    amoraComments: [],
+    reporter: 'Internal Amora',
+  };
+
+  const mockSyncFn = async () => ({
+    ok: true,
+    mode: 'rest',
+    querySource: 'rest_board',
+    configuredFloors: [1],
+    unconfiguredFloors: [],
+    restValidIds: new Set(['5501']),
+    restOutOfScopeIds: new Set(),
+    tasks: [{ ...remoteTask }],
+  });
+
+  try {
+    // 1. Task baru masuk dari Amora
+    const first = await syncAndImportAmoraTasks(syncStore, { AMORA_MODE: 'rest' }, { db: syncDb, rootDir: tmpSyncDir, syncFn: mockSyncFn, amoraNotifier: null });
+    assert.equal(first.imported, 1);
+    const localBefore = syncStore.get().tickets.find((x) => x.externalId === '5501');
+    assert.equal(localBefore.title, 'Laporan Mutasi Lama — Deskripsi awal');
+    assert.equal(localBefore.kind, 'request');
+
+    // 2. Task diedit di Amora (judul, deskripsi, jenis urgent, deadline, kategori, assignees, checklist, status)
+    remoteTask = {
+      ...remoteTask,
+      kind: 'error',
+      title: 'Laporan Mutasi Baru Revisi — Deskripsi diedit dari Amora',
+      description: 'Deskripsi diedit dari Amora',
+      stage: 'qa_test',
+      deadline: '2027-01-05',
+      categories: ['Laporan', 'Urgent'],
+      assignees: ['Andi', 'Budi'],
+      checklist: [
+        { id: 'c1', text: 'Cek A', done: true },
+        { id: 'c2', text: 'Cek B tambahan', done: false },
+      ],
+    };
+    const second = await syncAndImportAmoraTasks(syncStore, { AMORA_MODE: 'rest' }, { db: syncDb, rootDir: tmpSyncDir, syncFn: mockSyncFn, amoraNotifier: null });
+    assert.equal(second.imported, 0);
+    assert.equal(second.updated, 1);
+    assert.equal(syncStore.get().tickets.length, 1);
+
+    const localAfter = syncStore.get().tickets.find((x) => x.externalId === '5501');
+    assert.equal(localAfter.id, localBefore.id);
+    assert.equal(localAfter.title, 'Laporan Mutasi Baru Revisi — Deskripsi diedit dari Amora');
+    assert.equal(localAfter.description, 'Deskripsi diedit dari Amora');
+    assert.equal(localAfter.kind, 'error');
+    assert.equal(localAfter.deadline, '2027-01-05');
+    assert.deepEqual(localAfter.categories, ['Laporan', 'Urgent']);
+    assert.deepEqual(localAfter.assignees, ['Andi', 'Budi']);
+    assert.equal(localAfter.checklist.length, 2);
+    assert.equal(localAfter.checklist[0].done, true);
+    assert.equal(localAfter.stage, 'qa_test');
+
+    // 3. Jika task sudah punya klarifikasi/revisi lokal lalu judul Amora diedit lagi, keduanya tetap terhubung
+    syncStore.clarify({ ticketId: localAfter.id, clarification: 'khusus gudang pusat' });
+    remoteTask = {
+      ...remoteTask,
+      title: 'Laporan Mutasi Final V2',
+      description: undefined,
+      deadline: undefined,
+    };
+    const third = await syncAndImportAmoraTasks(syncStore, { AMORA_MODE: 'rest' }, { db: syncDb, rootDir: tmpSyncDir, syncFn: mockSyncFn, amoraNotifier: null });
+    assert.equal(third.updated, 1);
+    const localThird = syncStore.get().tickets.find((x) => x.externalId === '5501');
+    assert.equal(localThird.originalTitle, 'Laporan Mutasi Final V2');
+    assert.equal(localThird.title, 'Laporan Mutasi Final V2 — Klarifikasi: khusus gudang pusat');
+    assert.equal(localThird.description, undefined);
+    assert.equal(localThird.deadline, undefined);
+  } finally {
+    try {
+      syncDb.close?.();
+      fsSync.rmSync(tmpSyncDir, { recursive: true, force: true });
+    } catch {
+      /* abaikan */
+    }
+  }
+});
 console.log(`${n} tes lulus`);

@@ -44,6 +44,7 @@ export interface TicketClarification {
   question: string;
   answer: string;
   at: string;
+  kind?: 'clarify' | 'followup';
 }
 
 export interface TaskChecklistItem {
@@ -106,6 +107,7 @@ export interface MaintenanceTicket {
   requiresDbWrite: boolean;
   dbAdjustedByUser: boolean;
   dbAdjustmentNote: string | null;
+  dbQuery?: string | null;
   devBranch: string | null;
   mergeStatus: MergeStatus;
   worktreeCleaned?: boolean;
@@ -509,6 +511,7 @@ export function createTicket(
     dbAdjustmentNote: needsDb
       ? `Developer hanya Read DB (${app.mcpDb}); perubahan struktur/data database disesuaikan manual oleh kita.`
       : null,
+    dbQuery: null,
     devBranch: null,
     mergeStatus: 'none',
     reportSummary: null,
@@ -549,14 +552,20 @@ export function clarifyTicket(
   const time = input.time ?? cur.createdAt;
   const baseTitle = cur.originalTitle?.trim() || cur.title;
   const prevClarifications = cur.clarifications ?? [];
-  const lastQuestion = cur.pmNotes[cur.pmNotes.length - 1] ?? '';
+  const wasDone = cur.stage === 'done';
+  const lastQuestion = wasDone
+    ? 'Prompt Lanjutan / Revisi setelah Task Selesai'
+    : (cur.pmNotes[cur.pmNotes.length - 1] ?? '');
   const followUp = input.clarification?.trim() ?? '';
 
   let nextClarifications = prevClarifications;
   let nextTitle = cur.title;
 
   if (followUp) {
-    nextClarifications = [...prevClarifications, { question: lastQuestion, answer: followUp, at: time }];
+    nextClarifications = [
+      ...prevClarifications,
+      { question: lastQuestion, answer: followUp, at: time, kind: wasDone ? 'followup' : 'clarify' },
+    ];
     nextTitle = buildMergedClarifiedTitle(
       baseTitle,
       nextClarifications.map((c) => c.answer),
@@ -565,7 +574,10 @@ export function clarifyTicket(
     const edited = input.title.trim();
     nextTitle = edited;
     if (edited !== cur.title) {
-      nextClarifications = [...prevClarifications, { question: lastQuestion, answer: edited, at: time }];
+      nextClarifications = [
+        ...prevClarifications,
+        { question: lastQuestion, answer: edited, at: time, kind: wasDone ? 'followup' : 'clarify' },
+      ];
     }
   }
 
@@ -584,6 +596,14 @@ export function clarifyTicket(
             clarifications: nextClarifications,
             stage: 'intake_pm',
             forcePmReject: false,
+            ...(wasDone
+              ? {
+                  worktreeCleaned: false,
+                  mergeStatus: t.devBranch ? ('branch_created' as const) : ('none' as const),
+                  // Jangan menahan revisi lanjutan di tahap dev_work hanya karena pengingat DB Manual dari hasil selesai sebelumnya.
+                  requiresDbWrite: t.dbQuery ? false : t.requiresDbWrite,
+                }
+              : {}),
           }
         : t,
     ),
@@ -595,14 +615,22 @@ export function clarifyTicket(
         stepNo: '1',
         from: pmActor,
         to: pmActor,
-        message: followUp
-          ? `Klarifikasi lanjutan ${cur.id} ("${followUp}") digabung dengan prompt sebelumnya & dikirim ulang ke PM.`
-          : `Task ${cur.id} diperbaiki/diperjelas user ("${nextTitle}") & dikirim ulang ke PM.`,
+        message: wasDone
+          ? `Prompt lanjutan / revisi ${cur.id} ("${followUp || nextTitle}") ditambahkan setelah selesai & dikirim ulang ke PM.`
+          : followUp
+            ? `Klarifikasi lanjutan ${cur.id} ("${followUp}") digabung dengan prompt sebelumnya & dikirim ulang ke PM.`
+            : `Task ${cur.id} diperbaiki/diperjelas user ("${nextTitle}") & dikirim ulang ke PM.`,
         kind: 'info' as const,
       },
       ...state.logs,
     ].slice(0, 60),
-    handoff: { from: pmActor, to: pmActor, color: COLOR_MAP[pmActor] ?? COLOR_MAP.pm!, label: `${cur.id}: Analisis Ulang PM`, ts: Date.now() },
+    handoff: {
+      from: pmActor,
+      to: pmActor,
+      color: COLOR_MAP[pmActor] ?? COLOR_MAP.pm!,
+      label: wasDone ? `${cur.id}: Revisi Lanjutan PM` : `${cur.id}: Analisis Ulang PM`,
+      ts: Date.now(),
+    },
   };
 }
 
@@ -614,8 +642,14 @@ export function markNextPmReject(state: WorkflowSimState, reject = true): Workfl
   };
 }
 
-export function confirmDbAdjusted(state: WorkflowSimState, note?: string, time = '09:30'): WorkflowSimState {
-  const cur = state.tickets.find((t) => t.id === state.activeTicketId);
+export function confirmDbAdjusted(
+  state: WorkflowSimState,
+  note?: string,
+  time = '09:30',
+  ticketId?: string,
+): WorkflowSimState {
+  const targetId = ticketId || state.activeTicketId;
+  const cur = state.tickets.find((t) => t.id === targetId);
   if (!cur) return state;
   const app = findApp(cur.appKey);
   const msg = note?.trim() || `Penyesuaian database (${app.mcpDb}) telah selesai kita lakukan manual untuk ${cur.id}.`;
@@ -780,6 +814,21 @@ export function deleteManualTicket(
   };
 }
 
+export interface AmoraTicketSyncPatch {
+  title?: string;
+  pdam?: string;
+  appKey?: string;
+  kind?: TicketKind;
+  startDate?: string;
+  deadline?: string;
+  epic?: string;
+  categories?: string[];
+  assignees?: string[];
+  watchers?: string[];
+  reporter?: string;
+  requiresDbWrite?: boolean;
+}
+
 export function syncTicketChecklist(
   state: WorkflowSimState,
   ticketId: string,
@@ -790,24 +839,157 @@ export function syncTicketChecklist(
   amoraStage?: WorkflowStage,
   runningTicketId?: string | null,
   time = '08:30',
+  remoteUpdates?: AmoraTicketSyncPatch,
 ): { state: WorkflowSimState; changed: boolean; stageSynced?: boolean } {
   const cur = state.tickets.find((t) => t.id === ticketId);
   if (!cur) return { state, changed: false };
+  const isRunningThis = Boolean(runningTicketId && cur.id === runningTicketId);
+  const canApplyRemote = Boolean(remoteUpdates) && !isRunningThis;
+
+  // Pertahankan lampiran lokal hasil upload manual Kantor AI bila ada
+  const manualLocalAtts = (cur.attachments || []).filter(
+    (a): a is TicketAttachment => typeof a === 'object' && a !== null && a.source === 'manual_upload' && Boolean(a.localPath),
+  );
+  const incomingAtts = attachments !== undefined ? attachments : undefined;
+  const mergedAtts =
+    incomingAtts !== undefined
+      ? [
+          ...incomingAtts,
+          ...manualLocalAtts.filter((m) => !incomingAtts.some((x) => typeof x === 'object' && x?.localPath === m.localPath)),
+        ]
+      : undefined;
+
   const prevSer = JSON.stringify(cur.checklist || []);
   const nextSer = JSON.stringify(checklist || []);
   const prevAttSer = JSON.stringify(cur.attachments || []);
-  const nextAttSer = JSON.stringify(attachments || []);
+  const nextAttSer = JSON.stringify(mergedAtts || []);
   const prevCmtSer = JSON.stringify(cur.amoraComments || []);
   const nextCmtSer = JSON.stringify(amoraComments || []);
-  const nextDesc = description?.trim() || undefined;
-  const descChanged = Boolean(nextDesc && nextDesc !== cur.description);
-  const attChanged = Boolean(attachments && prevAttSer !== nextAttSer);
+  const nextDesc = description !== undefined ? description.trim() || undefined : undefined;
+  const descChanged = canApplyRemote
+    ? nextDesc !== (cur.description || undefined)
+    : Boolean(nextDesc && nextDesc !== cur.description);
+  const attChanged = Boolean(mergedAtts !== undefined && prevAttSer !== nextAttSer);
   const cmtChanged = Boolean(amoraComments && prevCmtSer !== nextCmtSer);
+  const checklistChanged = !isRunningThis && prevSer !== nextSer;
+
+  const editedFields: string[] = [];
+  if (checklistChanged) editedFields.push('checklist');
+  if (descChanged) editedFields.push('deskripsi');
+  if (attChanged) editedFields.push('lampiran');
+
+  let nextTitle = cur.title;
+  let nextOriginalTitle = cur.originalTitle;
+  let nextPdam = cur.pdam;
+  let nextAppKey = cur.appKey;
+  let nextKind = cur.kind;
+  let nextStartDate = cur.startDate;
+  let nextDeadline = cur.deadline;
+  let nextEpic = cur.epic;
+  let nextCategories = cur.categories;
+  let nextAssignees = cur.assignees;
+  let nextWatchers = cur.watchers;
+  let nextReporter = cur.reporter;
+  let nextRequiresDbWrite = cur.requiresDbWrite;
+  let metaChanged = false;
+
+  if (canApplyRemote && remoteUpdates) {
+    const remoteTitle = remoteUpdates.title?.trim();
+    if (remoteTitle) {
+      const hasClarifs = Boolean(cur.clarifications && cur.clarifications.length > 0);
+      if (hasClarifs) {
+        const curBase = (cur.originalTitle || cur.title).trim();
+        if (remoteTitle !== curBase) {
+          nextOriginalTitle = remoteTitle;
+          nextTitle = buildMergedClarifiedTitle(
+            remoteTitle,
+            cur.clarifications!.map((c) => c.answer),
+          );
+          metaChanged = true;
+          editedFields.push('judul');
+        }
+      } else if (remoteTitle !== cur.title) {
+        nextTitle = remoteTitle;
+        if (cur.originalTitle) nextOriginalTitle = remoteTitle;
+        metaChanged = true;
+        editedFields.push('judul');
+      }
+    }
+
+    const rPdam = remoteUpdates.pdam?.trim();
+    if (rPdam && rPdam !== cur.pdam) {
+      nextPdam = rPdam;
+      metaChanged = true;
+      editedFields.push('PDAM');
+    }
+
+    if (remoteUpdates.appKey) {
+      const resolvedApp = findApp(remoteUpdates.appKey).key;
+      if (resolvedApp !== cur.appKey) {
+        nextAppKey = resolvedApp;
+        metaChanged = true;
+        editedFields.push('aplikasi');
+      }
+    }
+
+    if (remoteUpdates.kind && remoteUpdates.kind !== cur.kind) {
+      nextKind = remoteUpdates.kind;
+      metaChanged = true;
+      editedFields.push('jenis');
+    }
+
+    const normOptStr = (v?: string) => (v && v.trim() ? v.trim() : undefined);
+    const rStart = normOptStr(remoteUpdates.startDate);
+    if (rStart !== (cur.startDate || undefined)) {
+      nextStartDate = rStart;
+      metaChanged = true;
+    }
+    const rDeadline = normOptStr(remoteUpdates.deadline);
+    if (rDeadline !== (cur.deadline || undefined)) {
+      nextDeadline = rDeadline;
+      metaChanged = true;
+      editedFields.push('deadline');
+    }
+    const rEpic = normOptStr(remoteUpdates.epic);
+    if (rEpic !== (cur.epic || undefined)) {
+      nextEpic = rEpic;
+      metaChanged = true;
+    }
+
+    const normArr = (arr?: string[]) => (Array.isArray(arr) && arr.length ? arr : undefined);
+    const rCats = normArr(remoteUpdates.categories);
+    if (JSON.stringify(rCats || []) !== JSON.stringify(cur.categories || [])) {
+      nextCategories = rCats;
+      metaChanged = true;
+      editedFields.push('kategori');
+    }
+    const rAss = normArr(remoteUpdates.assignees);
+    if (JSON.stringify(rAss || []) !== JSON.stringify(cur.assignees || [])) {
+      nextAssignees = rAss;
+      metaChanged = true;
+    }
+    const rWat = normArr(remoteUpdates.watchers);
+    if (JSON.stringify(rWat || []) !== JSON.stringify(cur.watchers || [])) {
+      nextWatchers = rWat;
+      metaChanged = true;
+    }
+
+    const rRep = remoteUpdates.reporter?.trim();
+    if (rRep && rRep !== cur.reporter) {
+      nextReporter = rRep;
+      metaChanged = true;
+    }
+
+    if (remoteUpdates.requiresDbWrite && !cur.requiresDbWrite) {
+      nextRequiresDbWrite = true;
+      metaChanged = true;
+    }
+  }
 
   let nextStage = cur.stage;
   let stageSynced = false;
   let stageLog: WorkflowLog | null = null;
-  if (amoraStage && amoraStage in STAGE_INFO && cur.id !== runningTicketId) {
+  if (amoraStage && amoraStage in STAGE_INFO && !isRunningThis) {
     const curCol = ticketKanbanColumn(cur, runningTicketId);
     const remoteCol = ticketKanbanColumn({ id: cur.id, stage: amoraStage });
     if (curCol !== remoteCol) {
@@ -828,26 +1010,57 @@ export function syncTicketChecklist(
     }
   }
 
-  if (prevSer === nextSer && !descChanged && !attChanged && !cmtChanged && !stageSynced) {
+  if (!checklistChanged && !descChanged && !attChanged && !cmtChanged && !stageSynced && !metaChanged) {
     return { state, changed: false };
   }
-  const nextTickets = state.tickets.map((t) =>
-    t.id === cur.id
+
+  const uniqueEdited = [...new Set(editedFields)];
+  const editLog: WorkflowLog | null =
+    canApplyRemote && uniqueEdited.length > 0 && !stageSynced
       ? {
-          ...t,
-          stage: nextStage,
-          checklist: checklist.length ? checklist : undefined,
-          ...(nextDesc ? { description: nextDesc } : {}),
-          ...(attachments !== undefined ? { attachments: attachments.length ? attachments : undefined } : {}),
-          ...(amoraComments !== undefined ? { amoraComments: amoraComments.length ? amoraComments : undefined } : {}),
+          id: `log-amora-edit-${Date.now()}-${cur.id}`,
+          ticketId: cur.id,
+          time,
+          stepNo: 'Amora',
+          from: 'Amora',
+          to: 'Kanban Board',
+          message: `Task ${cur.id} diperbarui sesuai perubahan di Amora (${uniqueEdited.join(', ')}).`,
+          kind: 'info' as const,
         }
-      : t,
-  );
+      : null;
+
+  const nextTickets = state.tickets.map((t) => {
+    if (t.id !== cur.id) return t;
+    const baseUpdated: MaintenanceTicket = {
+      ...t,
+      title: nextTitle,
+      pdam: nextPdam,
+      appKey: nextAppKey,
+      kind: nextKind,
+      reporter: nextReporter,
+      requiresDbWrite: nextRequiresDbWrite,
+      stage: nextStage,
+      checklist: isRunningThis ? t.checklist : checklist.length ? checklist : undefined,
+      description: canApplyRemote ? nextDesc : nextDesc || t.description,
+      startDate: nextStartDate,
+      deadline: nextDeadline,
+      epic: nextEpic,
+      categories: nextCategories,
+      assignees: nextAssignees,
+      watchers: nextWatchers,
+      ...(mergedAtts !== undefined ? { attachments: mergedAtts.length ? mergedAtts : undefined } : {}),
+      ...(amoraComments !== undefined ? { amoraComments: amoraComments.length ? amoraComments : undefined } : {}),
+    };
+    if (nextOriginalTitle) baseUpdated.originalTitle = nextOriginalTitle;
+    return baseUpdated;
+  });
+
+  const extraLogs = [stageLog, editLog].filter((x): x is WorkflowLog => Boolean(x));
   return {
     state: {
       ...state,
       tickets: nextTickets,
-      ...(stageLog ? { logs: [stageLog, ...state.logs].slice(0, 60) } : {}),
+      ...(extraLogs.length > 0 ? { logs: [...extraLogs, ...state.logs].slice(0, 60) } : {}),
     },
     changed: true,
     stageSynced,
@@ -862,9 +1075,189 @@ export function markNextQaFail(state: WorkflowSimState, fail = true): WorkflowSi
   };
 }
 
+const SQL_STATEMENT_RE =
+  /\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMPORARY\s+)?(?:TABLE|VIEW|INDEX|UNIQUE\s+INDEX|FULLTEXT\s+INDEX|FUNCTION|PROCEDURE|TRIGGER|EVENT)|ALTER\s+TABLE|DROP\s+(?:TABLE|VIEW|INDEX|PROCEDURE|FUNCTION|TRIGGER)|RENAME\s+TABLE|INSERT\s+(?:IGNORE\s+)?INTO|UPDATE\s+[`\w.]+\s+SET|DELETE\s+FROM|TRUNCATE\s+(?:TABLE\s+)?[`\w.]+|REPLACE\s+INTO)\b/i;
+
+const NO_DB_CHANGE_RE =
+  /^(?:tanpa|tidak\s+ada|nihil|none|no)\s+(?:perubahan\s+)?(?:skema\s+|struktur\s+)?(?:db|database)\b|^-\s*$/i;
+
+const DB_SUMMARY_NEED_RE =
+  /\b(tabel\s+baru|buat\s+tabel|pembuatan\s+tabel|migrasi|migration|perlu\s+(?:migrasi|pembuatan|penambahan|ubah|perubahan|alter|create|update|insert|eksekusi)\b.*\b(?:tabel|kolom|db|database|sp|stored\s+proc|trigger|view|index|indeks)|alter\s+table|create\s+table|tambah\s+kolom|kolom\s+baru|stored\s+procedure|\bsp_[a-z0-9_]+\b|trigger|view\s+baru|seed\s+data)\b/i;
+
+const EXPLICIT_TASK_SCHEMA_RE =
+  /\b(tabel\s+baru|buat\s+tabel|buatkan\s+tabel|dibuat(?:kan)?\s+tabel\s+baru|diibuat\s+tabel\s+baru|create\s+table|alter\s+table|tambah\s+kolom|kolom\s+baru|migrasi\s+(?:tabel|db|database|kolom)|perlu\s+migrasi|pembuatan\s+tabel|ubah\s+struktur\s+(?:tabel|db)|stored\s+procedure|buat\s+trigger)\b/i;
+
+const NEW_MODULE_RE =
+  /\b(modul\s+baru|module\s+baru|penambahan\s+modull?e?\b|buat(?:kan)?\s+modull?e?\b|tambah(?:kan)?\s+modull?e?\b|menu\s+baru)\b/i;
+
+const NO_MENU_CHANGE_RE =
+  /\b(tanpa\s+(?:menu|otorisasi|system_menu|ubah\s+menu)|api\s+only|tanpa\s+daftar\s+menu)\b/i;
+
+/** Pastikan SQL mengandung registrasi `system_menu` sekaligus `system_menu_otorisasi` untuk modul baru. */
+export function hasSystemMenuAndAuthSql(sql?: string | null): boolean {
+  const clean = normalizeSqlQuery(sql);
+  if (!clean) return false;
+  return /\bsystem_menu\b/i.test(clean) && /\bsystem_menu_otorisasi\b/i.test(clean);
+}
+
+/** Rapikan teks SQL siap eksekusi manual (hilangkan wrapper markdown bila ada). */
+export function normalizeSqlQuery(raw?: string | null): string | null {
+  let clean = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!clean) return null;
+  const fenced = clean.match(/^```(?:sql|mysql)?\s*\n([\s\S]*?)\n```$/i);
+  if (fenced) clean = fenced[1]!.trim();
+  if (!clean || NO_DB_CHANGE_RE.test(clean)) return null;
+  return clean;
+}
+
+/** Pastikan string benar-benar memuat statement SQL DDL/DML yang bisa dieksekusi operator. */
+export function looksLikeSqlStatements(text?: string | null): boolean {
+  const clean = normalizeSqlQuery(text);
+  if (!clean) return false;
+  return SQL_STATEMENT_RE.test(clean);
+}
+
+/** Ekstrak blok/statement SQL dari teks laporan agent bila tidak dikirim terpisah. */
+export function extractSqlFromText(raw?: string | null): string | null {
+  const clean = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!clean) return null;
+
+  const fencedMatches = [...clean.matchAll(/```(?:sql|mysql)?\s*\n([\s\S]*?)\n```/gi)]
+    .map((m) => normalizeSqlQuery(m[1]))
+    .filter((s): s is string => Boolean(s && looksLikeSqlStatements(s)));
+  if (fencedMatches.length > 0) {
+    return fencedMatches.join('\n\n');
+  }
+
+  const labelMatch = clean.match(/(?:^|\n|\s\|\s)(?:DB_QUERY|SQL_QUERY|QUERY\s*SQL|SQL|DB)\s*:\s*([\s\S]*)$/i);
+  if (labelMatch) {
+    let tail = labelMatch[1]!.trim();
+    const nextSep = tail.search(/\s+\|\s+(?:Ringkasan|Branch|File|QA)\s*:/i);
+    if (nextSep > 0) tail = tail.slice(0, nextSep).trim();
+    if (looksLikeSqlStatements(tail)) {
+      return normalizeSqlQuery(tail);
+    }
+  }
+
+  if (looksLikeSqlStatements(clean) && /^(?:CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|TRUNCATE|REPLACE|RENAME|DELIMITER|--|\/\*)/im.test(clean)) {
+    return normalizeSqlQuery(clean);
+  }
+  return null;
+}
+
+/** Ekstrak teks bagian `DB:` dari ringkasan laporan terstruktur. */
+export function extractDbSectionNote(summary?: string | null): string | null {
+  const clean = String(summary || '').replace(/\r\n?/g, '\n').trim();
+  if (!clean) return null;
+  if (clean.includes(' | ')) {
+    for (const part of clean.split(' | ').map((s) => s.trim())) {
+      if (/^DB:\s*/i.test(part)) {
+        return part.replace(/^DB:\s*/i, '').trim() || null;
+      }
+    }
+  }
+  const m = clean.match(/(?:^|\n)DB:\s*([^\n]+)/i);
+  return m ? m[1]!.trim() : null;
+}
+
+/** Deteksi apakah task memerlukan/berhubungan dengan perubahan database atau modul baru sehingga agent wajib melampirkan SQL query. */
+export function detectDbMigrationNeed(input: {
+  title?: string | null;
+  description?: string | null;
+  checklist?: readonly { text?: string }[] | null;
+  summary?: string | null;
+  requiresDbWrite?: boolean;
+  existingDbQuery?: string | null;
+  latestFollowUp?: string | null;
+  diffHints?: {
+    addedModels?: readonly string[];
+    addedControllers?: readonly string[];
+    sqlFilesText?: string | null;
+  } | null;
+}): { required: boolean; requiresMenuSql: boolean; reason: string | null } {
+  const dbNote = extractDbSectionNote(input.summary);
+  const noDbClaim = Boolean(dbNote && NO_DB_CHANGE_RE.test(dbNote));
+  const checklistText = Array.isArray(input.checklist) ? input.checklist.map((c) => String(c?.text || '')).join(' ') : '';
+  const ticketText = [input.title, input.description, checklistText].filter(Boolean).join('\n');
+  const summaryStr = String(input.summary || '');
+  const addedModels = Array.isArray(input.diffHints?.addedModels) ? input.diffHints!.addedModels : [];
+  const addedControllers = Array.isArray(input.diffHints?.addedControllers) ? input.diffHints!.addedControllers : [];
+  const noMenuClaim = NO_MENU_CHANGE_RE.test(`${summaryStr}\n${dbNote || ''}`);
+
+  // Jika ini revisi lanjutan setelah task sebelumnya sudah punya SQL lengkap (dan revisi tidak menambah model/controller/tabel baru),
+  // izinkan laporan "DB: tanpa perubahan skema DB" tanpa mewajibkan penulisan ulang query lama.
+  const followUpTxt = String(input.latestFollowUp || '').trim();
+  if (
+    followUpTxt &&
+    looksLikeSqlStatements(input.existingDbQuery) &&
+    noDbClaim &&
+    addedModels.length === 0 &&
+    addedControllers.length === 0 &&
+    !EXPLICIT_TASK_SCHEMA_RE.test(followUpTxt) &&
+    !NEW_MODULE_RE.test(followUpTxt)
+  ) {
+    return { required: false, requiresMenuSql: false, reason: null };
+  }
+
+  const requiresMenuSql = Boolean(
+    !noMenuClaim &&
+      (addedControllers.length > 0 || NEW_MODULE_RE.test(ticketText) || NEW_MODULE_RE.test(summaryStr)),
+  );
+
+  if (dbNote && !noDbClaim && (DB_SUMMARY_NEED_RE.test(dbNote) || looksLikeSqlStatements(dbNote))) {
+    return {
+      required: true,
+      requiresMenuSql,
+      reason: `Laporan menyebut perubahan database ("${dbNote.slice(0, 120)}").`,
+    };
+  }
+
+  if (addedModels.length > 0 && (EXPLICIT_TASK_SCHEMA_RE.test(ticketText) || (dbNote && !noDbClaim))) {
+    return {
+      required: true,
+      requiresMenuSql,
+      reason: `Model baru (${addedModels.slice(0, 3).join(', ')}) terdeteksi bersama kebutuhan perubahan skema DB.`,
+    };
+  }
+
+  if (EXPLICIT_TASK_SCHEMA_RE.test(ticketText) && (!dbNote || !noDbClaim)) {
+    return {
+      required: true,
+      requiresMenuSql,
+      reason: 'Deskripsi / klarifikasi task meminta pembuatan atau perubahan skema database.',
+    };
+  }
+
+  if (requiresMenuSql) {
+    return {
+      required: true,
+      requiresMenuSql: true,
+      reason:
+        addedControllers.length > 0
+          ? `Module baru (${addedControllers.slice(0, 2).join(', ')}) membutuhkan registrasi system_menu & system_menu_otorisasi.`
+          : 'Task membuat module baru yang wajib menyertakan SQL system_menu & system_menu_otorisasi.',
+    };
+  }
+
+  if (input.requiresDbWrite && (!dbNote || !noDbClaim)) {
+    return { required: true, requiresMenuSql: false, reason: 'Task ditandai memerlukan penyesuaian database.' };
+  }
+
+  return { required: false, requiresMenuSql: false, reason: null };
+}
+
 export function advanceSimulation(
   state: WorkflowSimState,
-  opts?: { ticketId?: string; failQa?: boolean; rejectPm?: boolean; reason?: string; summary?: string; time?: string; toStage?: WorkflowStage },
+  opts?: {
+    ticketId?: string;
+    failQa?: boolean;
+    rejectPm?: boolean;
+    reason?: string;
+    summary?: string;
+    dbQuery?: string | null;
+    time?: string;
+    toStage?: WorkflowStage;
+  },
 ): WorkflowSimState {
   if (opts?.toStage) {
     const targetId = opts.ticketId ?? state.activeTicketId;
@@ -899,6 +1292,11 @@ export function advanceSimulation(
   let devBranch = cur.devBranch;
   let mergeStatus = cur.mergeStatus;
   let reportSummary = cur.reportSummary;
+  let dbQuery = cur.dbQuery ?? null;
+  let requiresDbWrite = cur.requiresDbWrite;
+  let dbAdjustedByUser = cur.dbAdjustedByUser;
+  let dbAdjustmentNote = cur.dbAdjustmentNote;
+  const incomingSql = normalizeSqlQuery(opts?.dbQuery) || extractSqlFromText(opts?.summary);
   let logMsg = '';
   let stepNo = '';
   let from = STAGE_INFO[cur.stage].owner;
@@ -991,6 +1389,10 @@ export function advanceSimulation(
     }
   } else if (cur.stage === 'tech_doc') {
     nextStage = 'pm_approve';
+    if (incomingSql) {
+      if (cur.dbQuery && incomingSql !== cur.dbQuery) dbAdjustedByUser = false;
+      dbQuery = incomingSql;
+    }
     reportSummary =
       opts?.summary?.trim() ||
       `Laporan Selesai ${cur.id}: Perbaikan ${cur.kind.toUpperCase()} "${cur.title}" (${cur.pdam} - ${app.nama}, branch ${devBranch ?? '-'}) lolos QA (${reworkCount}x revisi) & terdokumentasi di ${app.knowledgeFile}.`;
@@ -1002,6 +1404,16 @@ export function advanceSimulation(
   } else if (cur.stage === 'pm_approve') {
     nextStage = 'done';
     mergeStatus = 'ready_for_merge';
+    if (incomingSql) {
+      if (cur.dbQuery && incomingSql !== cur.dbQuery) dbAdjustedByUser = false;
+      dbQuery = incomingSql;
+    }
+    if (dbQuery) {
+      requiresDbWrite = true;
+      if (!dbAdjustedByUser) {
+        dbAdjustmentNote = `Tersedia query SQL eksekusi manual (${app.mcpDb}). Salin & jalankan di database lalu klik "Tandai Selesai".`;
+      }
+    }
     stepNo = 'Selesai';
     from = 'pm';
     to = 'pm';
@@ -1018,6 +1430,10 @@ export function advanceSimulation(
     reworkCount,
     forceQaFail,
     qaNotes,
+    requiresDbWrite,
+    dbAdjustedByUser,
+    dbAdjustmentNote,
+    dbQuery,
     devBranch,
     mergeStatus,
     reportSummary,
@@ -1452,18 +1868,26 @@ export interface ParsedReportSections {
   files: ParsedReportFile[];
   qaChecks: string[];
   dbNote: string | null;
+  dbQuery: string | null;
 }
 
 /** Ubah teks laporan Technical Writer (baik format paragraf maupun terstruktur) menjadi bagian-bagian rapi. */
-export function parseReportSections(raw: string, ticket?: Pick<MaintenanceTicket, 'id' | 'title'>): ParsedReportSections {
-  const clean = String(raw || '').trim();
-  const commitMatch = clean.match(/\bcommit\s+([0-9a-f]{6,12})\b/i);
+export function parseReportSections(
+  raw: string,
+  ticket?: (Pick<MaintenanceTicket, 'id' | 'title'> & { dbQuery?: string | null }) | null,
+): ParsedReportSections {
+  const clean = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  const explicitSql = normalizeSqlQuery(ticket?.dbQuery);
+  const inlineSql = extractSqlFromText(clean);
+  const dbQuery = explicitSql || inlineSql || null;
+  const bodyWithoutFencedSql = clean.replace(/```(?:sql|mysql)?\s*\n[\s\S]*?\n```/gi, '').trim();
+  const commitMatch = bodyWithoutFencedSql.match(/\bcommit\s+([0-9a-f]{6,12})\b/i);
   const commitHash = commitMatch ? commitMatch[1]! : null;
 
   // Ekstrak daftar file berubah seperti `app/.../Controller.php (keterangan)`
   const files: ParsedReportFile[] = [];
-  const fileRegex = /(?:app|knowledge|src|server)\/[A-Za-z0-9_./-]+\.(?:php|volt|js|ts|tsx|md|json|css)(?:\s*\([^)]*\))?/g;
-  for (const m of clean.matchAll(fileRegex)) {
+  const fileRegex = /(?:app|knowledge|src|server)\/[A-Za-z0-9_./-]+\.(?:php|volt|js|ts|tsx|md|json|css|sql)(?:\s*\([^)]*\))?/g;
+  for (const m of bodyWithoutFencedSql.matchAll(fileRegex)) {
     const token = m[0];
     const parenIdx = token.indexOf('(');
     const filePath = (parenIdx > -1 ? token.slice(0, parenIdx) : token).trim();
@@ -1477,8 +1901,8 @@ export function parseReportSections(raw: string, ticket?: Pick<MaintenanceTicket
   const qaChecks: string[] = [];
   let dbNote: string | null = null;
 
-  if (clean.includes(' | ')) {
-    for (const part of clean.split(' | ').map((s) => s.trim())) {
+  if (bodyWithoutFencedSql.includes(' | ')) {
+    for (const part of bodyWithoutFencedSql.split(' | ').map((s) => s.trim())) {
       if (/^Ringkasan:/i.test(part)) ringkasan = part.replace(/^Ringkasan:\s*/i, '');
       else if (/^QA:/i.test(part)) {
         part
@@ -1487,19 +1911,22 @@ export function parseReportSections(raw: string, ticket?: Pick<MaintenanceTicket
           .filter(Boolean)
           .forEach((x) => qaChecks.push(x.replace(/\.$/, '')));
       } else if (/^DB:/i.test(part)) {
-        dbNote = part.replace(/^DB:\s*/i, '').replace(/\.$/, '');
+        const rawDb = part.replace(/^DB:\s*/i, '').trim();
+        dbNote = looksLikeSqlStatements(rawDb)
+          ? 'Tersedia query SQL eksekusi manual di bawah.'
+          : rawDb.replace(/\.$/, '');
       }
     }
   }
 
   if (!ringkasan) {
-    const stripped = clean.replace(/^Laporan Selesai\s+[A-Z0-9-]+:\s*/i, '');
+    const stripped = bodyWithoutFencedSql.replace(/^Laporan Selesai\s+[A-Z0-9-]+:\s*/i, '');
     const cutIdx = stripped.search(/\b(Branch:|File berubah|Hasil QA:)/i);
-    ringkasan = (cutIdx > 0 ? stripped.slice(0, cutIdx) : stripped).replace(/[.\s]+$/, '') || ticket?.title || clean;
+    ringkasan = (cutIdx > 0 ? stripped.slice(0, cutIdx) : stripped).replace(/[.\s]+$/, '') || ticket?.title || bodyWithoutFencedSql;
   }
 
   if (qaChecks.length === 0) {
-    const qaMatch = clean.match(/Hasil QA:\s*(.+)$/i);
+    const qaMatch = bodyWithoutFencedSql.match(/Hasil QA:\s*(.+)$/i);
     if (qaMatch) {
       qaMatch[1]!
         .split(/,\s*/)
@@ -1510,14 +1937,16 @@ export function parseReportSections(raw: string, ticket?: Pick<MaintenanceTicket
   }
 
   if (!dbNote) {
-    const dbMatch = clean.match(/((?:tanpa|perlu|ada)\s+perubahan\s+skema\s+DB[^.]*)/i);
+    const dbMatch = bodyWithoutFencedSql.match(/((?:tanpa|perlu|ada)\s+perubahan\s+skema\s+DB[^.]*)/i);
     if (dbMatch) {
       const text = dbMatch[1]!.trim();
       dbNote = text.charAt(0).toUpperCase() + text.slice(1);
+    } else if (dbQuery) {
+      dbNote = 'Tersedia query SQL eksekusi manual di bawah.';
     }
   }
 
-  return { ringkasan, commitHash, files, qaChecks, dbNote };
+  return { ringkasan, commitHash, files, qaChecks, dbNote, dbQuery };
 }
 
 export type KanbanColumnId = 'todo' | 'in_progress' | 'review_qa' | 'done';

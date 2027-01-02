@@ -473,6 +473,8 @@ export function buildChatContextSummary({
         floor: findApp(activeTicketObj.appKey).floor,
         appName: findApp(activeTicketObj.appKey).nama,
         devBranch: activeTicketObj.devBranch || null,
+        hasDbQuery: Boolean(activeTicketObj.dbQuery),
+        dbQuery: activeTicketObj.dbQuery || null,
         checklistDone: Array.isArray(activeTicketObj.checklist)
           ? activeTicketObj.checklist.filter((c) => c.done).length
           : 0,

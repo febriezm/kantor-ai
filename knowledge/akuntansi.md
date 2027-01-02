@@ -12,7 +12,7 @@
 
 > [!IMPORTANT]
 > **Aturan Baku Agen Lantai 2:**
-> 1. **Developer hanya Read DB** via HTTP MCP `db_accis_sukapura_tasik`. Dilarang menulis query mutasi langsung ke DB production/dev; bila butuh perubahan skema/data, sertakan query SQL-nya pada laporan hasil agar dieksekusi operator.
+> 1. **Developer hanya Read DB** via HTTP MCP `db_accis_sukapura_tasik`. Dilarang menulis query mutasi langsung ke DB production/dev; bila task memerlukan/berhubungan dengan database (`CREATE TABLE`, `ALTER TABLE`, `INSERT`, `UPDATE`, `SP`), wajib melampirkan query SQL MySQL lengkap siap copy-paste di field `dbQuery` pada `POST /api/advance` agar dapat disalin dan dieksekusi manual oleh operator. **Khusus module baru**: wajib juga menyertakan query `INSERT INTO system_menu` & `INSERT INTO system_menu_otorisasi` (cek `parent_menu`, `link_menu`, `urutan`, dan `system_role.id` via MCP Read-Only).
 > 2. **Branch Git Terpisah**: Perubahan kode dikerjakan di worktree/branch baru berbasis `development` (`feat/...-akuntansi` atau `fix/...-akuntansi`).
 > 3. **Kesesuaian Codebase**: Selalu ikuti namespace `App\Modules\Defaults\...`, `Core\Facades\*`, `BaseController`, `BaseModel`, dan UI Phoenix Bootstrap 5 (`btn-phoenix-*`, `badge-phoenix-*`, jQuery + DataTables).
 > 4. **Cache Volt**: Perubahan template `.volt` di lingkungan cache wajib memperhatikan aturan clear view cache (`php scripts/clear-view-cache.php`) bila cache view aktif.

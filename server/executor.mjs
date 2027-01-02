@@ -254,7 +254,7 @@ export function parseAgyStreamLine(line) {
 const LIGHT_UI_RE =
   /\b(label|judul|caption|teks|text|typo|ejaan|tulisan|placeholder|tooltip|badge|icon|ikon|warna|style|css|margin|padding|spasi|spacing|align|kolom\s+header|header\s+tabel|tombol|button|rename|ganti\s+nama|ubah\s+nama|ubah\s+kata|perbaiki\s+kata|sembunyikan|hide)\b/i;
 const HEAVY_TASK_RE =
-  /\b(database|db|tabel|table|kolom(?!\s+(?:header|tabel))|migrasi|migration|alter|create\s+table|procedure|stored\s+proc|sp_|trigger|sql|query|join|index|indeks|pdf|excel|word|export|ekspor|cetak|import|impor|rumus|kalkulasi|hitung|posting|unposting|verifikasi|unverif|auth|login|password|bcrypt|rbac|hak\s+akses|upload|api|endpoint|fitur\s+baru|modul\s+baru|crud|stok\s+minus|saldo|selisih|mutasi|jurnal|neraca)\b/i;
+  /\b(database|db|tabel|table|kolom(?!\s+(?:header|tabel))|migrasi|migration|alter|create\s+table|procedure|stored\s+proc|sp_|trigger|sql|query|join|index|indeks|pdf|excel|word|export|ekspor|cetak|import|impor|rumus|kalkulasi|hitung|posting|unposting|verifikasi|unverif|auth|login|password|bcrypt|rbac|hak\s+akses|upload|api|endpoint|fitur\s+baru|modull?\s+baru|module\s+baru|crud|stok\s+minus|saldo|selisih|mutasi|jurnal|neraca)\b/i;
 
 /** Tentukan profil eksekusi ('fast' untuk task UI/teks ringan, 'full' untuk fitur/bug/DB). */
 export function classifyExecutionProfile(ticket, executionSpeed = 'auto') {
@@ -331,25 +331,48 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
     ? `Branch kerja "${branchSlug}" SUDAH aktif & disiapkan oleh worker${workspaceNote} — TIDAK perlu menjalankan git checkout lagi.`
     : `Pastikan berbasis branch development lalu checkout branch baru "${branchSlug}".`;
 
+  const allClarifications = Array.isArray(ticket.clarifications) ? ticket.clarifications : [];
+  const followUpEntries = allClarifications.filter((c) => c?.kind === 'followup');
+  const pmClarifyEntries = allClarifications.filter((c) => c?.kind !== 'followup');
   const hasClarifyHistory = Boolean(
-    (Array.isArray(ticket.clarifications) && ticket.clarifications.length > 0) ||
+    allClarifications.length > 0 ||
       (ticket.originalTitle && ticket.originalTitle !== ticket.title) ||
       (Array.isArray(ticket.pmNotes) && ticket.pmNotes.length > 0),
   );
   const clarifyBlock = hasClarifyHistory
     ? [
-        `LANJUTAN KLARIFIKASI PROMPT SEBELUMNYA (Wajib disambungkan secara utuh):`,
-        `- Prompt Awal User: "${ticket.originalTitle || ticket.title}"`,
-        ...(Array.isArray(ticket.clarifications) && ticket.clarifications.length > 0
-          ? ticket.clarifications.flatMap((c, i) => [
-              `- Pertanyaan PM #${i + 1}: "${c.question || 'Butuh detail tambahan'}"`,
-              `- Lanjutan / Jawaban User #${i + 1}: "${c.answer}"`,
-            ])
-          : Array.isArray(ticket.pmNotes) && ticket.pmNotes.length > 0
-            ? [`- Catatan PM Sebelumnya: "${ticket.pmNotes[ticket.pmNotes.length - 1]}"`]
+        ...(pmClarifyEntries.length > 0
+          ? [
+              `LANJUTAN KLARIFIKASI PROMPT SEBELUMNYA (Wajib disambungkan secara utuh):`,
+              `- Prompt Awal User: "${ticket.originalTitle || ticket.title}"`,
+              ...pmClarifyEntries.flatMap((c, i) => [
+                `- Pertanyaan PM #${i + 1}: "${c.question || 'Butuh detail tambahan'}"`,
+                `- Lanjutan / Jawaban User #${i + 1}: "${c.answer}"`,
+              ]),
+            ]
+          : followUpEntries.length === 0 && Array.isArray(ticket.pmNotes) && ticket.pmNotes.length > 0
+            ? [
+                `LANJUTAN KLARIFIKASI PROMPT SEBELUMNYA (Wajib disambungkan secara utuh):`,
+                `- Prompt Awal User: "${ticket.originalTitle || ticket.title}"`,
+                `- Catatan PM Sebelumnya: "${ticket.pmNotes[ticket.pmNotes.length - 1]}"`,
+              ]
             : []),
+        ...(followUpEntries.length > 0
+          ? [
+              `REVISI / PROMPT LANJUTAN USER SETELAH TASK SELESAI (Lanjutkan dari hasil sebelumnya di branch "${branchSlug}"):`,
+              `- Prompt Awal User: "${ticket.originalTitle || ticket.title}"`,
+              ...(ticket.reportSummary ? [`- Laporan Selesai Sebelumnya: "${ticket.reportSummary}"`] : []),
+              ...(ticket.dbQuery
+                ? [
+                    `- Catatan DB Sebelumnya: Task sudah memiliki SQL sebelumnya; jika revisi ini menambah/mengubah tabel/kolom/menu, sertakan query SQL terbarunya di field "dbQuery". Jika hanya ubah UI/logika tanpa perubahan struktur DB, tulis "DB: tanpa perubahan skema DB".`,
+                  ]
+                : []),
+              ...followUpEntries.map((c, i) => `- Prompt Lanjutan / Revisi User #${i + 1}${c.at ? ` (${c.at} WIB)` : ''}: "${c.answer}"`),
+              `- WAJIB: JANGAN ulang dari nol; periksa kode yang sudah di-commit pada branch "${branchSlug}" lalu kerjakan & sempurnakan sesuai prompt lanjutan terbaru di atas.`,
+            ]
+          : []),
         `- Instruksi Gabungan Sempurna (Acuan Eksekusi): "${ticket.title}"`,
-        `- WAJIB: Gunakan riwayat di atas sebagai kelanjutan langsung dari prompt sebelumnya agar dipahami utuh sebelum memproses tahap berikutnya.`,
+        `- WAJIB: Gunakan seluruh riwayat di atas agar dipahami utuh sebelum memproses tahap berikutnya.`,
       ]
     : [];
 
@@ -385,18 +408,21 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
       `ATURAN EKSEKUSI MODE CEPAT (TASK RINGAN UI/TEKS):`,
       `0. Lanjutkan dari stage="${ticket.stage}" dengan minimal tool call.`,
       `1. PM (bila "intake_pm"/"mapping_pm"):`,
-      `   - Gunakan kandidat file di atas untuk memastikan konteks cukup (JANGAN baca full knowledge/*.md & TIDAK perlu query MCP DB).`,
+      `   - Gunakan kandidat file di atas untuk memastikan konteks cukup (JANGAN baca full knowledge/*.md; akses MCP ${app.mcpDb} secara Read-Only HANYA bila task menyentuh tabel/skema database).`,
       `   - Jika ambigu: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","rejectPm":true,"reason":"<pertanyaan singkat>"} lalu berhenti.`,
       `   - Jika jelas: panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"dev_work"}.`,
       `2. Developer (di ${targetDir}):`,
       `   - ${branchStatusLine}`,
-      `   - Baca & edit bagian yang diperlukan secara presisi (JANGAN merge dev/prod).`,
+      `   - Baca & edit bagian yang diperlukan secara presisi (JANGAN merge dev/prod & DILARANG mengeksekusi mutasi DB langsung).`,
+      `   - Jika task memerlukan atau berhubungan dengan perubahan database (tabel baru, tambah/ubah kolom, index, view, trigger, stored procedure, atau insert/update data master/menu): cek skema referensi Read-Only di ${app.mcpDb} bila perlu dan siapkan QUERY SQL MySQL lengkap siap copy-paste untuk operator.`,
+      `   - KHUSUS MODULE BARU: Jika task membuat module/halaman baru, selain query tabel baru (` + '`CREATE TABLE`' + ` / ` + '`ALTER TABLE`' + `), WAJIB cek ` + '`system_menu`' + ` (kolom ` + '`parent_menu`' + `, ` + '`jenis`' + `, ` + '`link_menu`' + `, ` + '`urutan`' + `) & ` + '`system_role`' + ` (` + '`id`' + `) via ` + '`SELECT`' + ` MCP Read-Only (atau ` + '`information_schema.COLUMNS`' + `) lalu sertakan juga query ` + '`INSERT INTO system_menu`' + ` dan ` + '`INSERT INTO system_menu_otorisasi`' + ` di field "dbQuery".`,
       `   - Setelah edit selesai, panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":${defaultCommitMsgJson},"autoQa":true}. Worker akan meng-commit ke "${branchSlug}" dan menjalankan php -l + node --check otomatis lalu mengembalikan {commitHash, qa}.`,
       `3. Tester QA:`,
       `   - Periksa respons {qa} dari langkah 2. Jika qa.ok=false: panggil {"ticketId":"${ticket.id}","failQa":true}, perbaiki, lalu kirim ulang step 2.`,
       `   - Jika qa.ok=true: panggil POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false}.`,
       `4. Technical Writer & PM Approve (1 panggilan):`,
-      `   - Panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <apa yang diubah> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (ringkasan)> | DB: tanpa perubahan skema DB | QA: <pakai qa.qaSummary>"}.`,
+      `   - Panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <apa yang diubah> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (ringkasan)> | DB: <tanpa perubahan skema DB ATAU ringkasan singkat perubahan DB & menu> | QA: <pakai qa.qaSummary>","dbQuery":"<WAJIB isi query SQL MySQL lengkap siap copy-paste seperti CREATE TABLE / ALTER TABLE / INSERT INTO system_menu / INSERT INTO system_menu_otorisasi jika task butuh DB atau membuat module baru; kosongkan jika tanpa perubahan DB>"}.`,
+      `   - Catatan Wajib DB: Dilarang hanya menulis deskripsi "(perlu migrasi/pembuatan tabel)" tanpa menyertakan SQL executable lengkap (termasuk system_menu & system_menu_otorisasi untuk module baru) pada field "dbQuery".`,
       ...skillsBlock,
     ].join('\n');
   }
@@ -418,13 +444,15 @@ export function buildExecutionPrompt(ticket, baseUrl, rootDir, opts = {}) {
     `   - Jika jelas: panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"dev_work"}.`,
     `2. Developer (di ${targetDir}):`,
     `   - ${branchStatusLine}`,
-    `   - Gunakan HTTP MCP ${app.mcpDb} hanya secara Read-Only. Jika perlu perubahan DB (ALTER/CREATE/INSERT/UPDATE/SP), siapkan QUERY SQL lengkap di bagian "DB:" laporan untuk operator.`,
+    `   - Gunakan HTTP MCP ${app.mcpDb} hanya secara Read-Only (pakai SELECT / information_schema.COLUMNS / tool describe_*; hindari SHOW CREATE TABLE jika ditolak read-only). DILARANG eksekusi mutasi DB langsung. Jika task memerlukan/berhubungan dengan database (tabel baru, ALTER/CREATE/INSERT/UPDATE/SP/trigger), WAJIB susun QUERY SQL MySQL lengkap siap copy-paste (kolom & tipe data sesuai model & skema referensi DB) untuk dikirim di field "dbQuery" pada langkah 4.`,
+    `   - KHUSUS MODULE BARU: Jika task membuat module baru (controller/menu baru), selain query tabel baru, WAJIB periksa system_menu (parent_menu, jenis, link_menu, urutan) & system_role (id) via SELECT MCP Read-Only lalu sertakan juga query INSERT INTO system_menu dan INSERT INTO system_menu_otorisasi di field "dbQuery".`,
     `   - Terapkan perubahan PHP 8.4/Phalcon 5/Volt/JS sesuai standar proyek & aturan Read-Only DB, lalu kirim ke QA via POST ${advanceUrl} {"ticketId":"${ticket.id}","autoCommit":true,"commitMessage":${defaultCommitMsgJson},"autoQa":true} (JANGAN merge dev/prod).`,
     `3. Tester QA:`,
     `   - Periksa hasil {qa} (php -l, node --check, DB Write Guard) + git diff (kepatuhan standar proyek) & MCP Read-Only bila perlu.`,
     `   - Jika ada error/bug atau qa.ok=false: POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":true}, perbaiki, kirim ulang. Bila lolos: POST ${advanceUrl} {"ticketId":"${ticket.id}","failQa":false}.`,
     `4. Technical Writer & PM Approve (1 panggilan):`,
-    `   - Perbarui MODULE.md modul target (jika ada) lalu panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <ringkasan> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (perubahan)> | DB: <tanpa perubahan DB ATAU query SQL lengkap> | QA: <hasil qa.qaSummary, diff, kepatuhan standar proyek, & cek MCP>"}.`,
+    `   - Perbarui MODULE.md modul target (jika ada) lalu panggil SEKALI POST ${advanceUrl} {"ticketId":"${ticket.id}","toStage":"done","summary":"Ringkasan: <ringkasan> | Branch: ${branchSlug} (commit <commitHash>) | File: <path (perubahan)> | DB: <tanpa perubahan skema DB ATAU ringkasan perubahan DB & menu> | QA: <hasil qa.qaSummary, diff, kepatuhan standar proyek, & cek MCP>","dbQuery":"<WAJIB isi query SQL MySQL lengkap siap copy-paste jika task memerlukan/berhubungan dengan database atau membuat module baru (termasuk system_menu & system_menu_otorisasi); kosongkan jika tanpa perubahan DB>"}.`,
+    `   - Catatan Wajib DB: Bila task butuh pembuatan/perubahan tabel, kolom, index, SP, data master, atau membuat module baru, JANGAN hanya menulis nama tabel/menu atau "(perlu migrasi)" tanpa menyertakan SQL lengkap pada field "dbQuery" (worker menolak selesai bila SQL kosong atau belum ada INSERT system_menu & system_menu_otorisasi untuk module baru).`,
     ...skillsBlock,
   ].join('\n');
 }

@@ -2039,18 +2039,6 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
   font: 600 0.65rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
   cursor: pointer;
 }
-.ko-kanban-btn-diff {
-  padding: 5px 8px;
-  border-radius: 7px;
-  border: 1px solid rgb(56 189 248 / 0.45);
-  background: rgb(14 165 233 / 0.18);
-  color: #bae6fd;
-  font: 700 0.68rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
-  cursor: pointer;
-}
-.ko-kanban-btn-diff:hover {
-  background: rgb(14 165 233 / 0.3);
-}
 .ko-sim-tabs button[aria-selected='true'] {
   background: #3a86ff;
   box-shadow: 0 2px 8px rgb(58 134 255 / 0.35);
@@ -5593,6 +5581,7 @@ a.ko-sim-att-pill:hover {
   position: relative;
   display: grid;
   gap: 7px;
+  min-width: 0;
   padding: 10px 11px;
   border-radius: 12px;
   border: 1px solid rgb(255 255 255 / 0.1);
@@ -5677,26 +5666,45 @@ a.ko-sim-att-pill:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
 }
-.ko-kanban-card-tags span,
-.ko-kanban-card-tags code {
-  padding: 2px 6px;
+.ko-kanban-card-tags > span,
+.ko-kanban-card-tags > code {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
   border-radius: 6px;
   background: rgb(255 255 255 / 0.06);
   border: 1px solid rgb(255 255 255 / 0.08);
   color: #cbd5e1;
   font-size: 0.63rem;
+  line-height: 1.15;
+  max-width: 100%;
+  min-width: 0;
 }
-.ko-kanban-card-tags span.cat {
+.ko-kanban-card-tags > code > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ko-kanban-card-tags > span.cat {
   background: rgb(14 165 233 / 0.14);
   border-color: rgb(56 189 248 / 0.3);
   color: #bae6fd;
   font-weight: 700;
 }
-.ko-kanban-card-tags span.warn {
+.ko-kanban-card-tags > span.warn {
   background: rgb(245 158 11 / 0.15);
   border-color: rgb(251 191 36 / 0.35);
   color: #fde68a;
+  font-weight: 600;
+}
+.ko-kanban-card-tags > span.ok {
+  background: rgb(34 197 94 / 0.18);
+  border-color: rgb(74 222 128 / 0.35);
+  color: #bbf7d0;
+  font-weight: 600;
 }
 .ko-kanban-card-prog {
   height: 3px;
@@ -5711,21 +5719,23 @@ a.ko-sim-att-pill:hover {
 }
 .ko-kanban-card-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding-top: 2px;
+  gap: 6px 8px;
+  padding-top: 3px;
+  min-width: 0;
 }
 .ko-kanban-owner {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 0.66rem;
+  font-weight: 600;
   color: #cbd5e1;
   min-width: 0;
+  flex-shrink: 0;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .ko-kanban-owner i {
   width: 7px;
@@ -5734,15 +5744,20 @@ a.ko-sim-att-pill:hover {
   flex-shrink: 0;
 }
 .ko-kanban-card-acts {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 5px;
-  flex-shrink: 0;
+  flex: 1 1 auto;
+  min-width: 0;
   flex-wrap: wrap;
 }
 .ko-kanban-btn-sub,
 .ko-kanban-btn-exec,
-.ko-kanban-btn-stop {
+.ko-kanban-btn-stop,
+.ko-kanban-btn-diff,
+.ko-kanban-btn-sql,
+.ko-kanban-btn-revisi {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5750,9 +5765,11 @@ a.ko-sim-att-pill:hover {
   height: 26px;
   padding: 0 8px;
   border-radius: 7px;
-  font: 600 0.64rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  font: 600 0.65rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 .ko-kanban-btn-sub {
   border: 1px solid rgb(148 163 184 / 0.3);
@@ -5761,6 +5778,34 @@ a.ko-sim-att-pill:hover {
 }
 .ko-kanban-btn-sub:hover {
   background: rgb(255 255 255 / 0.14);
+}
+.ko-kanban-btn-diff {
+  border: 1px solid rgb(56 189 248 / 0.45);
+  background: rgb(14 165 233 / 0.18);
+  color: #bae6fd;
+}
+.ko-kanban-btn-diff:hover {
+  background: rgb(14 165 233 / 0.32);
+}
+.ko-kanban-btn-sql {
+  border: 1px solid rgb(245 158 11 / 0.48);
+  background: rgb(245 158 11 / 0.16);
+  color: #fde68a;
+}
+.ko-kanban-btn-sql:hover {
+  background: rgb(245 158 11 / 0.3);
+}
+.ko-kanban-btn-revisi {
+  border: 1px solid rgb(96 165 250 / 0.48);
+  background: rgb(59 130 246 / 0.18);
+  color: #bfdbfe;
+}
+.ko-kanban-btn-revisi:hover:not(:disabled) {
+  background: rgb(59 130 246 / 0.34);
+}
+.ko-kanban-btn-revisi:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .ko-kanban-btn-exec {
   border: 1px solid rgb(59 130 246 / 0.55);
@@ -9379,4 +9424,259 @@ a.ko-sim-att-pill:hover {
   .ko-ceo-prompts {
     bottom: 158px;
   }
+}
+
+/* Kartu Query SQL Eksekusi Manual (Laporan Selesai, Diff Modal, & Kanban) */
+.ko-sql-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgb(15 23 42 / 0.88);
+  border: 1px solid rgb(245 158 11 / 0.45);
+  min-width: 0;
+}
+.ko-sql-card.is-done {
+  border-color: rgb(74 222 128 / 0.42);
+}
+.ko-sql-card.is-compact {
+  padding: 8px 10px;
+  gap: 6px;
+}
+.ko-sql-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.ko-sql-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ko-sql-title-wrap b {
+  font-size: 0.72rem;
+  color: #fde68a;
+}
+.ko-sql-card.is-done .ko-sql-title-wrap b {
+  color: #bbf7d0;
+}
+.ko-sql-db-chip {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgb(30 41 59 / 0.9);
+  border: 1px solid rgb(148 163 184 / 0.28);
+  color: #cbd5e1;
+  font-size: 0.64rem;
+}
+.ko-sql-status {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+.ko-sql-status.warn {
+  background: rgb(245 158 11 / 0.18);
+  color: #fcd34d;
+  border: 1px solid rgb(245 158 11 / 0.35);
+}
+.ko-sql-status.ok {
+  background: rgb(34 197 94 / 0.18);
+  color: #86efac;
+  border: 1px solid rgb(74 222 128 / 0.35);
+}
+.ko-sql-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ko-sql-copy-btn,
+.ko-sql-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font: 700 0.67rem/1.1 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.ko-sql-copy-btn {
+  border: 1px solid rgb(96 165 250 / 0.45);
+  background: rgb(37 99 235 / 0.24);
+  color: #dbeafe;
+}
+.ko-sql-copy-btn:hover {
+  background: rgb(37 99 235 / 0.42);
+}
+.ko-sql-copy-btn.is-copied {
+  border-color: rgb(74 222 128 / 0.55);
+  background: rgb(22 163 74 / 0.32);
+  color: #dcfce7;
+}
+.ko-sql-confirm-btn {
+  border: 1px solid rgb(74 222 128 / 0.45);
+  background: rgb(22 163 74 / 0.24);
+  color: #dcfce7;
+}
+.ko-sql-confirm-btn:hover:not(:disabled) {
+  background: rgb(22 163 74 / 0.42);
+}
+.ko-sql-confirm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ko-sql-pre {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: #020617;
+  border: 1px solid rgb(148 163 184 / 0.2);
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.69rem;
+  line-height: 1.48;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: all;
+}
+.ko-sql-card.is-compact .ko-sql-pre {
+  max-height: 160px;
+  font-size: 0.66rem;
+}
+.ko-sql-modal {
+  width: min(680px, calc(100vw - 24px));
+  max-height: min(86dvh, 720px);
+}
+.ko-sql-modal-body {
+  padding: 14px 18px 18px;
+  display: grid;
+  gap: 12px;
+  overflow-y: auto;
+}
+.ko-sql-modal-note {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+.ko-sql-modal-note code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgb(30 41 59 / 0.9);
+  color: #fde68a;
+}
+
+/* Revisi / Prompt Lanjutan setelah Task Selesai */
+.ko-sim-followup {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  background: rgb(59 130 246 / 0.14);
+  border: 1px solid rgb(96 165 250 / 0.42);
+}
+.ko-sim-followup b {
+  color: #bfdbfe;
+}
+.ko-sim-followup code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgb(15 23 42 / 0.7);
+  color: #93c5fd;
+}
+.ko-sim-followup textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid rgb(96 165 250 / 0.4);
+  background: rgb(15 23 42 / 0.86);
+  color: #f8fafc;
+  padding: 7px 9px;
+  font: 500 0.73rem/1.45 'Plus Jakarta Sans', system-ui, sans-serif;
+  resize: vertical;
+  min-height: 54px;
+}
+.ko-sim-followup textarea:focus {
+  outline: none;
+  border-color: #60a5fa;
+}
+.ko-followup-prev {
+  margin-top: 4px;
+  color: #dbeafe !important;
+}
+.ko-followup-modal {
+  width: min(580px, calc(100vw - 24px));
+  max-height: min(86dvh, 720px);
+}
+.ko-followup-prev-box {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgb(15 23 42 / 0.78);
+  border: 1px solid rgb(148 163 184 / 0.22);
+  font-size: 0.74rem;
+}
+.ko-followup-prev-box b {
+  font-size: 0.71rem;
+  color: #93c5fd;
+}
+.ko-followup-prev-box p {
+  margin: 0;
+  color: #e2e8f0;
+  line-height: 1.45;
+}
+.ko-followup-prev-box ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+  color: #cbd5e1;
+}
+.ko-followup-prev-box li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ko-followup-prev-box li time {
+  color: #94a3b8;
+  font-size: 0.66rem;
+  flex-shrink: 0;
+}
+.ko-followup-field {
+  display: grid;
+  gap: 6px;
+}
+.ko-followup-field span {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+.ko-followup-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 9px;
+  border: 1px solid rgb(96 165 250 / 0.42);
+  background: #020617;
+  color: #f8fafc;
+  padding: 9px 11px;
+  font: 500 0.78rem/1.48 'Plus Jakarta Sans', system-ui, sans-serif;
+  resize: vertical;
+  min-height: 92px;
+}
+.ko-followup-field textarea:focus {
+  outline: none;
+  border-color: #60a5fa;
+}
+.ko-followup-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }

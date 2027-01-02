@@ -3,6 +3,7 @@ import AutoNotice from './AutoNotice';
 import type { AiLiveTokenUsage } from './AiSettingCard';
 import DiffModal from './DiffModal';
 import { AppIcon, IconLabel } from './Icons';
+import SqlQueryCard from './SqlQueryCard';
 import type { SkillsSummary } from './SkillsTab';
 import { formatLogStepBadge, printTechnicalReport } from './reportPrint';
 import {
@@ -260,7 +261,7 @@ interface Props {
   onExecuteTicket: (ticketId: string, focusChecklist?: TaskChecklistItem[]) => void;
   onStopExecution: () => void;
   onClarifyTicket: (ticketId: string, clarification: string) => void;
-  onConfirmDb: () => void;
+  onConfirmDb: (ticketId?: string) => void;
   onTriggerAnomali: (appKey?: string) => void;
   onReset: () => void;
   activeFloor?: 1 | 2 | 'all';
@@ -805,7 +806,7 @@ export default function SimPanel({
                         <small>{active.dbAdjustmentNote ?? `Dev hanya Read DB (${activeApp.mcpDb}).`}</small>
                       </div>
                       {!active.dbAdjustedByUser && (
-                        <button type="button" className="ko-sim-primary" onClick={onConfirmDb}>
+                        <button type="button" className="ko-sim-primary" onClick={() => onConfirmDb(active.id)}>
                           <IconLabel icon="check" size={13}>Tandai Selesai</IconLabel>
                         </button>
                       )}
@@ -899,11 +900,13 @@ export default function SimPanel({
                       <button
                         type="button"
                         className="ko-sim-primary"
-                        disabled={aiLocked || !clarifyFollowUp.trim() || isBusyOther || isPreparingThis}
+                        disabled={actionBlocked || !clarifyFollowUp.trim() || isBusyOther || isPreparingThis}
                         onClick={() => onClarifyTicket(active.id, clarifyFollowUp.trim())}
                       >
                         {aiLocked ? (
                           <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                        ) : floorKeyLocked ? (
+                          <IconLabel icon="key" size={13}>{`Kunci Lt. ${targetFloorNum}`}</IconLabel>
                         ) : isPreparingThis ? (
                           <IconLabel icon="loader" size={13}>Menuju Meja &amp; Diam…</IconLabel>
                         ) : (
@@ -1117,6 +1120,17 @@ export default function SimPanel({
                           </div>
                         )}
 
+                        {rep.dbQuery && (
+                          <SqlQueryCard
+                            sql={rep.dbQuery}
+                            dbName={activeApp.mcpDb}
+                            adjusted={active.dbAdjustedByUser}
+                            floorLocked={floorKeyLocked}
+                            onConfirmAdjusted={() => onConfirmDb(active.id)}
+                            compact
+                          />
+                        )}
+
                         <button
                           type="button"
                           className="ko-rep-print-btn"
@@ -1131,6 +1145,55 @@ export default function SimPanel({
                           }
                         >
                           <IconLabel icon="file" size={14}>Cetak Laporan Lengkap</IconLabel>
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {active.stage === 'done' && !isRunningThis && !isPreparingThis && (() => {
+                    const followUps = (active.clarifications || []).filter((c) => c.kind === 'followup');
+                    return (
+                      <div className="ko-sim-gov ko-sim-followup">
+                        <div>
+                          <b>
+                            <IconLabel icon="rotate-ccw" size={14}>
+                              {followUps.length > 0
+                                ? `Revisi / Prompt Lanjutan (${followUps.length}x)`
+                                : 'Revisi / Tambah Prompt Lanjutan'}
+                            </IconLabel>
+                          </b>
+                          <small>
+                            Belum sesuai atau masih ada tambahan? Tulis prompt baru — AI akan melanjutkan pengerjaan pada
+                            branch <code>{active.devBranch || `task ${active.id}`}</code> tanpa menghapus progres sebelumnya.
+                          </small>
+                          {followUps.length > 0 && (
+                            <small className="ko-followup-prev">
+                              Revisi sebelumnya: {followUps.map((c, idx) => `${idx + 1}) ${c.answer}`).join(' · ')}
+                            </small>
+                          )}
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={clarifyFollowUp}
+                          onChange={(e) => setClarifyFollowUp(e.target.value)}
+                          placeholder="Contoh: Tambahkan kolom kode_bon pada tabel & form, lalu jadikan filter Belum Dibuat BKP aktif secara default..."
+                          disabled={actionBlocked || isBusyOther}
+                        />
+                        <button
+                          type="button"
+                          className="ko-sim-primary"
+                          disabled={actionBlocked || !clarifyFollowUp.trim() || isBusyOther || isPreparingThis}
+                          onClick={() => onClarifyTicket(active.id, clarifyFollowUp.trim())}
+                        >
+                          {aiLocked ? (
+                            <IconLabel icon="lock" size={13}>Login Akun Dulu</IconLabel>
+                          ) : floorKeyLocked ? (
+                            <IconLabel icon="key" size={13}>{`Kunci Lt. ${targetFloorNum}`}</IconLabel>
+                          ) : isBusyOther ? (
+                            <IconLabel icon="loader" size={13}>{`Antri (${pendingExecTicketId || execution?.runningTicketId})`}</IconLabel>
+                          ) : (
+                            <IconLabel icon="rotate-ccw" size={13}>Kirim &amp; Eksekusi Revisi</IconLabel>
+                          )}
                         </button>
                       </div>
                     );

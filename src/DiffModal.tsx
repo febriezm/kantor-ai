@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import AutoNotice from './AutoNotice';
 import { useConfirm } from './ConfirmDialog';
 import { AppIcon, IconLabel } from './Icons';
+import SqlQueryCard from './SqlQueryCard';
 import type { WorkflowSimState } from './workflow';
 
 export interface DiffFileEntry {
@@ -17,9 +18,13 @@ export interface TicketDiffResponse {
   ticketId?: string;
   appKey?: string;
   appName?: string;
+  mcpDb?: string;
   mergeStatus?: string | null;
   worktreeCleaned?: boolean;
   alreadyMergedInGit?: boolean;
+  dbQuery?: string | null;
+  requiresDbWrite?: boolean;
+  dbAdjustedByUser?: boolean;
   hasOrigin?: boolean;
   remoteBranchExists?: boolean;
   branchAheadCount?: number;
@@ -65,7 +70,7 @@ function classifyDiffLine(line: string): 'hdr' | 'hunk' | 'add' | 'del' | 'ctx' 
 export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked = false, floorNumber }: Props) {
   const confirm = useConfirm();
   const [loading, setLoading] = useState(false);
-  const [actionBusy, setActionBusy] = useState<'cleanup' | 'push' | null>(null);
+  const [actionBusy, setActionBusy] = useState<'cleanup' | 'push' | 'db' | null>(null);
   const [actionNotice, setActionNotice] = useState<{ kind: 'ok' | 'warn'; text: string; allowForceCleanup?: boolean } | null>(null);
   const [data, setData] = useState<TicketDiffResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +141,31 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
       }
     } catch {
       setActionNotice({ kind: 'warn', text: 'Gagal terhubung ke backend worker saat push branch Git.' });
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleConfirmDb = async () => {
+    if (!ticketId || actionBusy || floorLocked) return;
+    setActionBusy('db');
+    setActionNotice(null);
+    try {
+      const res = await fetch('/api/tickets/db-adjusted', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId }),
+      });
+      const body = await res.json();
+      if (body?.state && onStateSync) onStateSync(body.state);
+      if (!res.ok) {
+        setActionNotice({ kind: 'warn', text: body?.error || 'Gagal menandai penyesuaian DB.' });
+      } else {
+        setData((prev) => (prev ? { ...prev, dbAdjustedByUser: true } : prev));
+        setActionNotice({ kind: 'ok', text: `Query SQL ${ticketId} ditandai sudah dieksekusi di database.` });
+      }
+    } catch {
+      setActionNotice({ kind: 'warn', text: 'Gagal terhubung ke backend worker.' });
     } finally {
       setActionBusy(null);
     }
@@ -307,6 +337,16 @@ export default function DiffModal({ ticketId, onClose, onStateSync, floorLocked 
             </p>
           ) : (
             <>
+              {data?.dbQuery && (
+                <SqlQueryCard
+                  sql={data.dbQuery}
+                  dbName={data.mcpDb}
+                  adjusted={Boolean(data.dbAdjustedByUser)}
+                  floorLocked={floorLocked}
+                  onConfirmAdjusted={() => void handleConfirmDb()}
+                />
+              )}
+
               {files.length > 0 && (
                 <div className="ko-diff-files">
                   {files.map((f) => (

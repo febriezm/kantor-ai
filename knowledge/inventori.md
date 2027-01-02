@@ -11,7 +11,7 @@
 
 > [!IMPORTANT]
 > **Aturan Wajib DB & Git**:
-> 1. **Developer hanya Read DB** via HTTP MCP `db_inventori_sukapura`. Dilarang menulis query mutasi langsung ke DB production/dev; jika task membutuhkan perubahan skema/data (`ALTER`, `CREATE`, `UPDATE`, `SP`), wajib sertakan rancangan SQL-nya agar dieksekusi manual oleh operator.
+> 1. **Developer hanya Read DB** via HTTP MCP `db_inventori_sukapura`. Dilarang menulis query mutasi langsung ke DB production/dev; jika task membutuhkan atau berhubungan dengan database (`CREATE TABLE`, `ALTER TABLE`, `INSERT`, `UPDATE`, `TRIGGER`, `SP`), wajib melampirkan QUERY SQL MySQL lengkap siap copy-paste di field `dbQuery` pada `POST /api/advance` (jangan hanya menuliskan catatan perlu migrasi) agar dieksekusi manual oleh operator. **Khusus module baru**: wajib juga menyertakan query `INSERT INTO system_menu` & `INSERT INTO system_menu_otorisasi` (cek `parent_menu`, `link_menu`, `urutan`, dan `system_role.id` via MCP Read-Only).
 > 2. **Branch Git Terpisah**: Setiap perubahan kode wajib dikerjakan di branch baru dari `development` (mis. `feat/amr-101-inventori`, `fix/amr-102-inventori`). Merge ke `development` / `production` dan `git push` dilakukan manual oleh operator.
 > 3. **Kesesuaian Codebase**: Dilarang mengarang helper, library, route, atau nama tabel/kolom di luar standar proyek di bawah ini.
 

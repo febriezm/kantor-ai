@@ -1020,3 +1020,80 @@ export async function runRepoQaVerification(repoPath, branchSlug = '') {
     qaSummary: checks.join('; '),
   };
 }
+
+/**
+ * Periksa petunjuk perubahan DB & module baru di diff/worktree tiket (file .sql, *Model.php baru, & Controller.php baru).
+ */
+export async function inspectTicketDbDiffHints(repoPath, ticketId = null) {
+  const workDir = ticketId ? resolveTicketWorkDir(repoPath, ticketId) : repoPath;
+  if (!workDir || !fs.existsSync(workDir)) {
+    return { addedModels: [], addedControllers: [], sqlFiles: [], sqlFilesText: null };
+  }
+  const addedModels = [];
+  const addedControllers = [];
+  const sqlFiles = [];
+  const sqlChunks = [];
+  try {
+    const candidateFiles = new Map();
+    const { stdout: porcelain } = await gitCmd(workDir, ['status', '--porcelain']).catch(() => ({ stdout: '' }));
+    for (const line of porcelain.split(/\r?\n/)) {
+      if (!line || line.length < 4) continue;
+      const code = line.slice(0, 2);
+      const rel = line.slice(3).trim().replace(/^"(.*)"$/, '$1');
+      if (!rel || code.includes('D')) continue;
+      candidateFiles.set(rel, code.includes('?') || code.includes('A') ? 'A' : 'M');
+    }
+    const baseRef = await gitCmd(workDir, ['show-ref', '--verify', '--quiet', 'refs/heads/development'])
+      .then(() => 'development')
+      .catch(() => 'HEAD~1');
+    const { stdout: nameStatus } = await gitCmd(workDir, ['diff', '--name-status', `${baseRef}...HEAD`]).catch(() => ({ stdout: '' }));
+    for (const line of nameStatus.split(/\r?\n/)) {
+      const m = line.trim().match(/^([AMDTR])\d*\s+(.+)$/);
+      if (!m || m[1] === 'D') continue;
+      const rel = m[2].trim();
+      if (!candidateFiles.has(rel)) candidateFiles.set(rel, m[1]);
+    }
+
+    for (const [rel, st] of candidateFiles.entries()) {
+      const abs = path.join(workDir, rel);
+      if (!fs.existsSync(abs)) continue;
+      if (/\.sql$/i.test(rel)) {
+        sqlFiles.push(rel);
+        try {
+          const content = fs.readFileSync(abs, 'utf8').trim();
+          if (content && sqlChunks.join('\n').length < 32768) {
+            sqlChunks.push(`-- ${rel}\n${content}`);
+          }
+        } catch {
+          /* abaikan gagal baca .sql */
+        }
+      } else if (st === 'A' && /Model\.php$/i.test(rel)) {
+        try {
+          const content = fs.readFileSync(abs, 'utf8');
+          if (/setSource\s*\(/i.test(content)) {
+            addedModels.push(rel);
+          }
+        } catch {
+          /* abaikan */
+        }
+      } else if (st === 'A' && /Controller\.php$/i.test(rel)) {
+        try {
+          const content = fs.readFileSync(abs, 'utf8');
+          if (/@routeGroup\s*\(/i.test(content) && /\bindexAction\s*\(/i.test(content)) {
+            addedControllers.push(rel);
+          }
+        } catch {
+          /* abaikan */
+        }
+      }
+    }
+  } catch {
+    /* abaikan jika bukan repo git */
+  }
+  return {
+    addedModels,
+    addedControllers,
+    sqlFiles,
+    sqlFilesText: sqlChunks.length > 0 ? sqlChunks.join('\n\n') : null,
+  };
+}

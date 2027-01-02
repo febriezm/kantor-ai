@@ -94,6 +94,7 @@ export function createWorkflowStore(rootDir, optsOrFile) {
             rejectPm: opts.rejectPm,
             reason: opts.reason,
             summary: opts.summary,
+            dbQuery: opts.dbQuery,
             toStage: opts.toStage,
             time: opts.time || hmNow(),
           },
@@ -103,7 +104,7 @@ export function createWorkflowStore(rootDir, optsOrFile) {
       const cur = state.tickets.find((x) => x.id === state.activeTicketId);
       return save(markNextPmReject({ ...state, enabled: true }, !(cur?.forcePmReject)));
     },
-    confirmDb: (note) => save(confirmDbAdjusted(state, note, hmNow())),
+    confirmDb: (note, ticketId) => save(confirmDbAdjusted(state, note, hmNow(), ticketId)),
     mergeBranch: (branch, ticketId, fallbackBranch) =>
       save(mergeTicketBranch(state, branch === 'production' ? 'production' : 'development', hmNow(), ticketId, fallbackBranch)),
     markWorktreeCleaned: (ticketId, cleaned = true) =>
@@ -119,7 +120,7 @@ export function createWorkflowStore(rootDir, optsOrFile) {
       if (out.moved) save(out.state);
       return out;
     },
-    syncTicketChecklist: (ticketId, checklist, description, attachments, amoraComments, amoraStage, runningTicketId) => {
+    syncTicketChecklist: (ticketId, checklist, description, attachments, amoraComments, amoraStage, runningTicketId, remoteUpdates) => {
       const out = syncTicketChecklist(
         state,
         ticketId,
@@ -130,6 +131,7 @@ export function createWorkflowStore(rootDir, optsOrFile) {
         amoraStage,
         runningTicketId,
         hmNow(),
+        remoteUpdates,
       );
       if (out.changed) save(out.state);
       return out;

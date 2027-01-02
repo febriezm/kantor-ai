@@ -1377,11 +1377,15 @@ export async function syncTicketProgressToAmora(env = process.env, ticket, opts 
     }));
   }
 
+  const dbQueryBlock = ticket.dbQuery
+    ? `\n\nQuery SQL Database (Eksekusi Manual):\n\`\`\`sql\n${String(ticket.dbQuery).trim()}\n\`\`\``
+    : '';
+
   if (partialRemaining && ticket.reportSummary) {
     const progLabel = opts.doneCount && opts.totalCount ? `${opts.doneCount}/${opts.totalCount}` : 'Parsial';
     const marker = `[Kantor AI · ${ticket.id} · Checklist ${progLabel}]`;
     const branchLine = ticket.devBranch ? `\nBranch: ${ticket.devBranch}` : '';
-    const commentBody = `${marker} Checklist selesai (${progLabel}; sisa ${opts.remainingPendingCount} belum selesai).\n${ticket.reportSummary}${branchLine}`;
+    const commentBody = `${marker} Checklist selesai (${progLabel}; sisa ${opts.remainingPendingCount} belum selesai).\n${ticket.reportSummary}${branchLine}${dbQueryBlock}`;
     results.comment = await writeBackAmoraComment(env, ticket.externalId, commentBody, marker, floorOpts).catch((e) => ({
       ok: false,
       error: e instanceof Error ? e.message : String(e),
@@ -1389,7 +1393,7 @@ export async function syncTicketProgressToAmora(env = process.env, ticket, opts 
   } else if (ticket.stage === 'done' && ticket.reportSummary) {
     const marker = `[Kantor AI · ${ticket.id}]`;
     const branchLine = ticket.devBranch ? `\nBranch: ${ticket.devBranch}` : '';
-    const commentBody = `${marker} Task selesai diproses.\n${ticket.reportSummary}${branchLine}`;
+    const commentBody = `${marker} Task selesai diproses.\n${ticket.reportSummary}${branchLine}${dbQueryBlock}`;
     results.comment = await writeBackAmoraComment(env, ticket.externalId, commentBody, marker, floorOpts).catch((e) => ({
       ok: false,
       error: e instanceof Error ? e.message : String(e),

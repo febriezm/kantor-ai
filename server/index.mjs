@@ -66,6 +66,7 @@ import {
   commitTicketBranch,
   getGitCredentialsStatus,
   getTicketDiffSnapshot,
+  inspectTicketDbDiffHints,
   mergeTicketWorktreeToBase,
   pushBranchToOrigin,
   resolveAppRepoPath,
@@ -73,7 +74,19 @@ import {
   resolveTicketWorkDir,
   runRepoQaVerification,
 } from './repo-tools.mjs';
-import { APP_CATALOG, OWNER_LABEL, STAGE_INFO, findApp, getClockPartsInZone, roleKeyForApp } from '../src/workflow.ts';
+import {
+  APP_CATALOG,
+  OWNER_LABEL,
+  STAGE_INFO,
+  detectDbMigrationNeed,
+  extractSqlFromText,
+  findApp,
+  getClockPartsInZone,
+  hasSystemMenuAndAuthSql,
+  looksLikeSqlStatements,
+  normalizeSqlQuery,
+  roleKeyForApp,
+} from '../src/workflow.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -991,12 +1004,58 @@ export function createApiHandler(opts = {}) {
           commitResult = await commitTicketBranch(workDir, slug, resolvedCommitMsg);
         }
 
+        const rawDbQuery = typeof body.dbQuery === 'string' ? body.dbQuery : typeof body.sqlQuery === 'string' ? body.sqlQuery : '';
+        let resolvedDbQuery = normalizeSqlQuery(rawDbQuery) || extractSqlFromText(body.summary);
+        if (body.toStage === 'done' && prevTk) {
+          const prevApp = findApp(prevTk.appKey);
+          const dbHints = await inspectTicketDbDiffHints(resolveAppRepoPath(prevApp), prevTk.id).catch(() => null);
+          if (!resolvedDbQuery && dbHints?.sqlFilesText) {
+            resolvedDbQuery = normalizeSqlQuery(dbHints.sqlFilesText);
+          }
+          const hasReportOrExec = Boolean(
+            body.summary || body.dbQuery || body.sqlQuery || executor.getStatus?.()?.runningTicketId === prevTk.id,
+          );
+          if (hasReportOrExec) {
+            const checklistList = Array.isArray(prevTk.checklist) ? prevTk.checklist : [];
+            const pendingChk = checklistList.filter((c) => !c.done);
+            const activeChk = pendingChk.length > 0 ? pendingChk : checklistList;
+            const allCl = Array.isArray(prevTk.clarifications) ? prevTk.clarifications : [];
+            const lastCl = allCl[allCl.length - 1];
+            const dbNeed = detectDbMigrationNeed({
+              title: prevTk.title,
+              description: prevTk.description,
+              checklist: activeChk,
+              summary: body.summary,
+              requiresDbWrite: Boolean(prevTk.requiresDbWrite && !prevTk.dbAdjustedByUser),
+              existingDbQuery: prevTk.dbQuery || null,
+              latestFollowUp: lastCl?.kind === 'followup' ? lastCl.answer : null,
+              diffHints: dbHints,
+            });
+            if (dbNeed.required && !looksLikeSqlStatements(resolvedDbQuery)) {
+              return json(res, 400, {
+                ok: false,
+                requiresDbQuery: true,
+                error: `Task ${prevTk.id} berhubungan dengan database (${dbNeed.reason}). Anda WAJIB melampirkan query SQL MySQL lengkap siap copy-paste di field "dbQuery" pada payload POST /api/advance (mis. CREATE TABLE / ALTER TABLE / INSERT / UPDATE / CREATE PROCEDURE). Gunakan HTTP MCP ${prevApp.mcpDb} secara Read-Only bila perlu mengecek struktur tabel referensi, lalu kirim ulang POST /api/advance beserta "dbQuery".`,
+              });
+            }
+            if (dbNeed.requiresMenuSql && !hasSystemMenuAndAuthSql(resolvedDbQuery)) {
+              return json(res, 400, {
+                ok: false,
+                requiresDbQuery: true,
+                requiresMenuSql: true,
+                error: `Task ${prevTk.id} membuat module baru (${dbNeed.reason}). Selain query tabel baru (bila ada), Anda WAJIB melampirkan query SQL INSERT untuk \`system_menu\` dan \`system_menu_otorisasi\` di dalam field "dbQuery" pada payload POST /api/advance. Cek \`parent_menu\`, \`link_menu\`, \`urutan\` pada \`system_menu\` serta \`id_role\` pada \`system_role\` via MCP ${prevApp.mcpDb} Read-Only, lalu kirim ulang POST /api/advance beserta query lengkapnya.`,
+              });
+            }
+          }
+        }
+
         const nextState = store.advance({
           ticketId: body.ticketId,
           failQa: body.failQa,
           rejectPm: body.rejectPm,
           reason: body.reason,
           summary: body.summary,
+          dbQuery: resolvedDbQuery || undefined,
           toStage: body.toStage,
         });
         const tk = nextState.tickets.find((t) => t.id === targetId);
@@ -1049,6 +1108,7 @@ export function createApiHandler(opts = {}) {
         const clarifyTargetId = body.ticketId || store.get().activeTicketId;
         const clarifyTk = store.get().tickets.find((t) => t.id === clarifyTargetId);
         if (clarifyTk && !checkFloorAccess(req, res, auth, floorOfApp(clarifyTk.appKey)).ok) return;
+        const wasDone = clarifyTk?.stage === 'done';
         const nextState = store.clarify({
           ticketId: body.ticketId,
           title: body.title,
@@ -1058,10 +1118,13 @@ export function createApiHandler(opts = {}) {
         const tk = nextState.tickets.find((t) => t.id === targetId);
         executor.notifyStageProgress?.(tk, 'clarify');
         if (tk?.externalId && body.clarification) {
+          const cmtPrefix = wasDone
+            ? `[Kantor AI · ${tk.id}] Prompt Lanjutan / Revisi dari Operator:`
+            : `[Kantor AI · ${tk.id}] Klarifikasi dari Operator:`;
           writeBackAmoraComment(
             process.env,
             tk.externalId,
-            `[Kantor AI · ${tk.id}] Klarifikasi dari Operator:\n${String(body.clarification).trim()}`,
+            `${cmtPrefix}\n${String(body.clarification).trim()}`,
             '',
             { db, rootDir, appKey: tk.appKey },
           ).catch(() => undefined);
@@ -1080,14 +1143,19 @@ export function createApiHandler(opts = {}) {
             state: store.get(),
           });
         }
-        const curState = store.get();
+        let curState = store.get();
         const targetId = String(body.ticketId || curState.activeTicketId || '');
-        const ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
+        let ticket = curState.tickets.find((t) => t.id === targetId) ?? null;
         if (ticket) {
           const fc = checkFloorAccess(req, res, auth, floorOfApp(ticket.appKey));
           if (!fc.ok) return;
           const opName = fc.floorAccess.floors[String(floorOfApp(ticket.appKey))]?.operator;
           if (opName) db?.logSecurityEvent?.('floor', 'execute_ticket', `${ticket.id} (Lt.${floorOfApp(ticket.appKey)}) oleh ${opName}`);
+          if (typeof body.followUpPrompt === 'string' && body.followUpPrompt.trim()) {
+            curState = store.clarify({ ticketId: ticket.id, clarification: body.followUpPrompt.trim() });
+            ticket = curState.tickets.find((t) => t.id === ticket.id) ?? ticket;
+            executor.notifyStageProgress?.(ticket, 'clarify');
+          }
           store.selectTicket(ticket.id);
           if (ticket.stage !== 'done' && coordinator.isUiActive()) {
             const ownerStage = ticket.stage === 'pm_clarify' ? 'intake_pm' : ticket.stage;
@@ -1121,8 +1189,12 @@ export function createApiHandler(opts = {}) {
           ticketId: tk.id,
           appKey: tk.appKey,
           appName: app.nama,
+          mcpDb: app.mcpDb,
           mergeStatus: tk.mergeStatus || null,
           worktreeCleaned: Boolean(tk.worktreeCleaned),
+          dbQuery: tk.dbQuery || null,
+          requiresDbWrite: Boolean(tk.requiresDbWrite),
+          dbAdjustedByUser: Boolean(tk.dbAdjustedByUser),
           ...diff,
         });
       }
@@ -1266,9 +1338,10 @@ export function createApiHandler(opts = {}) {
 
       if (req.method === 'POST' && p === '/api/tickets/db-adjusted') {
         const body = await readBody(req);
-        const activeTk = store.get().tickets.find((t) => t.id === store.get().activeTicketId);
+        const targetId = String(body.ticketId || store.get().activeTicketId || '');
+        const activeTk = store.get().tickets.find((t) => t.id === targetId);
         if (activeTk && !checkFloorAccess(req, res, auth, floorOfApp(activeTk.appKey)).ok) return;
-        return json(res, 200, { state: store.confirmDb(body.note) });
+        return json(res, 200, { state: store.confirmDb(body.note, targetId || undefined) });
       }
 
       if (req.method === 'POST' && p === '/api/tickets/merge') {
@@ -2106,10 +2179,16 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
   const existingByExternal = new Map(
     curTickets.filter((t) => t.externalId).map((t) => [`${t.appKey}:${t.externalId}`, t]),
   );
+  const existingByExternalIdOnly = new Map(
+    curTickets.filter((t) => t.externalId && /^\d+$/.test(String(t.externalId).trim())).map((t) => [String(t.externalId).trim(), t]),
+  );
   let updated = 0;
   for (const tk of sync.tasks || []) {
     if (!tk.externalId) continue;
-    const existing = existingByExternal.get(`${tk.appKey}:${tk.externalId}`);
+    const extStr = String(tk.externalId).trim();
+    const existing =
+      existingByExternal.get(`${tk.appKey}:${extStr}`) ||
+      (/^\d+$/.test(extStr) ? existingByExternalIdOnly.get(extStr) : undefined);
     if (existing && typeof targetStore.syncTicketChecklist === 'function') {
       const syncOut = targetStore.syncTicketChecklist(
         existing.id,
@@ -2119,6 +2198,20 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
         tk.amoraComments || [],
         tk.stage,
         runningIdBefore,
+        {
+          title: tk.title,
+          pdam: tk.pdam,
+          appKey: tk.appKey,
+          kind: tk.kind,
+          startDate: tk.startDate,
+          deadline: tk.deadline,
+          epic: tk.epic,
+          categories: tk.categories,
+          assignees: tk.assignees,
+          watchers: tk.watchers,
+          reporter: tk.reporter,
+          requiresDbWrite: tk.requiresDbWrite,
+        },
       );
       if (syncOut?.changed) updated++;
     }
@@ -2126,14 +2219,20 @@ export async function syncAndImportAmoraTasks(targetStore = defaultStore, env = 
   if (updated > 0) curTickets = targetStore.get().tickets || [];
 
   const existingTitles = new Set(curTickets.map((t) => `${t.pdam}:${t.appKey}:${t.title}`));
-  const existingExternal = new Set(
-    curTickets.filter((t) => t.externalId).map((t) => `${t.appKey}:${t.externalId}`),
-  );
+  const existingExternal = new Set();
+  for (const t of curTickets) {
+    if (!t.externalId) continue;
+    const extStr = String(t.externalId).trim();
+    existingExternal.add(`${t.appKey}:${extStr}`);
+    if (/^\d+$/.test(extStr)) existingExternal.add(extStr);
+  }
   const newTickets = [];
   for (const tk of sync.tasks || []) {
     const titleKey = `${tk.pdam}:${tk.appKey}:${tk.title}`;
-    const extKey = tk.externalId ? `${tk.appKey}:${tk.externalId}` : null;
-    if (!existingTitles.has(titleKey) && (!extKey || !existingExternal.has(extKey))) {
+    const extStr = tk.externalId ? String(tk.externalId).trim() : '';
+    const extKey = extStr ? `${tk.appKey}:${extStr}` : null;
+    const hasNumericExt = Boolean(extStr && /^\d+$/.test(extStr) && existingExternal.has(extStr));
+    if (!existingTitles.has(titleKey) && (!extKey || !existingExternal.has(extKey)) && !hasNumericExt) {
       const prevIds = new Set((targetStore.get()?.tickets || []).map((t) => t.id));
       const nextAddState = targetStore.addTicket(tk);
       const createdTk =
@@ -2191,7 +2290,7 @@ export function createAmoraSyncRunner(targetStore = defaultStore, opts = {}) {
         console.log(`[Amora Auto-Sync] ${res.imported} task baru masuk otomatis (${labels})`);
       }
       if (res.updated > 0) {
-        console.log(`[Amora Auto-Sync] ${res.updated} checklist/status task Amora diperbarui`);
+        console.log(`[Amora Auto-Sync] ${res.updated} task Amora diperbarui`);
       }
       if (res.removed > 0) {
         console.log(`[Amora Auto-Sync] ${res.removed} task dihapus dari Mission Board (${res.removedIds.join(', ')})`);

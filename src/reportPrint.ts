@@ -293,6 +293,19 @@ export function printTechnicalReport(params: {
       border-radius: 4px;
       font-size: 11.5px;
     }
+    pre.sql-box {
+      margin: 0;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      font-family: Consolas, 'Courier New', monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
     .signs {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -381,10 +394,22 @@ export function printTechnicalReport(params: {
       <div class="box">${qaChecksHtml}</div>
     </section>
 
+    ${
+      rep.dbQuery
+        ? `<section class="section">
+      <h2>6. Query SQL Database (Eksekusi Manual · ${esc(app.mcpDb)})</h2>
+      <pre class="sql-box">${esc(rep.dbQuery)}</pre>
+    </section>
+
     <section class="section">
+      <h2>7. Log Aktivitas Pengerjaan (${chronologicalLogs.length} catatan)</h2>
+      ${logsHtml}
+    </section>`
+        : `<section class="section">
       <h2>6. Log Aktivitas Pengerjaan (${chronologicalLogs.length} catatan)</h2>
       ${logsHtml}
-    </section>
+    </section>`
+    }
 
     <footer class="signs">
       <div class="sign-box"><b>Project Manager</b><div class="sign-space"></div><span>Analisis &amp; Validasi</span></div>

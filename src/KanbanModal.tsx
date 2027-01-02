@@ -3,6 +3,7 @@ import AutoNotice from './AutoNotice';
 import CreateTaskModal, { type CreateTaskPayload } from './CreateTaskModal';
 import DiffModal from './DiffModal';
 import { AppIcon, IconLabel } from './Icons';
+import SqlQueryCard from './SqlQueryCard';
 import type { AmoraFloorStatus, ExecutionStatus, FloorAccessState } from './SimPanel';
 import {
   KANBAN_COLUMNS,
@@ -11,6 +12,7 @@ import {
   findApp,
   formatIndoDateInput,
   formatJakartaCommentDateTime,
+  parseReportSections,
   roleKeyForApp,
   ticketKanbanColumn,
   type KanbanColumnId,
@@ -49,7 +51,9 @@ interface Props {
   onMoveStage: (ticketId: string, targetStage: WorkflowStage) => void;
   onExecuteTicket: (ticketId: string) => void;
   onStopExecution: () => void;
+  onFollowUpTicket?: (ticketId: string, prompt: string) => Promise<void> | void;
   onDeleteTicket?: (ticketId: string) => void;
+  onConfirmDb?: (ticketId: string) => void;
   amoraWriteBack?: boolean;
   amoraFloors?: Record<string, AmoraFloorStatus>;
   onPostAmoraComment?: (
@@ -139,7 +143,9 @@ export default function KanbanModal({
   onMoveStage,
   onExecuteTicket,
   onStopExecution,
+  onFollowUpTicket,
   onDeleteTicket,
+  onConfirmDb,
   amoraWriteBack = false,
   amoraFloors,
   onPostAmoraComment,
@@ -148,6 +154,10 @@ export default function KanbanModal({
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [createOpen, setCreateOpen] = useState(false);
   const [diffTicketId, setDiffTicketId] = useState<string | null>(null);
+  const [sqlTicketId, setSqlTicketId] = useState<string | null>(null);
+  const [followUpTicketId, setFollowUpTicketId] = useState<string | null>(null);
+  const [followUpDraft, setFollowUpDraft] = useState('');
+  const [followUpBusy, setFollowUpBusy] = useState(false);
   const [commentTicketId, setCommentTicketId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [commentFiles, setCommentFiles] = useState<PendingCommentFile[]>([]);
@@ -225,12 +235,23 @@ export default function KanbanModal({
     if (!open) {
       setCreateOpen(false);
       setDiffTicketId(null);
+      setSqlTicketId(null);
+      setFollowUpTicketId(null);
+      setFollowUpDraft('');
       setCommentTicketId(null);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (createOpen || diffTicketId) return;
+        if (followUpTicketId) {
+          setFollowUpTicketId(null);
+          return;
+        }
+        if (sqlTicketId) {
+          setSqlTicketId(null);
+          return;
+        }
         if (commentTicketId) {
           setCommentTicketId(null);
           return;
@@ -245,7 +266,7 @@ export default function KanbanModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, createOpen, diffTicketId, commentTicketId, onClose, openCardMenu, openColMenu]);
+  }, [open, createOpen, diffTicketId, sqlTicketId, followUpTicketId, commentTicketId, onClose, openCardMenu, openColMenu]);
 
   const isFloorLocked = (appKey: string): boolean => {
     if (!workerOnline || !floorAccess?.floors) return false;
@@ -595,6 +616,7 @@ export default function KanbanModal({
                       const checkTotal = tk.checklist?.length ?? 0;
                       const checkDone = tk.checklist?.filter((c) => c.done).length ?? 0;
                       const attCount = tk.attachments?.length ?? 0;
+                      const cardSql = tk.dbQuery || (tk.reportSummary ? parseReportSections(tk.reportSummary, tk).dbQuery : null);
                       const pct = tk.stage === 'done' ? 100 : Math.round((info.step / 9) * 100);
                       const canDrag = !locked && !isRunning;
 
@@ -723,6 +745,12 @@ export default function KanbanModal({
                                 <span>{tk.devBranch}</span>
                               </code>
                             )}
+                            {cardSql && (
+                              <span className={`ko-ico-label compact ${tk.dbAdjustedByUser ? 'ok' : 'warn'}`}>
+                                <AppIcon name="database" size={11} />
+                                <span>{tk.dbAdjustedByUser ? 'SQL Selesai' : 'SQL Manual'}</span>
+                              </span>
+                            )}
                             {tk.reworkCount > 0 && <span className="warn">Revisi {tk.reworkCount}x</span>}
                           </div>
 
@@ -754,6 +782,17 @@ export default function KanbanModal({
                               >
                                 Detail / Alur
                               </button>
+                              {cardSql && (
+                                <button
+                                  type="button"
+                                  className="ko-kanban-btn-sql ko-ico-label compact"
+                                  title="Lihat & Salin Query SQL Database"
+                                  onClick={() => setSqlTicketId(tk.id)}
+                                >
+                                  <AppIcon name="database" size={12} />
+                                  <span>SQL</span>
+                                </button>
+                              )}
                               {workerOnline && tk.devBranch && tk.stage === 'done' && (
                                 <button
                                   type="button"
@@ -763,6 +802,27 @@ export default function KanbanModal({
                                 >
                                   <AppIcon name="search" size={12} />
                                   <span>Diff</span>
+                                </button>
+                              )}
+                              {tk.stage === 'done' && onFollowUpTicket && (
+                                <button
+                                  type="button"
+                                  className="ko-kanban-btn-revisi ko-ico-label compact"
+                                  disabled={locked || aiLocked || isPending || Boolean(runningTicketId)}
+                                  title={
+                                    locked
+                                      ? `Buka Key Lantai ${app.floor} terlebih dahulu`
+                                      : aiLocked
+                                        ? 'Login akun AI terlebih dahulu'
+                                        : 'Tambah prompt lanjutan / revisi hasil task'
+                                  }
+                                  onClick={() => {
+                                    setFollowUpDraft('');
+                                    setFollowUpTicketId(tk.id);
+                                  }}
+                                >
+                                  <AppIcon name="rotate-ccw" size={12} />
+                                  <span>Revisi</span>
                                 </button>
                               )}
                               {isRunning ? (
@@ -1090,6 +1150,170 @@ export default function KanbanModal({
                 )}
               </div>
             </div>
+          </div>
+        );
+      })()}
+
+      {sqlTicketId && (() => {
+        const stk = tickets.find((t) => t.id === sqlTicketId);
+        if (!stk) return null;
+        const sApp = findApp(stk.appKey);
+        const sLocked = isFloorLocked(stk.appKey);
+        const sSql = stk.dbQuery || (stk.reportSummary ? parseReportSections(stk.reportSummary, stk).dbQuery : null);
+        if (!sSql) return null;
+        return (
+          <div
+            className="ko-create-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Query SQL ${stk.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setSqlTicketId(null);
+            }}
+          >
+            <div className="ko-create-modal ko-sql-modal" onClick={(e) => e.stopPropagation()}>
+              <header className="ko-create-head">
+                <div className="ko-cmt-head-title">
+                  <h3>
+                    <IconLabel icon="database" size={16} gap={8}>
+                      {`Query SQL Database · ${stk.id}`}
+                    </IconLabel>
+                  </h3>
+                  <small title={stk.title}>
+                    Lt.{sApp.floor} · {sApp.nama} ({sApp.mcpDb}) — {stk.title}
+                  </small>
+                </div>
+                <button type="button" className="ko-kanban-close-btn" onClick={() => setSqlTicketId(null)}>
+                  <span className="ko-btn-ico" aria-hidden="true">
+                    <AppIcon name="close" size={14} />
+                  </span>
+                  <span>Tutup</span>
+                </button>
+              </header>
+              <div className="ko-sql-modal-body">
+                <p className="ko-sql-modal-note">
+                  Developer bersifat <b>Read-Only</b> pada database. Salin query di bawah ini dan jalankan manual pada database{' '}
+                  <code>{sApp.mcpDb}</code>, lalu klik <b>Tandai Selesai</b> bila sudah dieksekusi.
+                </p>
+                <SqlQueryCard
+                  sql={sSql}
+                  dbName={sApp.mcpDb}
+                  adjusted={stk.dbAdjustedByUser}
+                  floorLocked={sLocked}
+                  onConfirmAdjusted={onConfirmDb ? () => onConfirmDb(stk.id) : undefined}
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {followUpTicketId && (() => {
+        const ftk = tickets.find((t) => t.id === followUpTicketId);
+        if (!ftk) return null;
+        const fApp = findApp(ftk.appKey);
+        const fLocked = isFloorLocked(ftk.appKey);
+        const followUps = (ftk.clarifications || []).filter((c) => c.kind === 'followup');
+        const repRingkasan = ftk.reportSummary ? parseReportSections(ftk.reportSummary, ftk).ringkasan : null;
+        const submitFollowUp = async (e: React.FormEvent) => {
+          e.preventDefault();
+          const txt = followUpDraft.trim();
+          if (!txt || followUpBusy || fLocked || aiLocked || Boolean(runningTicketId) || !onFollowUpTicket) return;
+          setFollowUpBusy(true);
+          setFollowUpTicketId(null);
+          setFollowUpDraft('');
+          try {
+            await onFollowUpTicket(ftk.id, txt);
+          } finally {
+            setFollowUpBusy(false);
+          }
+        };
+        return (
+          <div
+            className="ko-create-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Revisi / Prompt Lanjutan ${ftk.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setFollowUpTicketId(null);
+            }}
+          >
+            <form className="ko-create-modal ko-followup-modal" onSubmit={submitFollowUp} onClick={(e) => e.stopPropagation()}>
+              <header className="ko-create-head">
+                <div className="ko-cmt-head-title">
+                  <h3>
+                    <IconLabel icon="rotate-ccw" size={16} gap={8}>
+                      {`Revisi / Prompt Lanjutan · ${ftk.id}`}
+                    </IconLabel>
+                  </h3>
+                  <small title={ftk.title}>
+                    Lt.{fApp.floor} · {fApp.nama} {ftk.devBranch ? `· Branch ${ftk.devBranch}` : ''} — {ftk.title}
+                  </small>
+                </div>
+                <button type="button" className="ko-kanban-close-btn" onClick={() => setFollowUpTicketId(null)}>
+                  <span className="ko-btn-ico" aria-hidden="true">
+                    <AppIcon name="close" size={14} />
+                  </span>
+                  <span>Tutup</span>
+                </button>
+              </header>
+              <div className="ko-sql-modal-body">
+                <p className="ko-sql-modal-note">
+                  Tambahkan instruksi perbaikan atau fitur lanjutan bila hasil task masih belum sesuai. AI akan
+                  melanjutkan langsung dari branch <code>{ftk.devBranch || `task ${ftk.id}`}</code> tanpa mengulang dari awal.
+                </p>
+                {repRingkasan && (
+                  <div className="ko-followup-prev-box">
+                    <b>Hasil Selesai Sebelumnya</b>
+                    <p>{repRingkasan}</p>
+                  </div>
+                )}
+                {followUps.length > 0 && (
+                  <div className="ko-followup-prev-box">
+                    <b>Riwayat Revisi ({followUps.length}x)</b>
+                    <ul>
+                      {followUps.map((c, idx) => (
+                        <li key={idx}>
+                          <span>{c.answer}</span>
+                          {c.at && <time>{c.at} WIB</time>}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <label className="ko-followup-field">
+                  <span>Prompt Lanjutan / Revisi Baru</span>
+                  <textarea
+                    rows={4}
+                    value={followUpDraft}
+                    onChange={(e) => setFollowUpDraft(e.target.value)}
+                    placeholder="Tulis perubahan/tambahan yang diinginkan, mis: Tambah validasi stok, ubah tampilan tabel, atau lengkapi filter..."
+                    disabled={fLocked || aiLocked || followUpBusy}
+                    autoFocus
+                  />
+                </label>
+                <div className="ko-followup-foot">
+                  <button type="button" className="ko-diff-btn" onClick={() => setFollowUpTicketId(null)}>
+                    <AppIcon name="close" size={13} />
+                    <span>Batal</span>
+                  </button>
+                  <button
+                    type="submit"
+                    className="ko-sim-primary"
+                    disabled={fLocked || aiLocked || followUpBusy || !followUpDraft.trim() || Boolean(runningTicketId)}
+                  >
+                    <IconLabel icon={followUpBusy ? 'loader' : 'play'} size={13}>
+                      {fLocked
+                        ? `Kunci Lt. ${fApp.floor}`
+                        : aiLocked
+                          ? 'Login Akun Dulu'
+                          : 'Kirim & Eksekusi Revisi'}
+                    </IconLabel>
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         );
       })()}

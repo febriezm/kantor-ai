@@ -45,6 +45,7 @@ import {
   OWNER_LABEL,
   STAGE_INFO,
   applyWorkflowToDesks,
+  clarifyTicket,
   clearAnomalies,
   confirmDbAdjusted,
   createInitialSimState,
@@ -795,6 +796,32 @@ function AppContent() {
       }
     } finally {
       if (ownerActor) releasePreparingActor(ownerActor);
+      setPendingExecTicketId(null);
+    }
+  };
+
+  const clarifyAndExecuteTicket = async (ticketId: string, clarification: string) => {
+    const cleanPrompt = clarification.trim();
+    if (!cleanPrompt || pendingExecTicketId || aiLockedNow) return;
+    const tk = sim.tickets.find((x) => x.id === ticketId);
+    const pmActor = tk ? roleKeyForApp('pm', tk.appKey) : 'pm';
+    if (!workerOnline) {
+      setSim((s) => clarifyTicket(s, { ticketId, clarification: cleanPrompt, time: hm(now) }));
+      setSyncNotice(`🔁 Prompt lanjutan ${ticketId} ditambahkan.`);
+      return;
+    }
+    setPendingExecTicketId(ticketId);
+    try {
+      const clarified = await callWorker('/api/tickets/clarify', { ticketId, clarification: cleanPrompt });
+      if (clarified?.state) setSim(clarified.state);
+      await waitForActorDeskReady(pmActor);
+      const d = await callWorker('/api/tickets/execute', { ticketId });
+      if (d?.state) setSim(d.state);
+      if (d?.execution) setExecution(d.execution);
+    } catch (err: unknown) {
+      setSyncNotice(err instanceof Error ? err.message : `Gagal memproses prompt lanjutan ${ticketId}.`);
+    } finally {
+      releasePreparingActor(pmActor);
       setPendingExecTicketId(null);
     }
   };
@@ -2056,32 +2083,14 @@ function AppContent() {
               pendingExecTicketId={pendingExecTicketId}
               onExecuteTicket={executeTicket}
               onStopExecution={stopExecution}
-              onClarifyTicket={async (ticketId, clarification) => {
-                if (pendingExecTicketId || aiLockedNow) return;
-                const tk = sim.tickets.find((x) => x.id === ticketId);
-                const pmActor = tk ? roleKeyForApp('pm', tk.appKey) : 'pm';
-                setPendingExecTicketId(ticketId);
-                try {
-                  const clarified = await callWorker('/api/tickets/clarify', { ticketId, clarification });
-                  if (clarified?.state) setSim(clarified.state);
-                  await waitForActorDeskReady(pmActor);
-                  const d = await callWorker('/api/tickets/execute', { ticketId });
-                  if (d?.state) setSim(d.state);
-                  if (d?.execution) setExecution(d.execution);
-                } catch {
-                  /* abaikan */
-                } finally {
-                  releasePreparingActor(pmActor);
-                  setPendingExecTicketId(null);
-                }
-              }}
-              onConfirmDb={() => {
+              onClarifyTicket={clarifyAndExecuteTicket}
+              onConfirmDb={(ticketId?: string) => {
                 if (workerOnline) {
-                  callWorker('/api/tickets/db-adjusted', {})
+                  callWorker('/api/tickets/db-adjusted', ticketId ? { ticketId } : {})
                     .then((d) => d?.state && setSim(d.state))
                     .catch(() => undefined);
                 } else {
-                  setSim((s) => confirmDbAdjusted(s, undefined, hm(now)));
+                  setSim((s) => confirmDbAdjusted(s, undefined, hm(now), ticketId));
                 }
               }}
               onTriggerAnomali={handleAuditAnomali}
@@ -2557,7 +2566,20 @@ function AppContent() {
           onMoveStage={moveTicketToStage}
           onExecuteTicket={(ticketId) => executeTicket(ticketId)}
           onStopExecution={stopExecution}
+          onFollowUpTicket={clarifyAndExecuteTicket}
           onDeleteTicket={deleteTicket}
+          onConfirmDb={(ticketId) => {
+            if (workerOnline) {
+              callWorker('/api/tickets/db-adjusted', { ticketId })
+                .then((d) => {
+                  if (d?.state) setSim(d.state);
+                  setSyncNotice(`Query SQL ${ticketId} ditandai sudah dieksekusi manual di DB.`);
+                })
+                .catch(() => undefined);
+            } else {
+              setSim((s) => confirmDbAdjusted(s, undefined, hm(now), ticketId));
+            }
+          }}
           amoraWriteBack={Boolean(
             floorView === 1 || floorView === 2
               ? integrations?.amora.floors?.[String(floorView)]?.writeBackEnabled
@@ -3056,6 +3078,9 @@ function AppContent() {
             if (tk.reworkCount > 0) bullets.push(`Revisi dari Tester: ${tk.reworkCount} kali perbaikan.`);
             if (tk.requiresDbWrite) {
               bullets.push(tk.dbAdjustedByUser ? 'Penyesuaian database sudah dikonfirmasi operator.' : 'Menunggu penyesuaian database manual oleh operator (DB Read-Only).');
+            }
+            if (parsed?.dbQuery) {
+              bullets.push('Query SQL migrasi/DB siap copy-paste sudah dilampirkan pada laporan & Kanban.');
             }
             const chips = [
               tk.devBranch ? `Branch: ${tk.devBranch}` : null,
